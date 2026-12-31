@@ -10,7 +10,9 @@
  * /etc/passkey and the file.
  *
  * The file is read whole into this file's own memory, so that every question
- * of one request looks at the same text.  Writing it is not implemented yet.
+ * of one request looks at the same text.  A change is written once, the whole
+ * file through account_file_write(), so that a lost power leaves the old text
+ * or the new one.
  */
 
 #include "tpm.h"
@@ -19,17 +21,17 @@
 #include "userland/base/login/verify.h"
 #include "userland/base/passkey/passkey.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <pwd.h>
 #include <shadow.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 /* The first user ID of a person, whose account may sign in, as /usr/sbin/passkey has it. */
 #define STORE_UID_FIRST		1000
-
-/* The shadow field that stands for no password: such an account signs in with a key or a PIN. */
-#define STORE_SHADOW_NONE	"*passkey"
 
 /* The room for the copy of /etc/passkey; a file that fills it is too large. */
 #define STORE_FILE_MAX		65536U
@@ -40,6 +42,13 @@
  * one for a kind that has no line.
  */
 #define STORE_MARK_MAX		(STORE_FILE_MAX + 2U)
+
+/* The room for the file's text while a change is made to it. */
+#define STORE_OUTPUT_MAX	(STORE_FILE_MAX + PASSKEY_REQUEST_MAX)
+
+/* What account_file_write() leaves beside the file when it is cut off: this and six characters more. */
+#define STORE_LEFT_PREFIX	".account."
+#define STORE_LEFT_SUFFIX	6U
 
 /*
  * The text of /etc/passkey as tpm_store_load() last read it, and its length.
@@ -55,9 +64,18 @@ static size_t store_length;
  */
 static char store_work[STORE_MARK_MAX];
 
+/*
+ * The texts of a change, without the lines of one kind and then without both.
+ * They hold them only while tpm_store_replace() runs, which wipes them before
+ * it returns.
+ */
+static char store_first[STORE_OUTPUT_MAX];
+static char store_second[STORE_OUTPUT_MAX];
+
 static int store_usable(const struct spwd *shadow, uid_t uid);
 static unsigned store_count(const char *name, uid_t uid, const char *kind);
 static int store_gather(const char *name, uid_t uid, const char *kind, size_t *used);
+static const char *store_field(const char *line, size_t length, unsigned index, size_t *size);
 
 /*
  * Looks an account up.
@@ -200,17 +218,75 @@ tpm_store_line(
 
 /*
  * Compares a parent's digest with the lines of the other accounts.
+ *
+ * A line of kind tpm of another account counts as one that is there even when
+ * it does not read, so that a chip that cannot be compared is not taken for
+ * the same one.
  */
 int
 tpm_store_parent(
 	const char *name,
 	const uint8_t *parent)
 {
-	(void)name;
-	(void)parent;
+	struct tpm_line line;
+	char text[TPM_LINE_MAX];
+	const char *start;
+	const char *end;
+	const char *field;
+	size_t line_length;
+	size_t name_length;
+	size_t size;
+	int found;
+	int error;
+	int same;
 
-	/* Not implemented yet. */
-	return ENOSYS;
+	/* Each line of the copy. */
+	found = 0;
+	name_length = strlen(name);
+	start = store_text;
+	while (start < store_text + store_length) {
+		end = memchr(start, '\n', (size_t)(store_text + store_length - start));
+		if (end == NULL)
+			end = store_text + store_length;
+		line_length = (size_t)(end - start);
+
+		/* Only a line of kind tpm of an account, not a comment. */
+		field = store_field(start, line_length, 2U, &size);
+		if (start[0] == '#' || field == NULL || size != 3U || memcmp(field, "tpm", 3U) != 0) {
+			start = end + 1;
+			continue;
+		}
+
+		/* The account's own line is not another's. */
+		field = store_field(start, line_length, 0U, &size);
+		if (size == name_length && memcmp(field, name, size) == 0) {
+			start = end + 1;
+			continue;
+		}
+
+		/* It is there, whether or not it reads. */
+		found = 1;
+		if (line_length < sizeof(text)) {
+			memcpy(text, start, line_length);
+			text[line_length] = '\0';
+			error = tpm_line_read(text, &line);
+			if (error == 0) {
+				same = memcmp(line.parent, parent, sizeof(line.parent));
+				if (same == 0)
+					return 0;
+			}
+		}
+
+		/* The next line. */
+		start = end + 1;
+	}
+
+	/* No other account has a line. */
+	if (!found)
+		return ENOENT;
+
+	/* Others have, and none was made under this parent. */
+	return EACCES;
 }
 
 /*
@@ -256,27 +332,112 @@ tpm_store_mark(
 
 /*
  * Writes /etc/passkey with the account's new line.
+ *
+ * The account's lines of kind tpm give way to the new line and its lines of
+ * kind pin go, both in memory, and the file is then written once.  A file that
+ * would grow past what can be read again is not written.
  */
 int
 tpm_store_replace(
 	const char *name,
 	const char *line)
 {
-	(void)name;
-	(void)line;
+	size_t first_size;
+	size_t second_size;
+	int version;
+	int error;
 
-	/* Not implemented yet. */
-	return ENOSYS;
+	/* A later version's lines may mean something else. */
+	version = passkey_record_version(store_text, store_length);
+	if (version > PASSKEY_VERSION)
+		return EROFS;
+
+	/* The new line in the place of the account's lines of kind tpm, then none of kind pin. */
+	second_size = 0U;
+	error = passkey_record_replace(store_text, store_length, name, "tpm", line, store_first, sizeof(store_first),
+	    &first_size);
+	if (error == 0)
+		error = passkey_record_replace(store_first, first_size, name, "pin", NULL, store_second,
+		    sizeof(store_second), &second_size);
+
+	/* A file as large as the room it is read into could not be read again. */
+	if (error == 0 && second_size >= STORE_FILE_MAX)
+		error = EFBIG;
+
+	/* The one change of the file. */
+	if (error == 0)
+		error = account_file_write(PASSKEY_FILE, 0600, store_second, second_size);
+
+	/* The texts had the hashes of PINs. */
+	pk_crypto_wipe(store_first, sizeof(store_first));
+	pk_crypto_wipe(store_second, sizeof(store_second));
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the file has the new line. */
+	return 0;
 }
 
 /*
  * Removes what a cut-off change left beside the file.
+ *
+ * Only a plain file of root's with one link and the name a change gives its new
+ * file goes; a failure is not told, since it changes nothing for the account.
  */
 void
 tpm_store_sweep(
 	void)
 {
-	/* Not implemented yet. */
+	char directory_path[ACCOUNT_PATH_MAX];
+	char path[ACCOUNT_PATH_MAX];
+	const char *slash;
+	struct dirent *entry;
+	struct stat status;
+	DIR *directory;
+	size_t prefix;
+	size_t length;
+	int compared;
+	int written;
+	int error;
+
+	/* The directory of the file, where account_file_write() makes its new one. */
+	slash = strrchr(PASSKEY_FILE, '/');
+	if (slash == NULL)
+		return;
+	written = snprintf(directory_path, sizeof(directory_path), "%.*s", (int)(slash - PASSKEY_FILE), PASSKEY_FILE);
+	if (written < 0 || (size_t)written >= sizeof(directory_path))
+		return;
+	directory = opendir(directory_path);
+	if (directory == NULL)
+		return;
+
+	/* Each name that is ".account." and six characters. */
+	prefix = strlen(STORE_LEFT_PREFIX);
+	for (;;) {
+		entry = readdir(directory);
+		if (entry == NULL)
+			break;
+		length = strlen(entry->d_name);
+		compared = strncmp(entry->d_name, STORE_LEFT_PREFIX, prefix);
+		if (compared != 0 || length != prefix + STORE_LEFT_SUFFIX)
+			continue;
+
+		/* A plain file, root's, with one link: a link or a directory of the name is somebody else's doing. */
+		written = snprintf(path, sizeof(path), "%s/%s", directory_path, entry->d_name);
+		if (written < 0 || (size_t)written >= sizeof(path))
+			continue;
+		error = lstat(path, &status);
+		if (error != 0)
+			continue;
+		if (!S_ISREG(status.st_mode) || status.st_uid != 0 || status.st_nlink != 1)
+			continue;
+
+		/* The old text may hold an old hash. */
+		(void)unlink(path);
+	}
+
+	/* The directory is no longer needed. */
+	(void)closedir(directory);
 }
 
 /*
@@ -291,13 +452,13 @@ tpm_store_wipe(
 	store_length = 0U;
 }
 
-/* Tells whether an account with this shadow line may sign in: a person's, neither locked nor expired, with a password or with "*passkey". */
+/* Tells whether an account with this shadow line may sign in: a person's, neither locked nor expired, with a password or with *passkey. */
 static int
 store_usable(
 	const struct spwd *shadow,
 	uid_t uid)
 {
-	int passwordless;
+	enum account_kind kind;
 	int expired;
 
 	/* A person's account. */
@@ -309,20 +470,12 @@ store_usable(
 	if (expired != 0)
 		return 0;
 
-	/* "*passkey" stands for no password, though it starts as a locked one. */
-	passwordless = strcmp(shadow->sp_pwdp, STORE_SHADOW_NONE);
-	if (passwordless == 0)
-		return 1;
-
-	/* Locked, or without a password at all. */
-	if (shadow->sp_pwdp[0] == '!')
-		return 0;
-	if (shadow->sp_pwdp[0] == '*')
-		return 0;
-	if (shadow->sp_pwdp[0] == '\0')
+	/* A password, or *passkey in its place; not locked, and not without a password at all. */
+	kind = account_password_kind(shadow->sp_pwdp, strlen(shadow->sp_pwdp));
+	if (kind != ACCOUNT_KIND_HASH && kind != ACCOUNT_KIND_PASSKEY)
 		return 0;
 
-	/* It has a password. */
+	/* It may sign in. */
 	return 1;
 }
 
@@ -378,4 +531,33 @@ store_gather(
 
 	/* Succeeded: the lines of the kind. */
 	return 0;
+}
+
+/* Gives the index-th field of a line (from 0: name, uid, kind) and its size, or NULL for a line with fewer. */
+static const char *
+store_field(
+	const char *line,
+	size_t length,
+	unsigned index,
+	size_t *size)
+{
+	const char *start;
+	const char *end;
+	unsigned colons;
+
+	/* After the index-th colon. */
+	start = line;
+	for (colons = 0U; colons < index; colons++) {
+		start = memchr(start, ':', (size_t)(line + length - start));
+		if (start == NULL)
+			return NULL;
+		start++;
+	}
+
+	/* Up to the next colon or the end. */
+	end = memchr(start, ':', (size_t)(line + length - start));
+	if (end == NULL)
+		end = line + length;
+	*size = (size_t)(end - start);
+	return start;
 }

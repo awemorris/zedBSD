@@ -140,6 +140,9 @@
 #define ADMIN_FILE_MAX		(256U * 1024U)
 #define ADMIN_OUTPUT_MAX	(ADMIN_FILE_MAX + 1024U)
 
+/* The longest /etc/passkey that passkey reads again; a line is not added to make a longer one. */
+#define ADMIN_PASSKEY_MAX	65535U
+
 /* The pause after a wrong password (seconds), the deepest home removed, and the most processes looked at. */
 #define ADMIN_WRONG_PAUSE	2U
 #define ADMIN_TREE_DEPTH	64
@@ -539,12 +542,6 @@ admin_apply(
 		return reason;
 	}
 
-	/* Nor does the system's time zone. */
-	if (request->operation == ADMIN_SYSTEM_TIMEZONE) {
-		reason = admin_system_timezone(request);
-		return reason;
-	}
-
 	/* Nothing to do after the lock yet. */
 	memset(&after, 0, sizeof(after));
 	after.uid = -1;
@@ -556,6 +553,17 @@ admin_apply(
 		message = strerror(error);
 		syslog(LOG_ERR, "the account files could not be locked: %s", message);
 		return ADMIN_FAILED;
+	}
+
+	/*
+	 * The system's time zone changes no account file but is under the lock
+	 * too: the file it writes beside /etc/timezone is named as the accounts'
+	 * new files are, which a change of the accounts sweeps away.
+	 */
+	if (request->operation == ADMIN_SYSTEM_TIMEZONE) {
+		reason = admin_system_timezone(request);
+		account_files_unlock();
+		return reason;
 	}
 
 	/* The three files. */
@@ -2047,6 +2055,10 @@ admin_passkey_edit(
 	if (error != 0)
 		return error;
 
+	/* A line added may not make a file that passkey cannot read. */
+	if (added != NULL && written > ADMIN_PASSKEY_MAX)
+		return EFBIG;
+
 	/* Written only when it changed. */
 	differs = 1;
 	if (written == length)
@@ -2700,8 +2712,8 @@ admin_system_language(
 /*
  * Sets the system's time zone: the one line of ADMIN_TIMEZONE_FILE,
  * replaced atomically, readable by everyone.  The name was checked when
- * the request was read.  Returns ADMIN_OK or ADMIN_FAILED (said in the
- * log).
+ * the request was read, and the caller holds the lock of the account
+ * files.  Returns ADMIN_OK or ADMIN_FAILED (said in the log).
  */
 static int
 admin_system_timezone(

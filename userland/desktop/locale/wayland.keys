@@ -14,6 +14,7 @@ msg	Music
 msg	Text Editor
 msg	Remote Desktop
 msg	Terminal
+msg	Remote Files
 msg	Calculator
 msg	Image Viewer
 msg	Video Player
@@ -58,7 +59,7 @@ msg	This key is not registered with this site.
 msg	Choose an account. The names come from the key.
 msg	This key is already registered with this site.
 msg	This key is locked after too many wrong PINs. It must be reset, which erases its registrations.
-msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Security Keys.
+msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Sign-in.
 msg	This site needs a key with a PIN, and this key has none. Set one with "fidoctl set-pin".
 msg	This key wants a new PIN before it can be used.
 msg	This key cannot be used for this request.
@@ -126,3 +127,33 @@ msg	Check the permissions of the home folder and of ~/Cloud.
 msg	There are too many files, so only some are shown.
 msg	The service is having trouble.
 msg	Sync will try again automatically.
+# The texts of the dialog that confirms who the person is (confirm-form.c), drawn with kl_tr() (confirm-draw.c).
+msg	Confirm it is you
+msg	To change the PIN
+msg	To set the PIN
+msg	To change the Secure PIN
+msg	To set up the Secure PIN
+msg	Choose four to six digits.
+msg	Choose four to six digits.\nThey take the place of the PIN you have now.
+msg	New PIN
+msg	Type it once more.
+msg	The same again
+msg	Choose a password. It is for SSH, the text screen, and when the PIN cannot be used.
+msg	New password
+msg	Setting up the security chip. This can take a few seconds...
+msg	Setting the PIN...
+msg	Recovery code
+msg	Secure PIN
+msg	Set up the PIN
+msg	Set up the Secure PIN
+msg	Too many wrong PINs. Use your password.
+msg	Too many wrong PINs. Try again in 5 minutes.
+msg	The Secure PIN cannot be used now. Use your password.
+msg	The Secure PIN cannot be used now. Use your recovery code.
+msg	The Secure PIN cannot be used now. Use another way to sign in.
+msg	The Secure PIN was set
+msg	That did not work. Try again.
+msg	That recovery code is wrong. Try again.
+msg	Use four to six digits.
+msg	The two do not match. Choose again.
+msg	Use at least 8 characters.

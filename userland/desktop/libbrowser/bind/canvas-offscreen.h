@@ -73,6 +73,14 @@ int bind_canvas_is_picture(vm_value value);
 /* The picture createImageBitmap takes from an element or an OffscreenCanvas: NULL is a transparent one of the size; *sizeless says that a vector picture has no natural size (canvas.c). */
 int bind_canvas_picture(struct vm_realm *realm, vm_value value, const char *call, const struct img_bitmap **bitmap, unsigned *flags, int *width, int *height, int *sizeless);
 
+/*
+ * The picture WebGL uploads from an element or an OffscreenCanvas, as
+ * bind_canvas_picture finds it, but one that is not there (not loaded,
+ * broken, without area, without a frame) gives *ready 0 and throws nothing
+ * (canvas.c).
+ */
+int bind_canvas_upload_picture(struct vm_realm *realm, vm_value value, const struct img_bitmap **bitmap, unsigned *flags, int *width, int *height, int *ready);
+
 /* The width and height a canvas element's attributes give (canvas.c). */
 void bind_canvas_size(const struct dom_element *element, int *width, int *height);
 

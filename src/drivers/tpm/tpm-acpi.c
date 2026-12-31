@@ -40,10 +40,10 @@
 #define TPM_TABLE_SIGNATURE		"TPM2"
 #define TPM_TABLE_CONTROL		40U
 #define TPM_TABLE_START_METHOD		48U
-#define TPM_TABLE_LOG_SIZE		68U
-#define TPM_TABLE_LOG_ADDRESS		72U
+#define TPM_TABLE_LOG_SIZE		64U
+#define TPM_TABLE_LOG_ADDRESS		68U
 #define TPM_TABLE_SIZE_MIN		52U
-#define TPM_TABLE_SIZE_LOG		80U
+#define TPM_TABLE_SIZE_LOG		76U
 #define TPM_FIFO_ADDRESS		0xfed40000U
 
 /* The identifier of a TPM 2.0 in the namespace, and the present bit of _STA. */

@@ -30,8 +30,7 @@ enum wgsl_stage {
 	WGSL_STAGE_NONE,
 	WGSL_STAGE_CONST,
 	WGSL_STAGE_OVERRIDE,
-	WGSL_STAGE_RUNTIME,
-	WGSL_STAGE_UNKNOWN
+	WGSL_STAGE_RUNTIME
 };
 
 /* What a module means, as far as it has been worked out.  It never changes once made, so any thread may use it. */

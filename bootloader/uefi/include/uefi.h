@@ -659,6 +659,73 @@ typedef struct {
 } EFI_SIMPLE_NETWORK_PROTOCOL;
 
 /*
+ * What the firmware says of a disk: the answers the disk gave to Inquiry or
+ * Identify, in the words of the interface the disk is on.
+ *
+ * Value referenced: UEFI Specification 2.10, Protocols - Media Access,
+ * EFI_DISK_INFO_PROTOCOL.
+ */
+typedef struct efi_disk_info_protocol {
+	EFI_GUID Interface;
+	EFI_STATUS (EFIAPI *Inquiry)(struct efi_disk_info_protocol *, void *, UINT32 *);
+	EFI_STATUS (EFIAPI *Identify)(struct efi_disk_info_protocol *, void *, UINT32 *);
+	void *SenseData;
+	void *WhichIde;
+} EFI_DISK_INFO_PROTOCOL;
+
+/*
+ * A command to an NVM Express controller, its completion, and the packet that
+ * carries both to the firmware.
+ *
+ * Values referenced: UEFI Specification 2.10, Protocols - Media Access,
+ * EFI_NVM_EXPRESS_PASS_THRU_PROTOCOL.
+ */
+typedef struct {
+	UINT32 Cdw0;
+	uint8_t Flags;
+	UINT32 Nsid;
+	UINT32 Cdw2;
+	UINT32 Cdw3;
+	UINT32 Cdw10;
+	UINT32 Cdw11;
+	UINT32 Cdw12;
+	UINT32 Cdw13;
+	UINT32 Cdw14;
+	UINT32 Cdw15;
+} EFI_NVM_EXPRESS_COMMAND;
+
+typedef struct {
+	UINT32 DW0;
+	UINT32 DW1;
+	UINT32 DW2;
+	UINT32 DW3;
+} EFI_NVM_EXPRESS_COMPLETION;
+
+typedef struct {
+	UINT64 CommandTimeout;
+	void *TransferBuffer;
+	UINT32 TransferLength;
+	void *MetadataBuffer;
+	UINT32 MetadataLength;
+	uint8_t QueueType;
+	EFI_NVM_EXPRESS_COMMAND *NvmeCmd;
+	EFI_NVM_EXPRESS_COMPLETION *NvmeCompletion;
+} EFI_NVM_EXPRESS_PASS_THRU_COMMAND_PACKET;
+
+_Static_assert(sizeof(EFI_NVM_EXPRESS_COMMAND) == 44U, "EFI_NVM_EXPRESS_COMMAND size");
+_Static_assert(sizeof(EFI_NVM_EXPRESS_PASS_THRU_COMMAND_PACKET) == 56U, "EFI_NVM_EXPRESS_PASS_THRU_COMMAND_PACKET size");
+
+/* The pass-through service of a controller; the loader calls only PassThru. */
+typedef struct efi_nvm_express_pass_thru_protocol {
+	void *Mode;
+	EFI_STATUS (EFIAPI *PassThru)(struct efi_nvm_express_pass_thru_protocol *, UINT32,
+	    EFI_NVM_EXPRESS_PASS_THRU_COMMAND_PACKET *, EFI_EVENT);
+	void *GetNextNamespace;
+	void *BuildDevicePath;
+	void *GetNamespace;
+} EFI_NVM_EXPRESS_PASS_THRU_PROTOCOL;
+
+/*
  * The identifiers of the protocols and tables the loader asks the firmware
  * for.  Each translation unit that includes this header has its own copy;
  * they are constants and never change.
@@ -806,5 +873,53 @@ static const EFI_GUID EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL_GUID = {
     0x7762,
     0x4698,
     {0x8c, 0x14, 0xf5, 0x85, 0x17, 0xa6, 0x25, 0xaa}};
+
+/*
+ * The disk information protocol, the interfaces its Interface names, and the
+ * NVM Express pass-through protocol.
+ *
+ * Values referenced: UEFI Specification 2.10, Protocols - Media Access.
+ */
+static const EFI_GUID EFI_DISK_INFO_PROTOCOL_GUID = {
+    0xd432a67f,
+    0x14dc,
+    0x484b,
+    {0xb3, 0xbb, 0x3f, 0x02, 0x91, 0x84, 0x93, 0x27}};
+
+static const EFI_GUID EFI_DISK_INFO_IDE_INTERFACE_GUID = {
+    0x5e948fe3,
+    0x26d3,
+    0x42b5,
+    {0xaf, 0x17, 0x61, 0x02, 0x87, 0x18, 0x8d, 0xec}};
+
+static const EFI_GUID EFI_DISK_INFO_AHCI_INTERFACE_GUID = {
+    0x9e498932,
+    0x4abc,
+    0x45af,
+    {0xa3, 0x4d, 0x02, 0x47, 0x78, 0x7b, 0xe7, 0xc6}};
+
+static const EFI_GUID EFI_DISK_INFO_USB_INTERFACE_GUID = {
+    0xcb871572,
+    0xc11a,
+    0x47b5,
+    {0xb4, 0x92, 0x67, 0x5e, 0xaf, 0xa7, 0x77, 0x27}};
+
+static const EFI_GUID EFI_DISK_INFO_SCSI_INTERFACE_GUID = {
+    0x08f74baa,
+    0xea36,
+    0x41d9,
+    {0x95, 0x21, 0x21, 0xa7, 0x0f, 0x87, 0x80, 0xbc}};
+
+static const EFI_GUID EFI_DISK_INFO_UFS_INTERFACE_GUID = {
+    0x4b3029cc,
+    0x6b98,
+    0x47fb,
+    {0xbc, 0x96, 0x76, 0xdc, 0xb8, 0x04, 0x41, 0xf0}};
+
+static const EFI_GUID EFI_NVM_EXPRESS_PASS_THRU_PROTOCOL_GUID = {
+    0x52c78312,
+    0x8edc,
+    0x4233,
+    {0x98, 0xf2, 0x1a, 0x1a, 0xa5, 0xe3, 0x88, 0xa5}};
 
 #endif

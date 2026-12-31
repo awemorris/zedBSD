@@ -6,225 +6,236 @@
  */
 
 /*
- * The boot menu's command line.
+ * The boot menu's command line, at the prompt "ok".
  *
- * It does by typed commands what the screens do, through the same choices and
- * the same lines changed by hand, so both make the same configuration.  The
- * output is kept in the menu as lines ending in a new line, each wrapped when
- * it was written, and the oldest are dropped when the room is full.  The rows
- * of the screen are those lines and then the line being typed, which is the
- * only one selected.
+ * The typed line is read by the small Forth of ok-forth.h, whose commands of
+ * the loader change the settings through the same choices and the same lines
+ * changed by hand as the screens, so both make the same configuration.  The
+ * output is rows of text in ok-screen.h, which the loader draws.  A long
+ * answer is made row by row as the screen takes it, so it stops at the end of
+ * each page.  One function, ok_go(), carries all of it on until it needs a
+ * key, has run for a while or has an action for the loader.
+ *
+ * A command that needs the disks asks the loader to read them (ZBL_MENU_DISKS)
+ * before it does anything, and is run again when they are there; a directory
+ * is taken from the loader one name at a time (ZBL_MENU_DIRECTORY).  The
+ * names of the disks and the words of their lists are in boot-menu-disks.c.
  */
 
 #include "bootloader/common/boot-menu-internal.h"
-#include "bootloader/common/boot-override.h"
+#include "bootloader/common/start-screen.h"
 
-/* The row of the typed line, and the codes of the output's lines from the first. */
-#define CODE_CLI_TYPED 1U
-#define CODE_CLI_LINE (MENU_CODE_UNSELECTABLE + 0x200U)
+/* How far the interpreter goes at a time, and how many times before the keys are looked at. */
+#define OK_STEPS 4096U
+#define OK_TURNS 64U
 
-/* The width of a line of the output, the most bytes a row holds and the most lines kept. */
-#define LINE_WIDTH 70U
-#define LINE_BYTES (ZBL_MENU_ROW_NAME_SIZE - 1U)
-/* The most characters of the typed line that are shown. */
-#define TYPED_WIDTH LINE_BYTES
-#define LINES_MAX 1000U
+/* The prompt, the prompt inside a definition, and the question at the end of a page. */
+#define OK_PROMPT "ok "
+#define OK_PROMPT_COMPILING "] "
+#define OK_MORE "More [<space>,<cr>,q] ?"
 
-/* The column ls writes the right text in, and the most names it writes. */
-#define NAME_COLUMN 24U
-#define LS_MAX 40U
-
-/* The mark before the typed line. */
-#define PROMPT "> "
-
-/* The first line of the output. */
-#define TEXT_GREETING "zedBSD boot loader. Type help for the commands."
+/* What stands while the disks are read, and the question under the list they are chosen from. */
+#define OK_LOOKING "Looking for disks..."
+#define OK_CHOOSE "Enter Selection, q to quit: "
 
 /* What the commands answer. */
-#define TEXT_NO_NAME "(no name)"
-#define TEXT_NOT_FOUND "not found: "
-#define TEXT_SET_USAGE "usage: set NAME=VALUE"
-#define TEXT_UNSET_USAGE "usage: unset NAME"
-#define TEXT_IN_PARTITION "Data is in the partition."
+#define TEXT_SETENV_USAGE "Usage: setenv NAME VALUE"
+#define TEXT_UNSETENV_USAGE "Usage: unsetenv NAME"
+#define TEXT_SET_DEFAULT_USAGE "Usage: set-default NAME"
+#define TEXT_BOOT_USAGE "Usage: boot [DEVICE] [FILE] [NAME=VALUE ...]"
+#define TEXT_CANNOT_TAKE_AWAY " cannot be taken away. Use set-default."
+#define TEXT_NO_SAVED "There are no saved settings."
+#define TEXT_ALL_SAVED "All settings are the saved ones."
 #define TEXT_CHOSEN "The settings before are chosen."
 #define TEXT_NO_OTHER "There are no other settings."
-#define TEXT_NO_SAVE "Nothing can be saved here."
-#define TEXT_NO_COMMAND ": no such command. Type help."
+#define TEXT_CANNOT_SAVE "The settings cannot be saved from here. What was set holds for this start only."
+#define TEXT_NO_FILES "No files match."
+#define TEXT_NOT_SET " is not set."
+#define TEXT_CANNOT_OPEN_DEVICE "Can't open boot device"
+#define TEXT_CANNOT_OPEN_FILE "Can't open boot file"
+#define TEXT_BOOT_MORE "DEVICE is a name of partitions, as disk0:3, or disk0:1,IMAGE.  FILE is a kernel: vmunix.old, /boot/vmunix.old or disk0:1,NAME."
+#define TEXT_CHOSEN_HEAD " is chosen. Control-Y puts it on the line."
+#define TEXT_SETENV_MORE "boot-device, boot-file and data-file choose what is started."
+#define TEXT_FORTH_WORD " is a Forth word."
+#define TEXT_UNKNOWN_WORD " ?"
+#define TEXT_SECONDS_HEAD "zedBSD starts in "
+#define TEXT_SECONDS_TAIL " seconds unless a key is pressed."
 
-/* The commands, in the order of their names below; CLI_COMMAND_NONE is no command. */
-enum cli_command {
-	CLI_COMMAND_HELP = 0,
-	CLI_COMMAND_SHOW,
-	CLI_COMMAND_LS,
-	CLI_COMMAND_KERNEL,
-	CLI_COMMAND_SYSTEM,
-	CLI_COMMAND_DATA,
-	CLI_COMMAND_SET,
-	CLI_COMMAND_UNSET,
-	CLI_COMMAND_BEFORE,
-	CLI_COMMAND_BOOT,
-	CLI_COMMAND_SAVE,
-	CLI_COMMAND_MENU,
-	CLI_COMMAND_NONE
+/* The commands, in the order of the table below. */
+enum ok_command {
+	OK_COMMAND_BOOT = 0,
+	OK_COMMAND_PRINTENV,
+	OK_COMMAND_SETENV,
+	OK_COMMAND_UNSETENV,
+	OK_COMMAND_SET_DEFAULT,
+	OK_COMMAND_SET_DEFAULTS,
+	OK_COMMAND_BEFORE,
+	OK_COMMAND_SAVE,
+	OK_COMMAND_DIR,
+	OK_COMMAND_PROBE_SCSI,
+	OK_COMMAND_PROBE_SCSI_ALL,
+	OK_COMMAND_PARTITIONS,
+	OK_COMMAND_SHOW_DISKS,
+	OK_COMMAND_DEVALIAS,
+	OK_COMMAND_SHOW_DEVS,
+	OK_COMMAND_BANNER,
+	OK_COMMAND_MENU,
+	OK_COMMAND_RESET_ALL,
+	OK_COMMAND_POWER_OFF,
+	OK_COMMAND_WORDS,
+	OK_COMMAND_HELP,
+	OK_COMMAND_COUNT
 };
 
-/* The names of the commands, by their number. */
-static const char *const command_names[CLI_COMMAND_NONE] = {
-	"help", "show", "ls", "kernel", "system", "data", "set", "unset", "before", "boot", "save", "menu",
+/* The commands of the loader, and whether the rest of the line is their own. */
+static const struct zbl_ok_command ok_commands[OK_COMMAND_COUNT] = {
+	{ "boot", 1 },
+	{ "printenv", 1 },
+	{ "setenv", 1 },
+	{ "unsetenv", 1 },
+	{ "set-default", 1 },
+	{ "set-defaults", 0 },
+	{ "before", 0 },
+	{ "save", 0 },
+	{ "dir", 1 },
+	{ "probe-scsi", 0 },
+	{ "probe-scsi-all", 0 },
+	{ "partitions", 1 },
+	{ "show-disks", 0 },
+	{ "devalias", 0 },
+	{ "show-devs", 0 },
+	{ "banner", 0 },
+	{ "menu", 0 },
+	{ "reset-all", 0 },
+	{ "power-off", 0 },
+	{ "words", 0 },
+	{ "help", 1 },
 };
 
-/* The help, a line for each command. */
-static const char *const help_lines[] = {
-	"show            what would be started",
-	"ls [PART]       kernels and images",
-	"kernel NAME     choose the kernel",
-	"system NAME     choose the system image, or partition [N]",
-	"data NAME       choose the data image",
-	"set NAME=VALUE  add an option",
-	"unset NAME      take an option away",
-	"before          take the settings before",
-	"boot            start once",
-	"save            save as the usual start",
-	"menu            back to the menu",
+/* One line of the help and the command it tells of. */
+struct ok_help {
+	const char *command;
+	const char *text;
 };
 
-static enum zbl_menu_action command_run(struct zbl_menu *menu);
-static enum cli_command command_find(const char *name);
-static enum zbl_menu_action command_do(struct zbl_menu *menu, const char *name, char *value);
-static void help_write(struct zbl_menu *menu);
-static void show_write(struct zbl_menu *menu);
-static void ls_write(struct zbl_menu *menu, const char *part);
-static unsigned ls_group(struct zbl_menu *menu, enum zbl_boot_item_kind kind, uint16_t place, const char *part, unsigned total);
-static void kernel_command(struct zbl_menu *menu, const char *value);
-static void system_command(struct zbl_menu *menu, const char *value);
-static void system_partition(struct zbl_menu *menu, const char *value, const char *number);
-static void data_command(struct zbl_menu *menu, const char *value);
-static void set_command(struct zbl_menu *menu, const char *value);
-static void unset_command(struct zbl_menu *menu, const char *value);
-static void before_command(struct zbl_menu *menu);
-static enum zbl_menu_action boot_command(struct zbl_menu *menu);
-static enum zbl_menu_action save_command(struct zbl_menu *menu);
-static const struct zbl_boot_item *item_find(const struct zbl_menu *menu, enum zbl_boot_item_kind kind, uint16_t place, const char *name);
-static void answer_write(struct zbl_menu *menu, const char *head, const char *name);
-static void not_found_write(struct zbl_menu *menu, const char *name);
-static void problem_write(struct zbl_menu *menu);
-static void refusal_write(struct zbl_menu *menu);
-static void log_text(struct zbl_menu *menu, const char *string);
-static void log_bytes(struct zbl_menu *menu, const char *bytes, size_t length);
-static void log_add(struct zbl_menu *menu, const char *bytes, size_t length);
-static unsigned log_count(const struct zbl_menu *menu);
-static void log_drop_first(struct zbl_menu *menu);
+/* The help, in the order it is listed. */
+static const struct ok_help ok_help_lines[] = {
+	{ "boot", "boot [DEVICE] [FILE] [NAME=VALUE ...]" },
+	{ "boot", "                      start zedBSD, with changes for this start only" },
+	{ "printenv", "printenv [NAME]       show the settings" },
+	{ "setenv", "setenv NAME VALUE     change a setting for this start" },
+	{ "unsetenv", "unsetenv NAME         take a setting away" },
+	{ "set-default", "set-default NAME      take a setting back to the saved one" },
+	{ "set-defaults", "set-defaults          take all settings back to the saved ones" },
+	{ "before", "before                take the settings saved before" },
+	{ "save", "save                  save the settings as the usual ones" },
+	{ "probe-scsi", "probe-scsi            look again for the disks, by what they hang on" },
+	{ "partitions", "partitions [DISK[:N]] list the partitions" },
+	{ "show-disks", "show-disks            list the disks and choose one for Control-Y" },
+	{ "devalias", "devalias              list the short names" },
+	{ "show-devs", "show-devs             list the device paths" },
+	{ "dir", "dir DISK:N[,PATH]     list a directory" },
+	{ "dir", "dir [PART]            list the kernels and images" },
+	{ "banner", "banner                show the machine and the version" },
+	{ "menu", "menu                  go to the menu" },
+	{ "reset-all", "reset-all             restart the machine" },
+	{ "power-off", "power-off             turn the machine off" },
+	{ "words", "words                 list all words" },
+	{ "help", "help [NAME]           tell of one command" },
+};
+
+/* How many lines the help has. */
+#define OK_HELP_COUNT ((unsigned)(sizeof(ok_help_lines) / sizeof(ok_help_lines[0])))
+
+static enum zbl_menu_action ok_go(struct zbl_menu *menu);
+static enum zbl_menu_action ok_enter(struct zbl_menu *menu);
+static enum zbl_menu_action ok_paused_key(struct zbl_menu *menu, const struct zbl_menu_key *key);
+static enum zbl_menu_action ok_prompt_key(struct zbl_menu *menu, const struct zbl_menu_key *key);
+static void ok_drop(struct zbl_menu *menu);
+static void ok_restore(struct zbl_menu *menu);
+static int ok_flush(struct zbl_ok *ok);
+static void ok_job_next(struct zbl_menu *menu);
+static void ok_job_help(struct zbl_ok *ok);
+static void ok_job_words(struct zbl_ok *ok);
+static void ok_job_rows(struct zbl_menu *menu);
+static void ok_job_list(struct zbl_menu *menu);
+static int ok_command_run(struct zbl_menu *menu);
+static int command_wants_disks(const struct zbl_menu *menu, unsigned command, struct zbl_ok_text argument);
+static void command_list(struct zbl_menu *menu, enum zbl_ok_list list);
+static void command_partitions(struct zbl_menu *menu, struct zbl_ok_text argument);
+static void command_dir(struct zbl_menu *menu, struct zbl_ok_text argument);
+static enum zbl_menu_action ok_choose_key(struct zbl_menu *menu, const struct zbl_menu_key *key);
+static int boot_words(struct zbl_ok_text argument, struct zbl_ok_text words[2], unsigned *count, size_t *options);
+static void boot_keep(struct zbl_menu *menu);
+static int boot_startable(const struct zbl_menu *menu);
+static void loader_word(const struct zbl_menu *menu, struct menu_text *text);
+static void command_boot(struct zbl_menu *menu, struct zbl_ok_text argument);
+static void command_boot_start(struct zbl_menu *menu);
+static void command_boot_failed(struct zbl_menu *menu, const char *device, const char *file, const char *args, const char *why, const char *tail);
+static void command_printenv(struct zbl_menu *menu, struct zbl_ok_text argument);
+static void command_setenv(struct zbl_menu *menu, struct zbl_ok_text argument);
+static void command_unsetenv(struct zbl_menu *menu, struct zbl_ok_text argument);
+static void command_set_default(struct zbl_menu *menu, struct zbl_ok_text argument);
+static void command_set_defaults(struct zbl_menu *menu);
+static void command_before(struct zbl_menu *menu);
+static void command_save(struct zbl_menu *menu);
+static void command_banner(struct zbl_menu *menu);
+static void command_job(struct zbl_menu *menu, enum zbl_ok_job job, struct zbl_ok_text part);
+static void command_help(struct zbl_menu *menu, struct zbl_ok_text argument);
+static void command_end(struct zbl_menu *menu);
+static void value_line(struct zbl_menu *menu, struct zbl_ok_text name, int tell_unset);
+static void problem_line(struct zbl_menu *menu);
+static void out_line(struct zbl_ok *ok, const char *string);
+static void out_bytes(struct zbl_ok *ok, const char *bytes, size_t length);
+static void out_end(struct zbl_ok *ok);
+static void out_front(struct zbl_ok *ok, const char *string);
+static int word_next(struct zbl_ok_text line, size_t *position, struct zbl_ok_text *word);
+static int word_has_equal(struct zbl_ok_text word);
+static int word_is(struct zbl_ok_text word, const char *string);
+static void text_copy(char *destination, size_t size, const char *bytes, size_t length);
+static void bytes_copy(void *destination, const void *source, size_t size);
 static size_t string_length(const char *string);
-static int word_is(const char *word, const char *name);
-static int starts_with(const char *string, const char *prefix);
 
 /*
- * Starts the output with its first line.
+ * Empties the command line; the screen's size is taken when the loader gives it.
  */
 void
 menu_cli_init(
 	struct zbl_menu *menu)
 {
-	log_text(menu, TEXT_GREETING);
-}
+	struct zbl_ok *ok;
 
-/*
- * Makes the rows of the command line: the output's lines and the typed one.
- */
-void
-menu_cli_fill(
-	struct zbl_menu *menu)
-{
-	unsigned lines;
-	unsigned line;
-
-	/* A row for each line of the output, in order. */
-	lines = log_count(menu);
-	for (line = 0U; line < lines; line++)
-		menu_show_add(menu, CODE_CLI_LINE + line);
-
-	/* Then the line being typed. */
-	menu_show_add(menu, CODE_CLI_TYPED);
-}
-
-/*
- * Words a row of the command line; a typed line too long for the row shows its
- * end.
- */
-void
-menu_cli_row(
-	const struct zbl_menu *menu,
-	unsigned code,
-	struct zbl_menu_row *row)
-{
-	struct menu_text name;
-	size_t prompt;
-	size_t from;
-	size_t end;
-	unsigned line;
-
-	/* Words the typed line after its mark. */
-	menu_text_start(&name, row->name, sizeof(row->name));
-	if (code == CODE_CLI_TYPED) {
-		row->kind = ZBL_MENU_ROW_TYPED;
-		prompt = string_length(PROMPT);
-		from = 0U;
-
-		/* A line that does not fit loses its start to "...". */
-		if (prompt + menu->typed_length > TYPED_WIDTH) {
-			menu_text(&name, "...");
-			from = menu->typed_length - (TYPED_WIDTH - 3U);
-		} else {
-			menu_text(&name, PROMPT);
-		}
-
-		/* Writes what is shown of it. */
-		menu_text_bytes(&name, menu->typed + from, menu->typed_length - from);
+	/* Without storage the command line is never opened. */
+	ok = menu->machine->ok;
+	if (ok == NULL)
 		return;
-	}
 
-	/* A line of output is found by counting the ends before it. */
-	row->kind = ZBL_MENU_ROW_TEXT;
-	from = 0U;
-	for (line = 0U; line < code - CODE_CLI_LINE; line++) {
-		while (from < menu->log_length && menu->log[from] != '\n')
-			from++;
+	/* The interpreter, the typed line and a screen that takes writes before its size is given. */
+	zbl_ok_forth_init(&ok->forth, ok_commands, OK_COMMAND_COUNT);
+	zbl_ok_line_init(&ok->line);
+	zbl_ok_screen_init(&ok->screen, ZBL_OK_COLUMNS_MAX, ZBL_OK_ROWS_MAX);
+	ok->columns = 0U;
+	ok->rows = 0U;
+	ok->holding = 0;
 
-		/* Passes the end. */
-		if (from < menu->log_length)
-			from++;
-	}
+	/* Nothing is running or waiting. */
+	ok->mode = ZBL_OK_MODE_PROMPT;
+	ok->job = ZBL_OK_JOB_NONE;
+	ok->job_row = 0U;
+	ok->job_part[0] = '\0';
+	ok->out_length = 0U;
+	ok->out_shown = 0U;
+	ok->after = ZBL_MENU_NONE;
+	ok->kept_edits_length = 0U;
 
-	/* Copies the line without its end. */
-	end = from;
-	while (end < menu->log_length && menu->log[end] != '\n')
-		end++;
-
-	/* Writes it. */
-	menu_text_bytes(&name, menu->log + from, end - from);
+	/* The disks are read when a command first needs them. */
+	ok->disks_known = 0;
+	ok->disks_fresh = 0;
+	ok->probe = 0;
 }
 
 /*
- * Runs the typed line.
- */
-enum zbl_menu_action
-menu_cli_enter(
-	struct zbl_menu *menu,
-	unsigned code)
-{
-	enum zbl_menu_action action;
-
-	/* Only the typed row can be selected. */
-	(void)code;
-	action = command_run(menu);
-
-	/* Reports the action. */
-	return action;
-}
-
-/*
- * Takes the letters, Backspace and Escape of the command line.  Returns 0 for
- * any other key.
+ * Takes a key on the command line; every key is the command line's.
  */
 int
 menu_cli_key(
@@ -232,657 +243,1682 @@ menu_cli_key(
 	const struct zbl_menu_key *key,
 	enum zbl_menu_action *action)
 {
-	/* Escape drops the typed line and goes back. */
-	*action = ZBL_MENU_NONE;
-	if (key->kind == ZBL_MENU_KEY_ESCAPE) {
-		menu->typed_length = 0U;
-		menu->typed[0] = '\0';
-		menu_back(menu);
-		*action = ZBL_MENU_DRAW;
-		return 1;
-	}
+	struct zbl_ok *ok;
 
-	/* Backspace takes back the last character. */
-	if (key->kind == ZBL_MENU_KEY_BACKSPACE) {
-		if (menu->typed_length != 0U) {
-			menu->typed_length--;
-			menu->typed[menu->typed_length] = '\0';
-			*action = ZBL_MENU_DRAW;
+	/* What a key does depends on what the command line is doing. */
+	ok = menu->machine->ok;
+	switch (ok->mode) {
+	case ZBL_OK_MODE_BUSY:
+		/* Escape stops what runs; any other key is dropped and the run goes on. */
+		if (key->kind == ZBL_MENU_KEY_ESCAPE) {
+			zbl_ok_forth_stop(&ok->forth);
+			ok->job = ZBL_OK_JOB_NONE;
+			*action = ok_go(menu);
+		} else {
+			*action = ZBL_MENU_RUN;
 		}
 
-		return 1;
+		break;
+	case ZBL_OK_MODE_PAUSED:
+		*action = ok_paused_key(menu, key);
+		break;
+	case ZBL_OK_MODE_DISKS:
+		/* The keys wait in the firmware while the disks are read. */
+		*action = ZBL_MENU_NONE;
+		break;
+	case ZBL_OK_MODE_DIRECTORY:
+		/* Escape stops the listing; any other key is dropped and it goes on. */
+		if (key->kind == ZBL_MENU_KEY_ESCAPE) {
+			ok_drop(menu);
+			*action = ok_go(menu);
+		} else {
+			*action = ZBL_MENU_DIRECTORY;
+		}
+
+		break;
+	case ZBL_OK_MODE_CHOOSING:
+		*action = ok_choose_key(menu, key);
+		break;
+	default:
+		*action = ok_prompt_key(menu, key);
+		break;
 	}
-
-	/* Any other key but a character is the menu's. */
-	if (key->kind != ZBL_MENU_KEY_CHARACTER)
-		return 0;
-
-	/* A letter with Ctrl or Alt is not text. */
-	if ((key->modifiers & (ZBL_BOOT_OVERRIDE_KMSG | ZBL_BOOT_OVERRIDE_ALT)) != 0U)
-		return 1;
-
-	/* Only printable ASCII is typed, and only as far as the room. */
-	if (key->character < ' ' || key->character > '~' || menu->typed_length >= ZBL_MENU_TYPED_MAX)
-		return 1;
-
-	/* Appends the character. */
-	menu->typed[menu->typed_length] = key->character;
-	menu->typed_length++;
-	menu->typed[menu->typed_length] = '\0';
-	*action = ZBL_MENU_DRAW;
 
 	/* Reports the key used. */
 	return 1;
 }
 
-/* Echoes the typed line, splits it into a command and its value and does it. */
-static enum zbl_menu_action
-command_run(
+/*
+ * Shows a text the loader or a change refused; a start asked for on the
+ * command line is over then, and its settings are taken back.
+ */
+void
+menu_cli_refused(
+	struct zbl_menu *menu,
+	const char *text)
+{
+	struct zbl_ok *ok;
+	int flushed;
+
+	/* A start that was refused does not happen. */
+	ok = menu->machine->ok;
+	if (menu->ok_started) {
+		ok_restore(menu);
+		menu->ok_started = 0;
+	}
+
+	/* A command shows its own output when it is over. */
+	if (ok->holding) {
+		out_line(ok, text);
+		return;
+	}
+
+	/* The loader's own words are shown at once, on a new page. */
+	zbl_ok_screen_page(&ok->screen);
+	out_line(ok, text);
+	flushed = ok_flush(ok);
+	if (!flushed)
+		ok->mode = ZBL_OK_MODE_PAUSED;
+}
+
+/*
+ * Tells why a start asked for on the command line failed, and goes on at the
+ * prompt with the settings as they were.
+ */
+enum zbl_menu_action
+menu_cli_failed(
+	struct zbl_menu *menu,
+	const char *reason)
+{
+	struct zbl_ok *ok;
+	size_t start;
+	size_t end;
+	int flushed;
+
+	/* The settings are taken back and nothing is left to run. */
+	ok = menu->machine->ok;
+	ok_restore(menu);
+	menu->ok_started = 0;
+	menu->seconds = 0U;
+	menu->note[0] = '\0';
+	menu->refused = 0;
+	ok->job = ZBL_OK_JOB_NONE;
+	ok->after = ZBL_MENU_NONE;
+	ok->out_length = 0U;
+	ok->out_shown = 0U;
+	if (reason == NULL)
+		reason = "";
+
+	/* The reason, line by line, and an empty line after it. */
+	start = 0U;
+	for (;;) {
+		end = start;
+		while (reason[end] != '\0' && reason[end] != '\n')
+			end++;
+
+		out_bytes(ok, reason + start, end - start);
+		out_end(ok);
+		if (reason[end] == '\0')
+			break;
+
+		start = end + 1U;
+	}
+
+	out_end(ok);
+
+	/* Shows it from the top of a page. */
+	zbl_ok_screen_fresh(&ok->screen);
+	zbl_ok_screen_page(&ok->screen);
+	ok->mode = ZBL_OK_MODE_PROMPT;
+	flushed = ok_flush(ok);
+	if (!flushed)
+		ok->mode = ZBL_OK_MODE_PAUSED;
+
+	/* Reports the rows to draw. */
+	return ZBL_MENU_DRAW;
+}
+
+/*
+ * Whether the command line is shown.
+ */
+int
+zbl_menu_console(
+	const struct zbl_menu *menu)
+{
+	/* It is shown on its screen, which opens only with its storage. */
+	if (menu == NULL || menu->screen != ZBL_MENU_CLI || menu->machine->ok == NULL)
+		return 0;
+
+	/* Reports the command line. */
+	return 1;
+}
+
+/*
+ * Takes the size of the text screen; another size than before starts the
+ * output again with the rows of the first screen.
+ */
+void
+zbl_menu_console_size(
+	struct zbl_menu *menu,
+	unsigned columns,
+	unsigned rows)
+{
+	const struct zbl_start_screen *start;
+	struct zbl_ok *ok;
+	struct menu_text text;
+	char line[ZBL_OK_COLUMNS_MAX + 1U];
+	unsigned row;
+	int mark;
+
+	/* The same size keeps the output. */
+	if (menu == NULL || menu->machine->ok == NULL)
+		return;
+
+	ok = menu->machine->ok;
+	if (columns == ok->columns && rows == ok->rows)
+		return;
+
+	/* Drops what was still running or waiting. */
+	ok_drop(menu);
+	ok->columns = columns;
+	ok->rows = rows;
+	ok->mode = ZBL_OK_MODE_PROMPT;
+	zbl_ok_screen_init(&ok->screen, columns, rows);
+
+	/* The rows of the first screen, the logo beside the machine's lines. */
+	start = menu->machine->start;
+	for (row = 0U; start != NULL && row < start->count && row < ZBL_START_ROWS; row++) {
+		mark = ZBL_OK_NO_MARK;
+		if (row >= 1U && row <= 5U)
+			mark = (int)row - (int)ZBL_START_BANNER;
+
+		zbl_ok_screen_row_add(&ok->screen, start->lines[row], mark);
+	}
+
+	/* Then how long the machine still waits. */
+	if (menu->seconds == 0U)
+		return;
+
+	menu_text_start(&text, line, sizeof(line));
+	menu_text(&text, TEXT_SECONDS_HEAD);
+	menu_number(&text, menu->seconds);
+	menu_text(&text, TEXT_SECONDS_TAIL);
+	zbl_ok_screen_row_add(&ok->screen, line, ZBL_OK_NO_MARK);
+}
+
+/*
+ * Gives one row of the command line, from 0 at the top.
+ */
+void
+zbl_menu_console_row(
+	const struct zbl_menu *menu,
+	unsigned index,
+	struct zbl_ok_view *view)
+{
+	const struct zbl_ok_screen *screen;
+	const struct zbl_ok_line *line;
+	const char *head;
+	struct zbl_ok *ok;
+	int console;
+	int compiling;
+
+	/* Off the command line every row is empty. */
+	screen = NULL;
+	line = NULL;
+	head = NULL;
+	console = zbl_menu_console(menu);
+	if (console) {
+		ok = menu->machine->ok;
+		screen = &ok->screen;
+
+		/* Under the output stands the prompt and the line, or the question of the page. */
+		if (ok->mode == ZBL_OK_MODE_PROMPT) {
+			head = OK_PROMPT;
+			compiling = zbl_ok_forth_compiling(&ok->forth);
+			if (compiling)
+				head = OK_PROMPT_COMPILING;
+
+			line = &ok->line;
+		} else if (ok->mode == ZBL_OK_MODE_PAUSED) {
+			head = OK_MORE;
+		} else if (ok->mode == ZBL_OK_MODE_DISKS) {
+			head = OK_LOOKING;
+		} else if (ok->mode == ZBL_OK_MODE_CHOOSING) {
+			head = OK_CHOOSE;
+		}
+	}
+
+	zbl_ok_screen_view(screen, head, line, index, view);
+}
+
+/*
+ * Whether the last start was asked for on the command line.
+ */
+int
+zbl_menu_console_started(
+	const struct zbl_menu *menu)
+{
+	/* Reports what the command line recorded. */
+	if (menu == NULL)
+		return 0;
+
+	return menu->ok_started;
+}
+
+/*
+ * Goes on with a command that is still running.
+ */
+enum zbl_menu_action
+zbl_menu_run(
 	struct zbl_menu *menu)
 {
-	char line[ZBL_MENU_TYPED_MAX + 1U];
-	char echo[sizeof(PROMPT) + ZBL_MENU_TYPED_MAX];
-	struct menu_text text;
 	enum zbl_menu_action action;
-	char *name;
-	char *value;
-	size_t length;
-	size_t at;
-	size_t index;
+	int console;
 
-	/* An empty line does nothing. */
-	length = menu->typed_length;
-	if (length == 0U)
+	/* Only a running command goes on. */
+	console = zbl_menu_console(menu);
+	if (!console || menu->machine->ok->mode != ZBL_OK_MODE_BUSY)
 		return ZBL_MENU_NONE;
 
-	/* Takes the typed line and empties it. */
-	for (index = 0U; index < length; index++)
-		line[index] = menu->typed[index];
-	line[length] = '\0';
-	menu->typed_length = 0U;
-	menu->typed[0] = '\0';
-
-	/* Passes the blanks before the command. */
-	at = 0U;
-	while (line[at] == ' ')
-		at++;
-
-	/* A line of blanks is no command. */
-	if (line[at] == '\0')
-		return ZBL_MENU_DRAW;
-
-	/* Echoes what was typed. */
-	menu_text_start(&text, echo, sizeof(echo));
-	menu_text(&text, PROMPT);
-	menu_text(&text, line);
-	log_text(menu, echo);
-
-	/* Finds where the command's name ends. */
-	name = line + at;
-	while (line[at] != ' ' && line[at] != '\0')
-		at++;
-
-	/* Ends the name there. */
-	if (line[at] != '\0') {
-		line[at] = '\0';
-		at++;
-	}
-
-	/* The value is the rest, without the blanks around it. */
-	while (line[at] == ' ')
-		at++;
-	value = line + at;
-	while (length > at && line[length - 1U] == ' ') {
-		line[length - 1U] = '\0';
-		length--;
-	}
-
-	/* Does it. */
-	action = command_do(menu, name, value);
-
-	/* The command line, if still shown, has new rows. */
-	if (menu->screen == ZBL_MENU_CLI) {
-		menu_show(menu);
-		menu_select_first(menu);
-	}
-
-	/* Reports the action. */
-	return action;
-}
-
-/* Gives the command of a name, or CLI_COMMAND_NONE. */
-static enum cli_command
-command_find(
-	const char *name)
-{
-	unsigned command;
-	int same;
-
-	/* Looks the name up, the case mattering. */
-	for (command = 0U; command < CLI_COMMAND_NONE; command++) {
-		same = word_is(name, command_names[command]);
-		if (same)
-			return (enum cli_command)command;
-	}
-
-	/* No command has the name. */
-	return CLI_COMMAND_NONE;
-}
-
-/* Does one command; value is writable, its blanks may be turned into ends. */
-static enum zbl_menu_action
-command_do(
-	struct zbl_menu *menu,
-	const char *name,
-	char *value)
-{
-	enum zbl_menu_action action;
-	enum cli_command command;
-	char unknown[ZBL_MENU_TYPED_MAX + sizeof(TEXT_NO_COMMAND)];
-	struct menu_text text;
-
-	/* Each command by its name; all but a few only write. */
-	action = ZBL_MENU_DRAW;
-	command = command_find(name);
-	switch (command) {
-	case CLI_COMMAND_HELP:
-		help_write(menu);
-		break;
-	case CLI_COMMAND_SHOW:
-		show_write(menu);
-		break;
-	case CLI_COMMAND_LS:
-		ls_write(menu, value);
-		break;
-	case CLI_COMMAND_KERNEL:
-		kernel_command(menu, value);
-		break;
-	case CLI_COMMAND_SYSTEM:
-		system_command(menu, value);
-		break;
-	case CLI_COMMAND_DATA:
-		data_command(menu, value);
-		break;
-	case CLI_COMMAND_SET:
-		set_command(menu, value);
-		break;
-	case CLI_COMMAND_UNSET:
-		unset_command(menu, value);
-		break;
-	case CLI_COMMAND_BEFORE:
-		before_command(menu);
-		break;
-	case CLI_COMMAND_BOOT:
-		action = boot_command(menu);
-		break;
-	case CLI_COMMAND_SAVE:
-		action = save_command(menu);
-		break;
-	case CLI_COMMAND_MENU:
-		menu_back(menu);
-		break;
-	default:
-		menu_text_start(&text, unknown, sizeof(unknown));
-		menu_text(&text, name);
-		menu_text(&text, TEXT_NO_COMMAND);
-		log_text(menu, unknown);
-		break;
-	}
+	action = ok_go(menu);
 
 	/* Reports what the loader does next. */
 	return action;
 }
 
-/* Writes the commands. */
-static void
-help_write(
-	struct zbl_menu *menu)
+/*
+ * Whether the disks are to be looked for anew, with a driver on every device,
+ * before they are read.
+ */
+int
+zbl_menu_disks_probe(
+	const struct zbl_menu *menu)
 {
-	unsigned index;
+	/* What the command that asked for them wants. */
+	if (menu == NULL || menu->machine->ok == NULL)
+		return 0;
 
-	/* One line for each. */
-	for (index = 0U; index < sizeof(help_lines) / sizeof(help_lines[0]); index++)
-		log_text(menu, help_lines[index]);
+	return menu->machine->ok->probe;
 }
 
-/* Writes the made configuration, a setting to a line, and what stops it. */
-static void
-show_write(
+/*
+ * Goes on after the disks were read: the command that asked for them is run
+ * again, with the table there.
+ */
+enum zbl_menu_action
+zbl_menu_disks_read(
 	struct zbl_menu *menu)
 {
-	const char *text;
-	size_t size;
-	size_t start;
-	size_t end;
+	struct zbl_ok *ok;
+	enum zbl_menu_action action;
+	int console;
+
+	/* Only a command waiting for the disks goes on. */
+	console = zbl_menu_console(menu);
+	if (!console || menu->machine->ok->mode != ZBL_OK_MODE_DISKS)
+		return ZBL_MENU_NONE;
+
+	ok = menu->machine->ok;
+	ok->disks_known = 1;
+	ok->disks_fresh = 1;
+	ok->mode = ZBL_OK_MODE_BUSY;
+	(void)ok_command_run(menu);
+	action = ok_go(menu);
+
+	/* Reports what the loader does next. */
+	return action;
+}
+
+/*
+ * Tells which directory is being listed: a partition of the disks and a
+ * path; returns 0 when none is.
+ */
+int
+zbl_menu_directory(
+	const struct zbl_menu *menu,
+	unsigned *partition,
+	struct zbl_ok_text *path)
+{
+	const struct zbl_ok *ok;
+	int console;
+
+	/* Only a listing under way has one. */
+	console = zbl_menu_console(menu);
+	if (!console || menu->machine->ok->job != ZBL_OK_JOB_DIRECTORY)
+		return 0;
+
+	ok = menu->machine->ok;
+	*partition = ok->directory_partition;
+	path->bytes = ok->job_part;
+	path->length = string_length(ok->job_part);
+
+	/* Succeeded: the directory is told. */
+	return 1;
+}
+
+/*
+ * Takes one name of the directory being listed, or its end; returns
+ * ZBL_MENU_DIRECTORY when the next one is wanted.
+ */
+enum zbl_menu_action
+zbl_menu_directory_take(
+	struct zbl_menu *menu,
+	const struct zbl_menu_directory_item *item)
+{
+	struct zbl_ok *ok;
+	struct menu_text text;
+	enum zbl_menu_action action;
+	char row[ZBL_OK_WAITING_SIZE - 2U];
+	int console;
+	int said;
+
+	/* Only a listing that waits for a name takes it. */
+	console = zbl_menu_console(menu);
+	if (!console || menu->machine->ok->mode != ZBL_OK_MODE_DIRECTORY)
+		return ZBL_MENU_NONE;
+
+	ok = menu->machine->ok;
+	if (ok->job != ZBL_OK_JOB_DIRECTORY || item == NULL)
+		return ZBL_MENU_NONE;
+
+	ok->mode = ZBL_OK_MODE_BUSY;
+	menu_text_start(&text, row, sizeof(row));
+	if (item->ended == ZBL_MENU_DIRECTORY_MORE) {
+		menu_disks_row(menu, item, &text);
+		out_line(ok, row);
+		ok->directory_named = 1;
+	} else {
+		said = menu_disks_end(menu, item->ended, &text);
+		if (said)
+			out_line(ok, row);
+
+		ok->job = ZBL_OK_JOB_NONE;
+	}
+
+	action = ok_go(menu);
+
+	/* Reports what the loader does next. */
+	return action;
+}
+
+/*
+ * Carries the command line on: the output waiting, an action for the loader,
+ * the answer made row by row and then the interpreter, until a page is full,
+ * the line is over or it has run for a while.
+ */
+static enum zbl_menu_action
+ok_go(
+	struct zbl_menu *menu)
+{
+	struct zbl_ok *ok;
+	struct zbl_ok_text text;
+	enum zbl_ok_state state;
+	enum zbl_menu_action action;
+	size_t taken;
+	unsigned turns;
+	int flushed;
+	int done;
+
+	/* Each round does the first thing still to be done. */
+	ok = menu->machine->ok;
+	turns = 0U;
+	for (;;) {
+		/* What was made and is not on the screen yet goes there first. */
+		flushed = ok_flush(ok);
+		if (!flushed) {
+			ok->mode = ZBL_OK_MODE_PAUSED;
+			return ZBL_MENU_DRAW;
+		}
+
+		/* An action waits until all the output before it is shown. */
+		if (ok->after != ZBL_MENU_NONE) {
+			action = ok->after;
+			ok->after = ZBL_MENU_NONE;
+			ok->mode = ZBL_OK_MODE_PROMPT;
+			return action;
+		}
+
+		/* The next name of a directory comes from the loader. */
+		if (ok->job == ZBL_OK_JOB_DIRECTORY) {
+			ok->mode = ZBL_OK_MODE_DIRECTORY;
+			return ZBL_MENU_DIRECTORY;
+		}
+
+		/* Then the next row of a long answer; the list disks are chosen from ends in its question. */
+		if (ok->job != ZBL_OK_JOB_NONE) {
+			ok_job_next(menu);
+			if (ok->mode == ZBL_OK_MODE_CHOOSING)
+				return ZBL_MENU_DRAW;
+
+			continue;
+		}
+
+		/* A line that runs on lets the loader look at the keys. */
+		if (turns >= OK_TURNS) {
+			ok->mode = ZBL_OK_MODE_BUSY;
+			return ZBL_MENU_RUN;
+		}
+
+		turns++;
+		state = zbl_ok_forth_step(&ok->forth, OK_STEPS);
+		if (state == ZBL_OK_OUTPUT) {
+			text = zbl_ok_forth_output(&ok->forth);
+			taken = zbl_ok_screen_write(&ok->screen, text.bytes, text.length);
+			zbl_ok_forth_taken(&ok->forth, taken);
+			if (taken < text.length) {
+				ok->mode = ZBL_OK_MODE_PAUSED;
+				return ZBL_MENU_DRAW;
+			}
+
+			continue;
+		}
+
+		if (state == ZBL_OK_COMMAND) {
+			done = ok_command_run(menu);
+			if (!done) {
+				ok->mode = ZBL_OK_MODE_DISKS;
+				return ZBL_MENU_DISKS;
+			}
+
+			continue;
+		}
+
+		if (state == ZBL_OK_RUNNING) {
+			ok->mode = ZBL_OK_MODE_BUSY;
+			return ZBL_MENU_RUN;
+		}
+
+		/* The line is over; the prompt comes back on a row of its own. */
+		zbl_ok_screen_fresh(&ok->screen);
+		ok->mode = ZBL_OK_MODE_PROMPT;
+		return ZBL_MENU_DRAW;
+	}
+}
+
+/* Keeps the typed line in the output and gives it to the interpreter. */
+static enum zbl_menu_action
+ok_enter(
+	struct zbl_menu *menu)
+{
+	struct zbl_ok *ok;
+	enum zbl_menu_action action;
+	const char *head;
+	int compiling;
+
+	/* The line stands in the output after its prompt. */
+	ok = menu->machine->ok;
+	head = OK_PROMPT;
+	compiling = zbl_ok_forth_compiling(&ok->forth);
+	if (compiling)
+		head = OK_PROMPT_COMPILING;
+
+	zbl_ok_screen_keep(&ok->screen, head, &ok->line);
+	zbl_ok_forth_line(&ok->forth, ok->line.text, ok->line.length);
+	zbl_ok_line_done(&ok->line, 1);
+
+	/* Runs it. */
+	action = ok_go(menu);
+
+	/* Reports what the loader does next. */
+	return action;
+}
+
+/* Takes a key at the end of a page: a page more, a line more or enough. */
+static enum zbl_menu_action
+ok_paused_key(
+	struct zbl_menu *menu,
+	const struct zbl_menu_key *key)
+{
+	struct zbl_ok *ok;
+	enum zbl_menu_action action;
+	int stop;
+
+	/* Space shows the next page. */
+	ok = menu->machine->ok;
+	if (key->kind == ZBL_MENU_KEY_CHARACTER && key->character == ' ') {
+		zbl_ok_screen_page(&ok->screen);
+		action = ok_go(menu);
+		return action;
+	}
+
+	/* Return shows one row more. */
+	if (key->kind == ZBL_MENU_KEY_ENTER) {
+		zbl_ok_screen_row_more(&ok->screen);
+		action = ok_go(menu);
+		return action;
+	}
+
+	/* q or Escape stops; any other key does nothing. */
+	stop = 0;
+	if (key->kind == ZBL_MENU_KEY_ESCAPE)
+		stop = 1;
+
+	if (key->kind == ZBL_MENU_KEY_CHARACTER && (key->character == 'q' || key->character == 'Q'))
+		stop = 1;
+
+	if (!stop)
+		return ZBL_MENU_NONE;
+
+	ok_drop(menu);
+	zbl_ok_screen_page(&ok->screen);
+	zbl_ok_screen_fresh(&ok->screen);
+	action = ok_go(menu);
+
+	/* Reports the prompt to draw. */
+	return action;
+}
+
+/* Takes a key at the prompt. */
+static enum zbl_menu_action
+ok_prompt_key(
+	struct zbl_menu *menu,
+	const struct zbl_menu_key *key)
+{
+	struct zbl_ok *ok;
+	enum zbl_ok_line_result result;
+	enum zbl_menu_action action;
+	int compiling;
+
+	/* The line takes the keys that edit it. */
+	ok = menu->machine->ok;
+	result = zbl_ok_line_key(&ok->line, key);
+	if (result == ZBL_OK_LINE_CHANGED)
+		return ZBL_MENU_DRAW;
+
+	if (result == ZBL_OK_LINE_ENTERED) {
+		action = ok_enter(menu);
+		return action;
+	}
+
+	if (result != ZBL_OK_LINE_ESCAPED)
+		return ZBL_MENU_NONE;
+
+	/* Escape ends an open definition, or goes back to the screen left. */
+	compiling = zbl_ok_forth_compiling(&ok->forth);
+	if (compiling) {
+		zbl_ok_forth_stop(&ok->forth);
+		action = ok_go(menu);
+		return action;
+	}
+
+	menu_back(menu);
+
+	/* Reports the screen to draw. */
+	return ZBL_MENU_DRAW;
+}
+
+/* Drops the line that runs, its output and its action; a start under way is taken back. */
+static void
+ok_drop(
+	struct zbl_menu *menu)
+{
+	struct zbl_ok *ok;
+
+	/* The interpreter and what it wrote. */
+	ok = menu->machine->ok;
+	zbl_ok_forth_refuse(&ok->forth, NULL);
+	zbl_ok_forth_taken(&ok->forth, ZBL_OK_OUT_MAX);
+	ok->out_length = 0U;
+	ok->out_shown = 0U;
+	ok->job = ZBL_OK_JOB_NONE;
+	ok->disks_fresh = 0;
+
+	/* A start not yet given to the loader does not happen. */
+	if (ok->after == ZBL_MENU_BOOT) {
+		ok_restore(menu);
+		menu->ok_started = 0;
+	}
+
+	ok->after = ZBL_MENU_NONE;
+}
+
+/* Takes the settings back to what they were before the boot command. */
+static void
+ok_restore(
+	struct zbl_menu *menu)
+{
+	struct zbl_ok *ok;
+
+	/* The choices and the lines changed by hand. */
+	ok = menu->machine->ok;
+	bytes_copy(&menu->choice, &ok->kept_choice, sizeof(menu->choice));
+	bytes_copy(menu->edits, ok->kept_edits, ok->kept_edits_length);
+	menu->edits_length = ok->kept_edits_length;
+	menu_rebuild(menu);
+}
+
+/* Puts the waiting output on the screen; returns 0 when a page is full. */
+static int
+ok_flush(
+	struct zbl_ok *ok)
+{
+	size_t taken;
+
+	/* The screen takes what fits the page. */
+	if (ok->out_shown < ok->out_length) {
+		taken = zbl_ok_screen_write(&ok->screen, ok->out + ok->out_shown, ok->out_length - ok->out_shown);
+		ok->out_shown += taken;
+		if (ok->out_shown < ok->out_length)
+			return 0;
+	}
+
+	/* All of it is shown, and the room is free again. */
+	ok->out_length = 0U;
+	ok->out_shown = 0U;
+	return 1;
+}
+
+/* Makes the next row of a long answer, or ends the answer. */
+static void
+ok_job_next(
+	struct zbl_menu *menu)
+{
+	struct zbl_ok *ok;
+
+	/* Each answer has its own rows. */
+	ok = menu->machine->ok;
+	switch (ok->job) {
+	case ZBL_OK_JOB_HELP:
+		ok_job_help(ok);
+		break;
+	case ZBL_OK_JOB_WORDS:
+		ok_job_words(ok);
+		break;
+	case ZBL_OK_JOB_SETTINGS:
+	case ZBL_OK_JOB_FILES:
+		ok_job_rows(menu);
+		break;
+	case ZBL_OK_JOB_LIST:
+		ok_job_list(menu);
+		break;
+	default:
+		ok->job = ZBL_OK_JOB_NONE;
+		break;
+	}
+}
+
+/* Makes the next line of the help, of all of it or of one command. */
+static void
+ok_job_help(
+	struct zbl_ok *ok)
+{
+	const char *more;
+	unsigned index;
+	unsigned seen;
+	int named;
+
+	/* The whole help, one line at a time. */
+	if (ok->job_part[0] == '\0') {
+		if (ok->job_row >= OK_HELP_COUNT) {
+			ok->job = ZBL_OK_JOB_NONE;
+			return;
+		}
+
+		out_line(ok, ok_help_lines[ok->job_row].text);
+		ok->job_row++;
+		return;
+	}
+
+	/* The lines of the command asked about. */
+	seen = 0U;
+	for (index = 0U; index < OK_HELP_COUNT; index++) {
+		named = menu_name_is(ok->job_part, string_length(ok->job_part), ok_help_lines[index].command);
+		if (!named)
+			continue;
+
+		if (seen == ok->job_row) {
+			out_line(ok, ok_help_lines[index].text);
+			ok->job_row++;
+			return;
+		}
+
+		seen++;
+	}
+
+	/* Then, for boot and setenv, what more there is to say. */
+	more = NULL;
+	named = menu_name_is(ok->job_part, string_length(ok->job_part), "boot");
+	if (named)
+		more = TEXT_BOOT_MORE;
+
+	named = menu_name_is(ok->job_part, string_length(ok->job_part), "setenv");
+	if (named)
+		more = TEXT_SETENV_MORE;
+
+	if (more != NULL && ok->job_row == seen) {
+		out_line(ok, more);
+		ok->job_row++;
+		return;
+	}
+
+	ok->job = ZBL_OK_JOB_NONE;
+}
+
+/* Makes the next row of words, as many as fit the width without cutting one. */
+static void
+ok_job_words(
+	struct zbl_ok *ok)
+{
+	const char *name;
 	size_t length;
 
-	/* Takes the lines the loader alone reads out. */
-	size = zbl_config_strip_menu(menu->made.text, menu->made.size, menu->scratch.text);
-	text = (const char *)menu->scratch.text;
+	/* Takes words while the next one fits the row. */
+	for (;;) {
+		name = zbl_ok_forth_name(&ok->forth, ok->job_row);
+		if (name == NULL)
+			break;
 
-	/* Writes each line that is not empty, without its ending. */
-	start = 0U;
-	while (start < size) {
-		/* Finds the line's end. */
-		end = start;
-		while (end < size && text[end] != '\n')
-			end++;
+		length = string_length(name);
+		if (ok->out_length != 0U && ok->out_length + 1U + length > ok->screen.columns)
+			break;
 
-		/* A CR before the LF is part of the ending. */
-		length = end - start;
-		if (length != 0U && text[start + length - 1U] == '\r')
-			length--;
+		if (ok->out_length != 0U)
+			out_bytes(ok, " ", 1U);
 
-		/* Writes the line. */
-		if (length != 0U)
-			log_bytes(menu, text + start, length);
-
-		/* Goes on past the ending. */
-		start = end + 1U;
+		out_bytes(ok, name, length);
+		ok->job_row++;
 	}
 
-	/* Says what stops it. */
-	problem_write(menu);
-}
-
-/* Writes the kernels, then the system images, then the data images, forty at most. */
-static void
-ls_write(
-	struct zbl_menu *menu,
-	const char *part)
-{
-	struct menu_system system;
-	struct menu_text text;
-	char more[ZBL_MENU_TEXT_SIZE];
-	uint16_t number;
-	unsigned total;
-
-	/* The kernels of the partition chosen as the system come first. */
-	total = 0U;
-	menu_system_effective(menu, &system);
-	if (system.kind == ZBL_MENU_SYSTEM_PARTITION) {
-		number = menu->machine->partitions[system.partition].number;
-		total = ls_group(menu, ZBL_BOOT_ITEM_KERNEL, number, part, total);
-	}
-
-	/* Then the boot volume's kernels, system images and data images. */
-	total = ls_group(menu, ZBL_BOOT_ITEM_KERNEL, ZBL_BOOT_PLACE_FAT, part, total);
-	total = ls_group(menu, ZBL_BOOT_ITEM_SYSTEM, ZBL_BOOT_PLACE_FAT, part, total);
-	total = ls_group(menu, ZBL_BOOT_ITEM_DATA, ZBL_BOOT_PLACE_FAT, part, total);
-
-	/* Forty names or fewer have nothing left to say. */
-	if (total <= LS_MAX)
-		return;
-
-	/* The names past the forty are only counted. */
-	menu_text_start(&text, more, sizeof(more));
-	menu_number(&text, total - LS_MAX);
-	menu_text(&text, " more. Type ls PART to narrow them.");
-	log_text(menu, more);
-}
-
-/* Writes the matching items of one kind and place; returns the number found so far. */
-static unsigned
-ls_group(
-	struct zbl_menu *menu,
-	enum zbl_boot_item_kind kind,
-	uint16_t place,
-	const char *part,
-	unsigned total)
-{
-	const struct zbl_boot_list *list;
-	const struct zbl_boot_item *item;
-	char line[ZBL_MENU_ROW_NAME_SIZE + ZBL_MENU_ROW_DETAIL_SIZE];
-	struct menu_text text;
-	uint32_t index;
-	size_t column;
-	int matches;
-
-	/* Looks at the list in its order. */
-	list = menu->machine->list;
-	for (index = 0U; index < list->count; index++) {
-		item = &list->items[list->order[index]];
-		if ((enum zbl_boot_item_kind)item->kind != kind || item->place != place)
-			continue;
-
-		/* A part given narrows the names. */
-		matches = zbl_boot_name_matches(item->name, part);
-		if (!matches)
-			continue;
-
-		/* Past the forty only the count goes on. */
-		total++;
-		if (total > LS_MAX)
-			continue;
-
-		/* The name, then the right text at its column or after a blank. */
-		menu_text_start(&text, line, sizeof(line));
-		menu_text(&text, item->name);
-		column = text.length;
-		do {
-			menu_text(&text, " ");
-			column++;
-		} while (column < NAME_COLUMN);
-		menu_item_detail(menu, item, &text);
-		log_text(menu, line);
-	}
-
-	/* Reports the number so far. */
-	return total;
-}
-
-/* Chooses a kernel by name, or writes kernel= for a value with a path. */
-static void
-kernel_command(
-	struct zbl_menu *menu,
-	const char *value)
-{
-	const struct zbl_boot_item *item;
-	struct menu_system system;
-	char token[sizeof("kernel=") + ZBL_MENU_TYPED_MAX];
-	struct menu_text text;
-	uint16_t number;
-	size_t index;
-	int path;
-	int set;
-	int boot0;
-
-	/* Without a name there is nothing to choose. */
-	if (value[0] == '\0') {
-		not_found_write(menu, value);
-		problem_write(menu);
+	/* No word left ends the list. */
+	if (ok->out_length == 0U) {
+		ok->job = ZBL_OK_JOB_NONE;
 		return;
 	}
 
-	/* A name with boot0: is one of the boot volume's; any other path is written as it is. */
-	boot0 = starts_with(value, "boot0:");
-	path = 0;
-	for (index = 0U; value[index] != '\0'; index++) {
-		if (value[index] == '/')
-			path = 1;
-	}
-
-	/* Writes a path as the kernel= line. */
-	if (!boot0 && path) {
-		menu_text_start(&text, token, sizeof(token));
-		menu_text(&text, "kernel=");
-		menu_text(&text, value);
-		set = menu_edit_set(menu, token, text.length);
-		if (set) {
-			menu_rebuild(menu);
-			answer_write(menu, "kernel: ", value);
-		} else {
-			refusal_write(menu);
-		}
-
-		problem_write(menu);
-		return;
-	}
-
-	/* Looks for the file: the chosen partition's first, then the boot volume's. */
-	item = NULL;
-	if (boot0) {
-		item = item_find(menu, ZBL_BOOT_ITEM_KERNEL, ZBL_BOOT_PLACE_FAT, value + 6);
-	} else {
-		menu_system_effective(menu, &system);
-		if (system.kind == ZBL_MENU_SYSTEM_PARTITION) {
-			number = menu->machine->partitions[system.partition].number;
-			item = item_find(menu, ZBL_BOOT_ITEM_KERNEL, number, value);
-		}
-
-		/* The boot volume's when the partition has none. */
-		if (item == NULL)
-			item = item_find(menu, ZBL_BOOT_ITEM_KERNEL, ZBL_BOOT_PLACE_FAT, value);
-	}
-
-	/* Takes it as the list would. */
-	if (item == NULL) {
-		not_found_write(menu, value);
-	} else {
-		menu_choose_kernel(menu, item);
-		answer_write(menu, "kernel: ", item->name);
-	}
-
-	/* Says what stops the result. */
-	problem_write(menu);
+	out_end(ok);
 }
 
-/* Chooses a system image by name, or a partition by the word partition and its number. */
+/* Makes the next row of the settings or of the files. */
 static void
-system_command(
-	struct zbl_menu *menu,
-	const char *value)
+ok_job_rows(
+	struct zbl_menu *menu)
 {
-	const struct zbl_boot_item *item;
-	const char *number;
-	int partition;
-
-	/* The word partition chooses a partition. */
-	partition = starts_with(value, "partition ");
-	if (!partition)
-		partition = word_is(value, "partition");
-	if (partition) {
-		number = value + string_length("partition");
-		while (number[0] == ' ')
-			number++;
-		system_partition(menu, value, number);
-		problem_write(menu);
-		return;
-	}
-
-	/* Anything else names an image of the boot volume. */
-	item = NULL;
-	if (value[0] != '\0')
-		item = item_find(menu, ZBL_BOOT_ITEM_SYSTEM, ZBL_BOOT_PLACE_FAT, value);
-
-	/* Takes it as the list would, where boot0= allows. */
-	if (item == NULL) {
-		not_found_write(menu, value);
-	} else if (!menu->boot0_ok) {
-		log_text(menu, MENU_TEXT_BOOT0_ELSEWHERE);
-	} else {
-		menu_choose_system_image(menu, item->name);
-		answer_write(menu, "system: ", item->name);
-	}
-
-	/* Says what stops the result. */
-	problem_write(menu);
-}
-
-/* Chooses a partition by its number, which may be left out when there is one partition. */
-static void
-system_partition(
-	struct zbl_menu *menu,
-	const char *value,
-	const char *number)
-{
-	char name[ZBL_MENU_ROW_NAME_SIZE];
-	struct menu_text text;
-	unsigned count;
-	unsigned index;
-	unsigned wanted;
-	unsigned partition;
-	size_t at;
+	struct zbl_ok *ok;
 	int found;
 
-	/* The partitions the menu offers. */
-	count = menu->machine->partition_count;
-	if (count > ZBL_MENU_PARTITION_MAX)
-		count = ZBL_MENU_PARTITION_MAX;
+	/* The row is worded straight into the waiting output, leaving room for its end. */
+	ok = menu->machine->ok;
+	if (ok->job == ZBL_OK_JOB_SETTINGS)
+		found = menu_env_row(menu, ok->job_row, ok->out, ZBL_OK_WAITING_SIZE - 1U);
+	else
+		found = menu_env_file_row(menu, ok->job_part, ok->job_row, ok->out, ZBL_OK_WAITING_SIZE - 1U);
 
-	/* Without a number only one partition can be meant. */
-	found = 0;
-	partition = 0U;
-	if (number[0] == '\0') {
-		if (count != 1U) {
-			not_found_write(menu, "");
-			return;
-		}
-
-		found = 1;
-	}
-
-	/* Reads the number; a value past a partition number's range is no partition's. */
-	wanted = 0U;
-	for (at = 0U; number[at] != '\0'; at++) {
-		if (number[at] < '0' || number[at] > '9' || wanted > 0xffffU) {
-			not_found_write(menu, value);
-			return;
-		}
-
-		wanted = wanted * 10U + (unsigned)(number[at] - '0');
-	}
-
-	/* Looks the number up. */
 	if (!found) {
+		/* A list of files without any says so. */
+		if (ok->job == ZBL_OK_JOB_FILES && ok->job_row == 0U)
+			out_line(ok, TEXT_NO_FILES);
+
+		ok->job = ZBL_OK_JOB_NONE;
+		return;
+	}
+
+	ok->out_length = string_length(ok->out);
+	out_end(ok);
+	ok->job_row++;
+}
+
+/* Makes the next row of a list of the disks; the list disks are chosen from then asks. */
+static void
+ok_job_list(
+	struct zbl_menu *menu)
+{
+	const struct zbl_ok_devices *devices;
+	struct zbl_ok *ok;
+	int found;
+
+	/* The row is worded straight into the waiting output, leaving room for its end. */
+	ok = menu->machine->ok;
+	devices = menu->machine->devices;
+	found = zbl_ok_list_row(devices, &ok->request, ok->job_row, ok->out);
+	if (found) {
+		ok->out_length = string_length(ok->out);
+		out_end(ok);
+		ok->job_row++;
+		return;
+	}
+
+	ok->job = ZBL_OK_JOB_NONE;
+	if (ok->request.list == ZBL_OK_LIST_SHOW_DISKS && devices != NULL && devices->disk_count != 0U)
+		ok->mode = ZBL_OK_MODE_CHOOSING;
+}
+
+/* Does the command the interpreter handed over; returns 0, having done nothing, when the disks are to be read first. */
+static int
+ok_command_run(
+	struct zbl_menu *menu)
+{
+	struct zbl_ok *ok;
+	struct zbl_ok_text argument;
+	char line[ZBL_OK_LINE_MAX + 1U];
+	unsigned command;
+	size_t length;
+	int wants;
+
+	/* The interpreter's storage changes with its next call, so the text is copied. */
+	ok = menu->machine->ok;
+	command = zbl_ok_forth_command(&ok->forth, &argument);
+	length = argument.length;
+	if (length > ZBL_OK_LINE_MAX)
+		length = ZBL_OK_LINE_MAX;
+
+	text_copy(line, sizeof(line), argument.bytes, length);
+	argument.bytes = line;
+	argument.length = length;
+
+	/* Nothing is shown or changed before the disks a command needs are read. */
+	wants = command_wants_disks(menu, command, argument);
+	if (wants) {
+		ok->probe = command == OK_COMMAND_PROBE_SCSI || command == OK_COMMAND_PROBE_SCSI_ALL;
+		return 0;
+	}
+
+	/* The command's words start on a row of their own, and are shown when it is over. */
+	zbl_ok_screen_fresh(&ok->screen);
+	ok->holding = 1;
+	switch (command) {
+	case OK_COMMAND_BOOT:
+		command_boot(menu, argument);
+		break;
+	case OK_COMMAND_PRINTENV:
+		command_printenv(menu, argument);
+		break;
+	case OK_COMMAND_SETENV:
+		command_setenv(menu, argument);
+		break;
+	case OK_COMMAND_UNSETENV:
+		command_unsetenv(menu, argument);
+		break;
+	case OK_COMMAND_SET_DEFAULT:
+		command_set_default(menu, argument);
+		break;
+	case OK_COMMAND_SET_DEFAULTS:
+		command_set_defaults(menu);
+		break;
+	case OK_COMMAND_BEFORE:
+		command_before(menu);
+		break;
+	case OK_COMMAND_SAVE:
+		command_save(menu);
+		break;
+	case OK_COMMAND_DIR:
+		command_dir(menu, argument);
+		break;
+	case OK_COMMAND_PROBE_SCSI:
+	case OK_COMMAND_PROBE_SCSI_ALL:
+		command_list(menu, ZBL_OK_LIST_PROBE);
+		break;
+	case OK_COMMAND_PARTITIONS:
+		command_partitions(menu, argument);
+		break;
+	case OK_COMMAND_SHOW_DISKS:
+		command_list(menu, ZBL_OK_LIST_SHOW_DISKS);
+		break;
+	case OK_COMMAND_DEVALIAS:
+		command_list(menu, ZBL_OK_LIST_ALIASES);
+		break;
+	case OK_COMMAND_SHOW_DEVS:
+		command_list(menu, ZBL_OK_LIST_DEVICES);
+		break;
+	case OK_COMMAND_BANNER:
+		command_banner(menu);
+		break;
+	case OK_COMMAND_MENU:
+		command_end(menu);
+		menu_back(menu);
+		ok->after = ZBL_MENU_DRAW;
+		break;
+	case OK_COMMAND_RESET_ALL:
+		command_end(menu);
+		ok->after = ZBL_MENU_RESTART;
+		break;
+	case OK_COMMAND_POWER_OFF:
+		command_end(menu);
+		ok->after = ZBL_MENU_POWER_OFF;
+		break;
+	case OK_COMMAND_WORDS:
+		command_job(menu, ZBL_OK_JOB_WORDS, argument);
+		break;
+	case OK_COMMAND_HELP:
+		command_help(menu, argument);
+		break;
+	default:
+		break;
+	}
+
+	ok->holding = 0;
+	ok->disks_fresh = 0;
+
+	/* Succeeded: the command is done. */
+	return 1;
+}
+
+/* Reports whether a command needs the disks read before it can be done. */
+static int
+command_wants_disks(
+	const struct zbl_menu *menu,
+	unsigned command,
+	struct zbl_ok_text argument)
+{
+	const struct zbl_ok *ok;
+	struct zbl_ok_text words[2];
+	struct zbl_ok_text name;
+	struct zbl_ok_text value;
+	size_t position;
+	size_t options;
+	unsigned count;
+	unsigned index;
+	int split;
+	int shaped;
+	int wanted;
+	int named;
+	int more;
+
+	/* A loader without a table has no disks to read. */
+	if (menu->machine->devices == NULL)
+		return 0;
+
+	/* The lists without an argument read the disks anew. */
+	ok = menu->machine->ok;
+	switch (command) {
+	case OK_COMMAND_PROBE_SCSI:
+	case OK_COMMAND_PROBE_SCSI_ALL:
+	case OK_COMMAND_SHOW_DISKS:
+	case OK_COMMAND_DEVALIAS:
+	case OK_COMMAND_SHOW_DEVS:
+		return !ok->disks_fresh;
+	case OK_COMMAND_PARTITIONS:
+		if (argument.length == 0U)
+			return !ok->disks_fresh;
+
+		return !ok->disks_known;
+	default:
+		break;
+	}
+
+	/* The others use the table there is, once it was read. */
+	if (ok->disks_known)
+		return 0;
+
+	if (command == OK_COMMAND_DIR) {
+		shaped = menu_env_disk_shaped(argument);
+		return shaped;
+	}
+
+	if (command == OK_COMMAND_BOOT) {
+		split = boot_words(argument, words, &count, &options);
+		if (!split)
+			return 0;
+
 		for (index = 0U; index < count; index++) {
-			if (menu->machine->partitions[index].number == wanted) {
-				partition = index;
-				found = 1;
-				break;
+			wanted = menu_env_disks_wanted(menu, words[index]);
+			if (wanted)
+				return 1;
+		}
+
+		return 0;
+	}
+
+	if (command != OK_COMMAND_SETENV)
+		return 0;
+
+	/* setenv of the system or the kernel, whose value names a disk. */
+	position = 0U;
+	more = word_next(argument, &position, &name);
+	if (!more)
+		return 0;
+
+	named = word_is(name, "boot-device");
+	if (!named)
+		named = word_is(name, "boot-file");
+
+	more = word_next(argument, &position, &value);
+	if (!named || !more)
+		return 0;
+
+	wanted = menu_env_disks_wanted(menu, value);
+
+	/* Reports what the value needs. */
+	return wanted;
+}
+
+/* Shows one of the lists of the disks. */
+static void
+command_list(
+	struct zbl_menu *menu,
+	enum zbl_ok_list list)
+{
+	struct zbl_ok *ok;
+
+	/* Every disk, the root of the next start marked. */
+	ok = menu->machine->ok;
+	ok->request.list = list;
+	ok->request.disk = ZBL_OK_DISK_MAX;
+	ok->request.partition = 0U;
+	ok->request.marked = menu_disks_marked(menu);
+	ok->job = ZBL_OK_JOB_LIST;
+	ok->job_row = 0U;
+}
+
+/* partitions [DISK[:N]]: every partition, one disk's, or all about one. */
+static void
+command_partitions(
+	struct zbl_menu *menu,
+	struct zbl_ok_text argument)
+{
+	struct zbl_ok *ok;
+	struct menu_text why;
+	char why_bytes[ZBL_MENU_TEXT_SIZE];
+	int done;
+
+	/* Reads what is asked for. */
+	ok = menu->machine->ok;
+	menu_text_start(&why, why_bytes, sizeof(why_bytes));
+	done = menu_disks_partitions(menu, argument, &why);
+	if (!done) {
+		out_line(ok, why_bytes);
+		return;
+	}
+
+	ok->job = ZBL_OK_JOB_LIST;
+	ok->job_row = 0U;
+}
+
+/* dir [PART] or dir DISK[:N][,PATH]: the kernels and images, or a partition's directory. */
+static void
+command_dir(
+	struct zbl_menu *menu,
+	struct zbl_ok_text argument)
+{
+	struct zbl_ok *ok;
+	struct menu_text why;
+	char why_bytes[ZBL_MENU_TEXT_SIZE];
+	int shaped;
+	int done;
+
+	/* A word that is not a disk's narrows the list of files. */
+	shaped = menu_env_disk_shaped(argument);
+	if (!shaped) {
+		command_job(menu, ZBL_OK_JOB_FILES, argument);
+		return;
+	}
+
+	ok = menu->machine->ok;
+	menu_text_start(&why, why_bytes, sizeof(why_bytes));
+	done = menu_disks_directory(menu, argument, &why);
+	if (!done) {
+		out_line(ok, why_bytes);
+		return;
+	}
+
+	ok->job = ZBL_OK_JOB_DIRECTORY;
+	ok->job_row = 0U;
+}
+
+/* Takes a key at the question under the list of the disks. */
+static enum zbl_menu_action
+ok_choose_key(
+	struct zbl_menu *menu,
+	const struct zbl_menu_key *key)
+{
+	struct zbl_ok *ok;
+	struct menu_text path;
+	enum zbl_menu_action action;
+	char path_bytes[ZBL_OK_PATH_SIZE];
+	char letter[2];
+	int chosen;
+	int quit;
+
+	/* A letter of the list chooses its disk; q, Escape and Return none. */
+	ok = menu->machine->ok;
+	chosen = 0;
+	quit = 0;
+	letter[0] = '\0';
+	letter[1] = '\0';
+	menu_text_start(&path, path_bytes, sizeof(path_bytes));
+	if (key->kind == ZBL_MENU_KEY_CHARACTER) {
+		letter[0] = key->character;
+		chosen = menu_disks_letter(menu, key->character, &path);
+		quit = key->character == 'q' || key->character == 'Q';
+	}
+
+	if (key->kind == ZBL_MENU_KEY_ESCAPE || key->kind == ZBL_MENU_KEY_ENTER)
+		quit = 1;
+
+	if (!chosen && !quit)
+		return ZBL_MENU_NONE;
+
+	/* The question stays with the letter typed, and the line goes on after it. */
+	zbl_ok_screen_page(&ok->screen);
+	out_bytes(ok, OK_CHOOSE, sizeof(OK_CHOOSE) - 1U);
+	out_bytes(ok, letter, string_length(letter));
+	out_end(ok);
+	if (chosen) {
+		zbl_ok_line_cut_set(&ok->line, path_bytes, path.length);
+		out_bytes(ok, path_bytes, path.length);
+		out_line(ok, TEXT_CHOSEN_HEAD);
+	}
+
+	ok->mode = ZBL_OK_MODE_BUSY;
+	action = ok_go(menu);
+
+	/* Reports what the loader does next. */
+	return action;
+}
+
+/* boot [DEVICE] [FILE] [NAME=VALUE ...]: starts once, with changes for this start only. */
+static void
+command_boot(
+	struct zbl_menu *menu,
+	struct zbl_ok_text argument)
+{
+	struct zbl_ok *ok;
+	struct zbl_ok_text words[2];
+	struct zbl_ok_text word;
+	struct zbl_ok_text device_value;
+	struct zbl_ok_text device_part;
+	struct zbl_ok_text file_value;
+	struct zbl_ok_text file_part;
+	struct zbl_ok_text rest;
+	struct zbl_ok_text option;
+	struct zbl_ok_text normal;
+	struct menu_system system;
+	struct menu_text why;
+	struct menu_text text;
+	enum menu_env_word kind;
+	char why_bytes[ZBL_MENU_TEXT_SIZE];
+	char device[ZBL_OK_LINE_MAX + 1U];
+	char file[ZBL_OK_LINE_MAX + 1U];
+	char room[ZBL_OK_LINE_MAX + 1U];
+	const char *args;
+	size_t position;
+	size_t options;
+	unsigned count;
+	int startable;
+	int split;
+	int more;
+	int done;
+
+	/* Nothing after boot on the line is run. */
+	command_end(menu);
+
+	/* Splits the words. */
+	ok = menu->machine->ok;
+	split = boot_words(argument, words, &count, &options);
+	if (!split) {
+		out_line(ok, TEXT_BOOT_USAGE);
+		return;
+	}
+
+	args = argument.bytes + options;
+
+	/* Keeps the settings as they are, to take back when the start does not happen. */
+	boot_keep(menu);
+
+	/* Tells a device from a file by the first word. */
+	device_value.bytes = "";
+	device_value.length = 0U;
+	device_part = device_value;
+	file_value = device_value;
+	file_part = device_value;
+	if (count != 0U) {
+		normal = menu_disks_short(menu, words[0], room, sizeof(room));
+		kind = menu_env_boot_word(menu, normal, &device_part, &file_part);
+		if (kind != MENU_ENV_WORD_DEVICE && count == 2U) {
+			out_line(ok, TEXT_BOOT_USAGE);
+			return;
+		}
+
+		if (kind == MENU_ENV_WORD_DEVICE) {
+			device_value = words[0];
+			device_part = words[0];
+			if (count == 2U) {
+				file_value = words[1];
+				file_part = words[1];
 			}
+		} else if (kind == MENU_ENV_WORD_FILE) {
+			file_value = words[0];
+			file_part = words[0];
+		} else {
+			device_value = device_part;
+			file_value = words[0];
 		}
 	}
 
-	/* No partition has it. */
-	if (!found) {
-		not_found_write(menu, value);
+	/* What the line of the start shows before anything changes: the device typed or the root now, and the file typed. */
+	text_copy(device, sizeof(device), device_part.bytes, device_part.length);
+	if (device_part.length == 0U) {
+		word.bytes = "boot-device";
+		word.length = sizeof("boot-device") - 1U;
+		menu_text_start(&text, device, sizeof(device));
+		(void)menu_env_get(menu, word, &text);
+	}
+
+	text_copy(file, sizeof(file), file_part.bytes, file_part.length);
+
+	/* The device, then the file. */
+	menu_text_start(&why, why_bytes, sizeof(why_bytes));
+	if (device_value.length != 0U) {
+		done = menu_env_device(menu, device_value, &why);
+		if (!done) {
+			command_boot_failed(menu, device, file, args, why_bytes, TEXT_CANNOT_OPEN_DEVICE);
+			return;
+		}
+	}
+
+	if (file_value.length != 0U) {
+		done = menu_env_file(menu, file_value, &why);
+		if (!done) {
+			command_boot_failed(menu, device, file, args, why_bytes, TEXT_CANNOT_OPEN_FILE);
+			return;
+		}
+	}
+
+	/* A root of another disk needs a kernel of the loader's disk. */
+	startable = boot_startable(menu);
+	if (device_value.length != 0U && !startable) {
+		menu_system_effective(menu, &system);
+		menu_text_start(&why, why_bytes, sizeof(why_bytes));
+		menu_text(&why, "Name a kernel of ");
+		loader_word(menu, &why);
+		menu_text(&why, " too: boot ");
+		(void)menu_disks_name(menu, &system, &why);
+		menu_text(&why, " ");
+		loader_word(menu, &why);
+		menu_text(&why, ",NAME");
+		command_boot_failed(menu, device, file, args, why_bytes, TEXT_CANNOT_OPEN_DEVICE);
 		return;
 	}
 
-	/* Takes it as the list would. */
-	menu_choose_system_partition(menu, partition);
-	menu_text_start(&text, name, sizeof(name));
-	menu_partition_name(menu, partition, &text);
-	answer_write(menu, "system: ", name);
+	/* Then the lines given by name; a refusal of one says why and no more. */
+	position = 0U;
+	rest.bytes = args;
+	rest.length = argument.length - options;
+	for (;;) {
+		more = word_next(rest, &position, &option);
+		if (!more)
+			break;
+
+		done = menu_env_option(menu, option.bytes, option.length, &why);
+		if (!done) {
+			if (why.length != 0U)
+				out_line(ok, why_bytes);
+
+			ok_restore(menu);
+			return;
+		}
+	}
+
+	menu_rebuild(menu);
+	command_boot_start(menu);
 }
 
-/* Chooses the data image of an image system. */
+/* Starts the settings made when nothing stops them, saying what is started. */
 static void
-data_command(
-	struct zbl_menu *menu,
-	const char *value)
+command_boot_start(
+	struct zbl_menu *menu)
 {
-	const struct zbl_boot_item *item;
+	const struct zbl_uefi_root_config *root;
+	const struct zbl_uefi_kern_config *configuration;
+	struct zbl_ok *ok;
+	struct zbl_config_report report;
 	struct menu_system system;
+	struct zbl_ok_text name;
+	struct menu_text text;
+	int other;
+	char device[ZBL_OK_LINE_MAX + 1U];
+	char file[ZBL_KERN_CONFIG_KERNEL_PATH_STORAGE_SIZE + ZBL_OK_PATH_SIZE];
+	char line[ZBL_OK_WAITING_SIZE - 2U];
+	int passed;
 
-	/* A partition keeps its data in itself. */
-	menu_system_effective(menu, &system);
-	if (system.kind != ZBL_MENU_SYSTEM_IMAGE) {
-		log_text(menu, TEXT_IN_PARTITION);
-		problem_write(menu);
+	/* What stops a start says why. */
+	ok = menu->machine->ok;
+	passed = 0;
+	if (menu->problem == MENU_PROBLEM_NONE || menu->problem == MENU_PROBLEM_NOT_SAVABLE)
+		passed = zbl_config_check(menu->made.text, menu->made.size, ZBL_CONFIG_FOR_BOOT, menu->machine->uuid, &menu->workspace, &report);
+
+	if (!passed) {
+		problem_line(menu);
+		ok_restore(menu);
 		return;
 	}
 
-	/* Looks for the data image and takes it as the list would. */
-	item = NULL;
-	if (value[0] != '\0')
-		item = item_find(menu, ZBL_BOOT_ITEM_DATA, ZBL_BOOT_PLACE_FAT, value);
-	if (item == NULL) {
-		not_found_write(menu, value);
+	/* The device the kernel is on: the root, or the loader's partition; a root of another disk is named with the kernel's. */
+	root = &menu->workspace.root;
+	configuration = &menu->workspace.configuration;
+	menu_system_effective(menu, &system);
+	other = menu_disks_other(&system) && !root->kernel_on_root;
+	menu_text_start(&text, device, sizeof(device));
+	if (root->kernel_on_root || other) {
+		name.bytes = "boot-device";
+		name.length = sizeof("boot-device") - 1U;
+		(void)menu_env_get(menu, name, &text);
 	} else {
-		menu_choose_data(menu, item);
-		answer_write(menu, "data: ", item->name);
+		loader_word(menu, &text);
 	}
 
-	/* Says what stops the result. */
-	problem_write(menu);
+	/* The kernel's path from the top of its volume. */
+	menu_text_start(&text, file, sizeof(file));
+	if (other) {
+		loader_word(menu, &text);
+		menu_text(&text, ",");
+	}
+
+	if (configuration->kernel_path[0] != '/')
+		menu_text(&text, "/");
+
+	menu_text(&text, configuration->kernel_path);
+
+	/* The line of the start, then the loader starts it. */
+	zbl_start_boot_line(line, sizeof(line), device, file, configuration->parameter_record.text);
+	out_line(ok, line);
+	menu->result = &menu->made;
+	menu->ok_started = 1;
+	ok->after = ZBL_MENU_BOOT;
 }
 
-/* Records each name=value of the value; a refused one leaves all as they were. */
+/* Tells a start refused for its device or its file, and takes the settings back. */
 static void
-set_command(
+command_boot_failed(
 	struct zbl_menu *menu,
-	const char *value)
+	const char *device,
+	const char *file,
+	const char *args,
+	const char *why,
+	const char *tail)
 {
-	char before[ZBL_MENU_EDITS_SIZE];
-	size_t before_length;
-	size_t at;
-	size_t end;
-	size_t index;
-	int set;
+	struct zbl_ok *ok;
+	char line[ZBL_OK_WAITING_SIZE - 2U];
 
-	/* Nothing to set tells the form. */
-	if (value[0] == '\0') {
-		log_text(menu, TEXT_SET_USAGE);
-		return;
-	}
+	/* The line of what was asked for stands before any other word. */
+	ok = menu->machine->ok;
+	zbl_start_boot_line(line, sizeof(line), device, file, args);
+	out_front(ok, line);
+	if (why[0] != '\0')
+		out_line(ok, why);
 
-	/* Keeps the records, to put them back on a refusal. */
-	before_length = menu->edits_length;
-	for (index = 0U; index < before_length; index++)
-		before[index] = menu->edits[index];
+	out_end(ok);
+	out_line(ok, tail);
+	out_end(ok);
 
-	/* Records each part, the blanks between them parting them. */
-	at = 0U;
-	while (value[at] != '\0') {
-		if (value[at] == ' ') {
-			at++;
+	ok_restore(menu);
+}
+
+/*
+ * Splits the words of boot: at most two before the first "name=value", and
+ * only those after it, which start at options; returns 0 for another form.
+ */
+static int
+boot_words(
+	struct zbl_ok_text argument,
+	struct zbl_ok_text words[2],
+	unsigned *count,
+	size_t *options)
+{
+	struct zbl_ok_text word;
+	size_t position;
+	int option_seen;
+	int has_equal;
+	int more;
+
+	/* Takes each word in turn. */
+	position = 0U;
+	*options = argument.length;
+	*count = 0U;
+	option_seen = 0;
+	for (;;) {
+		more = word_next(argument, &position, &word);
+		if (!more)
+			break;
+
+		has_equal = word_has_equal(word);
+		if (!option_seen && !has_equal && *count < 2U) {
+			words[*count] = word;
+			(*count)++;
 			continue;
 		}
 
-		/* Finds the part's end. */
-		end = at;
-		while (value[end] != ' ' && value[end] != '\0')
-			end++;
+		if (!has_equal)
+			return 0;
 
-		/* A refused part puts everything back and says why. */
-		set = menu_edit_set(menu, value + at, end - at);
-		if (!set) {
-			for (index = 0U; index < before_length; index++)
-				menu->edits[index] = before[index];
-			menu->edits_length = before_length;
-			refusal_write(menu);
-			return;
+		if (!option_seen) {
+			*options = (size_t)(word.bytes - argument.bytes);
+			option_seen = 1;
 		}
-
-		/* Goes on to the next part. */
-		at = end;
 	}
 
-	/* Makes the configuration again. */
-	menu_rebuild(menu);
+	/* Succeeded: the words are split. */
+	return 1;
 }
 
-/* Records that the lines of one name are taken out. */
+/* Keeps the choices and the lines changed by hand as they are, for ok_restore. */
 static void
-unset_command(
-	struct zbl_menu *menu,
-	const char *value)
+boot_keep(
+	struct zbl_menu *menu)
 {
-	size_t length;
-	size_t index;
-	int form;
+	struct zbl_ok *ok;
+
+	/* A copy of both. */
+	ok = menu->machine->ok;
+	bytes_copy(&ok->kept_choice, &menu->choice, sizeof(ok->kept_choice));
+	bytes_copy(ok->kept_edits, menu->edits, menu->edits_length);
+	ok->kept_edits_length = menu->edits_length;
+}
+
+/* Reports whether the root of the settings can be started: one of another disk only with a kernel of the loader's. */
+static int
+boot_startable(
+	const struct zbl_menu *menu)
+{
+	struct menu_system system;
+	struct menu_kernel kernel;
+	int other;
+
+	/* A root of the loader's disk needs nothing more. */
+	menu_system_effective(menu, &system);
+	other = menu_disks_other(&system);
+	if (!other)
+		return 1;
+
+	menu_kernel_shown(menu, &kernel);
+
+	/* Reports whether the kernel is the loader's. */
+	return kernel.place == ZBL_BOOT_PLACE_FAT;
+}
+
+/* Writes the loader's partition: disk0, with its number when it is known. */
+static void
+loader_word(
+	const struct zbl_menu *menu,
+	struct menu_text *text)
+{
+	/* The disk the loader is on. */
+	menu_text(text, "disk0");
+	if (menu->machine->boot_partition == 0U)
+		return;
+
+	menu_text(text, ":");
+	menu_number(text, menu->machine->boot_partition);
+}
+
+/* printenv [NAME]: the table of the settings, or one of them. */
+static void
+command_printenv(
+	struct zbl_menu *menu,
+	struct zbl_ok_text argument)
+{
+	/* Without a name the table is made row by row. */
+	if (argument.length == 0U) {
+		command_job(menu, ZBL_OK_JOB_SETTINGS, argument);
+		return;
+	}
+
+	value_line(menu, argument, 1);
+}
+
+/* setenv NAME VALUE: changes a setting for this start. */
+static void
+command_setenv(
+	struct zbl_menu *menu,
+	struct zbl_ok_text argument)
+{
+	struct zbl_ok_text name;
+	struct zbl_ok_text value;
+	struct menu_text why;
+	char why_bytes[ZBL_MENU_TEXT_SIZE];
+	size_t position;
+	size_t start;
+	int system_set;
+	int startable;
+	int more;
+	int done;
+
+	/* The first word is the name, and the rest of the line the value. */
+	position = 0U;
+	more = word_next(argument, &position, &name);
+	start = position;
+	while (start < argument.length && (argument.bytes[start] == ' ' || argument.bytes[start] == '\t'))
+		start++;
+
+	if (!more || start >= argument.length) {
+		out_line(menu->machine->ok, TEXT_SETENV_USAGE);
+		return;
+	}
+
+	value.bytes = argument.bytes + start;
+	value.length = argument.length - start;
+
+	/* Changes it, and shows what it is now. */
+	boot_keep(menu);
+	menu_text_start(&why, why_bytes, sizeof(why_bytes));
+	done = menu_env_set(menu, name, value, &why);
+	if (!done) {
+		if (why.length != 0U)
+			out_line(menu->machine->ok, why_bytes);
+
+		return;
+	}
+
+	/* A root of another disk waits for a kernel of the loader's disk. */
+	system_set = word_is(name, "boot-device");
+	startable = boot_startable(menu);
+	if (system_set && !startable) {
+		ok_restore(menu);
+		menu_text_start(&why, why_bytes, sizeof(why_bytes));
+		menu_text(&why, "Choose a kernel of ");
+		loader_word(menu, &why);
+		menu_text(&why, " first: setenv boot-file ");
+		loader_word(menu, &why);
+		menu_text(&why, ",NAME");
+		out_line(menu->machine->ok, why_bytes);
+		return;
+	}
+
+	value_line(menu, name, 1);
+	problem_line(menu);
+}
+
+/* unsetenv NAME: takes a setting away for this start. */
+static void
+command_unsetenv(
+	struct zbl_menu *menu,
+	struct zbl_ok_text argument)
+{
+	static const char *const chosen[] = { "boot-device", "boot-file", "data-file" };
+	struct zbl_ok *ok;
+	struct zbl_ok_text name;
+	size_t position;
+	unsigned index;
+	int has_equal;
+	int more;
+	int named;
 	int taken;
 
-	/* One name, without a blank or '=': a record of it could not be told from a line. */
-	form = value[0] != '\0';
-	for (index = 0U; value[index] != '\0'; index++) {
-		if (value[index] == ' ' || value[index] == '=')
-			form = 0;
-	}
+	/* One word that is a name. */
+	ok = menu->machine->ok;
+	position = 0U;
+	more = word_next(argument, &position, &name);
+	has_equal = 0;
+	if (more)
+		has_equal = word_has_equal(name);
 
-	/* Another form tells the form. */
-	if (!form) {
-		log_text(menu, TEXT_UNSET_USAGE);
+	if (!more || has_equal || position < argument.length) {
+		out_line(ok, TEXT_UNSETENV_USAGE);
 		return;
 	}
 
-	/* Records the name. */
-	length = string_length(value);
-	taken = menu_edit_unset(menu, value, length);
-	if (!taken) {
-		refusal_write(menu);
+	/* The three names that choose are taken back, not away. */
+	for (index = 0U; index < sizeof(chosen) / sizeof(chosen[0]); index++) {
+		named = word_is(name, chosen[index]);
+		if (!named)
+			continue;
+
+		out_bytes(ok, name.bytes, name.length);
+		out_line(ok, TEXT_CANNOT_TAKE_AWAY);
 		return;
 	}
 
-	/* Makes the configuration again. */
+	/* Any other line is taken out; a refusal is already shown. */
+	taken = menu_edit_unset(menu, name.bytes, name.length);
+	if (!taken)
+		return;
+
 	menu_rebuild(menu);
+	problem_line(menu);
 }
 
-/* Takes the settings before, by the rule of the screen the command line was opened from. */
+/* set-default NAME: takes a setting back to the saved one. */
 static void
-before_command(
+command_set_default(
+	struct zbl_menu *menu,
+	struct zbl_ok_text argument)
+{
+	struct zbl_ok_text name;
+	struct menu_text why;
+	char why_bytes[ZBL_MENU_TEXT_SIZE];
+	size_t position;
+	int more;
+	int done;
+
+	/* One word that is a name. */
+	position = 0U;
+	more = word_next(argument, &position, &name);
+	if (!more || position < argument.length) {
+		out_line(menu->machine->ok, TEXT_SET_DEFAULT_USAGE);
+		return;
+	}
+
+	menu_text_start(&why, why_bytes, sizeof(why_bytes));
+	done = menu_env_default(menu, name, &why);
+	if (!done) {
+		if (why.length != 0U)
+			out_line(menu->machine->ok, why_bytes);
+
+		return;
+	}
+
+	/* A name without a value now is told by silence. */
+	value_line(menu, name, 0);
+	problem_line(menu);
+}
+
+/* set-defaults: takes all the settings back to the saved ones. */
+static void
+command_set_defaults(
+	struct zbl_menu *menu)
+{
+	/* Without saved settings there is nothing to take. */
+	if (menu->machine->saved == NULL) {
+		out_line(menu->machine->ok, TEXT_NO_SAVED);
+		return;
+	}
+
+	menu_base_set(menu, menu->machine->saved);
+	out_line(menu->machine->ok, TEXT_ALL_SAVED);
+}
+
+/* before: takes the settings saved before, as the row of the same name does. */
+static void
+command_before(
 	struct zbl_menu *menu)
 {
 	int offered;
@@ -895,269 +1931,362 @@ before_command(
 
 	/* Without a row there is nothing to take. */
 	if (!offered) {
-		log_text(menu, TEXT_NO_OTHER);
+		out_line(menu->machine->ok, TEXT_NO_OTHER);
 		return;
 	}
 
-	/* Takes them. */
 	menu_base_set(menu, menu->machine->before);
-	log_text(menu, TEXT_CHOSEN);
+	out_line(menu->machine->ok, TEXT_CHOSEN);
 }
 
-/* Starts once, as the row of the same name does. */
-static enum zbl_menu_action
-boot_command(
+/* save: goes to the screen that saves, when saving can be done. */
+static void
+command_save(
 	struct zbl_menu *menu)
 {
-	/* What stops a start says why. */
-	if (menu->problem != MENU_PROBLEM_NONE && menu->problem != MENU_PROBLEM_NOT_SAVABLE) {
-		problem_write(menu);
-		return ZBL_MENU_DRAW;
-	}
-
-	/* Gives the made text to the loader. */
-	menu->result = &menu->made;
-
-	/* Reports the boot. */
-	return ZBL_MENU_BOOT;
-}
-
-/* Goes to the screen that saves, when saving can be done. */
-static enum zbl_menu_action
-save_command(
-	struct zbl_menu *menu)
-{
+	struct zbl_ok *ok;
 	enum zbl_menu_action action;
 
 	/* What stops a save says why. */
+	ok = menu->machine->ok;
 	if (menu->problem != MENU_PROBLEM_NONE) {
-		problem_write(menu);
-		return ZBL_MENU_DRAW;
+		out_line(ok, menu->problem_text);
+		return;
 	}
 
 	/* So does a machine that cannot save. */
 	if (!menu->machine->may_save) {
-		log_text(menu, TEXT_NO_SAVE);
-		return ZBL_MENU_DRAW;
+		out_line(ok, TEXT_CANNOT_SAVE);
+		return;
 	}
 
 	/* Asks on the screen that saves. */
+	command_end(menu);
 	action = menu_go(menu, ZBL_MENU_SAVE);
-
-	/* Reports the screen to draw. */
-	return action;
+	ok->after = action;
 }
 
-/*
- * Gives the list's first item of a kind and place with a name, or NULL.  The
- * boot volume's names match in any case; a partition's, on UFS, must match.
- */
-static const struct zbl_boot_item *
-item_find(
-	const struct zbl_menu *menu,
-	enum zbl_boot_item_kind kind,
-	uint16_t place,
-	const char *name)
-{
-	const struct zbl_boot_list *list;
-	const struct zbl_boot_item *item;
-	struct menu_kernel wanted;
-	uint32_t index;
-	int same;
-
-	/* Takes the name as a kernel of that place, which carries the rule of its volume. */
-	wanted.place = place;
-	wanted.name = name;
-	wanted.length = string_length(name);
-
-	/* Looks at the list in its order. */
-	list = menu->machine->list;
-	for (index = 0U; index < list->count; index++) {
-		item = &list->items[list->order[index]];
-		if ((enum zbl_boot_item_kind)item->kind != kind)
-			continue;
-
-		/* Compares the name by the volume's rule. */
-		same = menu_kernel_is(&wanted, item);
-		if (same)
-			return item;
-	}
-
-	/* No item has it. */
-	return NULL;
-}
-
-/* Writes an answer's head and the name it is about. */
+/* banner: the rows that say what the machine is, again. */
 static void
-answer_write(
-	struct zbl_menu *menu,
-	const char *head,
-	const char *name)
-{
-	char answer[ZBL_MENU_TYPED_MAX + ZBL_MENU_ROW_NAME_SIZE];
-	struct menu_text text;
-
-	/* Puts them on one line. */
-	menu_text_start(&text, answer, sizeof(answer));
-	menu_text(&text, head);
-	menu_text(&text, name);
-	log_text(menu, answer);
-}
-
-/* Writes that a name was not found. */
-static void
-not_found_write(
-	struct zbl_menu *menu,
-	const char *name)
-{
-	/* No name at all is said so. */
-	if (name[0] == '\0')
-		answer_write(menu, TEXT_NOT_FOUND, TEXT_NO_NAME);
-	else
-		answer_write(menu, TEXT_NOT_FOUND, name);
-}
-
-/* Writes what stops the made configuration, if anything does. */
-static void
-problem_write(
+command_banner(
 	struct zbl_menu *menu)
 {
-	/* The screen that chooses shows the same words. */
-	if (menu->problem != MENU_PROBLEM_NONE)
-		log_text(menu, menu->problem_text);
-}
+	const struct zbl_start_screen *banner;
+	struct zbl_ok *ok;
+	unsigned row;
+	int mark;
 
-/* Moves a refusal of the lines changed by hand from the warning to the output. */
-static void
-refusal_write(
-	struct zbl_menu *menu)
-{
-	/* Without a refusal nothing moves. */
-	if (!menu->refused)
+	/* Adds each row with its part of the logo. */
+	ok = menu->machine->ok;
+	banner = menu->machine->banner;
+	if (banner == NULL)
 		return;
 
-	/* Takes it off the warning and writes it. */
-	menu->refused = 0;
-	log_text(menu, menu->refusal);
+	for (row = 0U; row < banner->count && row < ZBL_START_ROWS; row++) {
+		mark = ZBL_OK_NO_MARK;
+		if (row >= 1U && row <= 5U)
+			mark = (int)row - (int)ZBL_START_BANNER;
+
+		zbl_ok_screen_row_add(&ok->screen, banner->lines[row], mark);
+	}
 }
 
-/* Writes a string as lines of the output. */
+/* Starts an answer made row by row. */
 static void
-log_text(
+command_job(
 	struct zbl_menu *menu,
+	enum zbl_ok_job job,
+	struct zbl_ok_text part)
+{
+	struct zbl_ok *ok;
+
+	/* The rows are made as the screen takes them. */
+	ok = menu->machine->ok;
+	ok->job = job;
+	ok->job_row = 0U;
+	text_copy(ok->job_part, sizeof(ok->job_part), part.bytes, part.length);
+}
+
+/* help [NAME]: all commands, or one, or what else the name is. */
+static void
+command_help(
+	struct zbl_menu *menu,
+	struct zbl_ok_text argument)
+{
+	struct zbl_ok *ok;
+	const char *name;
+	unsigned index;
+	int named;
+
+	/* Without a name, or with a command's, the lines are made row by row. */
+	ok = menu->machine->ok;
+	if (argument.length == 0U) {
+		command_job(menu, ZBL_OK_JOB_HELP, argument);
+		return;
+	}
+
+	/* probe-scsi-all is told with probe-scsi. */
+	named = menu_name_is(argument.bytes, argument.length, "probe-scsi-all");
+	if (named) {
+		argument.bytes = "probe-scsi";
+		argument.length = sizeof("probe-scsi") - 1U;
+	}
+
+	for (index = 0U; index < OK_COMMAND_COUNT; index++) {
+		named = menu_name_is(argument.bytes, argument.length, ok_commands[index].name);
+		if (named) {
+			command_job(menu, ZBL_OK_JOB_HELP, argument);
+			return;
+		}
+	}
+
+	/* Any other word is one of Forth, or none. */
+	out_bytes(ok, argument.bytes, argument.length);
+	for (index = 0U;; index++) {
+		name = zbl_ok_forth_name(&ok->forth, index);
+		if (name == NULL)
+			break;
+
+		named = menu_name_is(argument.bytes, argument.length, name);
+		if (named) {
+			out_line(ok, TEXT_FORTH_WORD);
+			return;
+		}
+	}
+
+	out_line(ok, TEXT_UNKNOWN_WORD);
+}
+
+/* Drops the rest of the line, after a command that ends it. */
+static void
+command_end(
+	struct zbl_menu *menu)
+{
+	/* The interpreter is ready for the next line. */
+	zbl_ok_forth_refuse(&menu->machine->ok->forth, NULL);
+}
+
+/* Writes "NAME = VALUE", or that the name is not set when tell_unset asks for it. */
+static void
+value_line(
+	struct zbl_menu *menu,
+	struct zbl_ok_text name,
+	int tell_unset)
+{
+	struct zbl_ok *ok;
+	struct menu_text text;
+	size_t before;
+	int set;
+
+	/* Words the name and its value into the waiting output. */
+	ok = menu->machine->ok;
+	before = ok->out_length;
+	menu_text_start(&text, ok->out + before, ZBL_OK_WAITING_SIZE - 1U - before);
+	menu_text_bytes(&text, name.bytes, name.length);
+	menu_text(&text, " = ");
+	set = menu_env_get(menu, name, &text);
+	if (!set) {
+		if (!tell_unset)
+			return;
+
+		menu_text_start(&text, ok->out + before, ZBL_OK_WAITING_SIZE - 1U - before);
+		menu_text_bytes(&text, name.bytes, name.length);
+		menu_text(&text, TEXT_NOT_SET);
+	}
+
+	ok->out_length = before + text.length;
+	out_end(ok);
+}
+
+/* Says what stops the settings from starting, when something does. */
+static void
+problem_line(
+	struct zbl_menu *menu)
+{
+	/* Settings that only cannot be saved still start. */
+	if (menu->problem == MENU_PROBLEM_NONE || menu->problem == MENU_PROBLEM_NOT_SAVABLE)
+		return;
+
+	out_line(menu->machine->ok, menu->problem_text);
+}
+
+/* Adds a line to the waiting output. */
+static void
+out_line(
+	struct zbl_ok *ok,
+	const char *string)
+{
+	/* The text, then its end. */
+	out_bytes(ok, string, string_length(string));
+	out_end(ok);
+}
+
+/* Adds bytes to the waiting output; what does not fit before a line's end is cut. */
+static void
+out_bytes(
+	struct zbl_ok *ok,
+	const char *bytes,
+	size_t length)
+{
+	size_t index;
+
+	/* The last byte of the room is kept for an end of line. */
+	for (index = 0U; index < length && ok->out_length < ZBL_OK_WAITING_SIZE - 1U; index++) {
+		ok->out[ok->out_length] = bytes[index];
+		ok->out_length++;
+	}
+}
+
+/* Ends a line of the waiting output. */
+static void
+out_end(
+	struct zbl_ok *ok)
+{
+	/* A full room keeps its last byte for this. */
+	if (ok->out_length >= ZBL_OK_WAITING_SIZE)
+		return;
+
+	ok->out[ok->out_length] = '\n';
+	ok->out_length++;
+}
+
+/* Puts a line before the waiting output, which has not been shown yet. */
+static void
+out_front(
+	struct zbl_ok *ok,
 	const char *string)
 {
 	size_t length;
+	size_t move;
+	size_t index;
 
-	/* Measures and writes it. */
+	/* Makes room for the line and its end. */
 	length = string_length(string);
-	log_bytes(menu, string, length);
-}
+	if (length > ZBL_OK_WAITING_SIZE - 1U)
+		length = ZBL_OK_WAITING_SIZE - 1U;
 
-/* Writes bytes as lines of the output, splitting past seventy characters. */
-static void
-log_bytes(
-	struct zbl_menu *menu,
-	const char *bytes,
-	size_t length)
-{
-	size_t at;
-	size_t take;
-	size_t step;
-	unsigned characters;
+	move = ok->out_length;
+	if (move > ZBL_OK_WAITING_SIZE - length - 1U)
+		move = ZBL_OK_WAITING_SIZE - length - 1U;
 
-	/* Takes one line at a time, each at least once. */
-	at = 0U;
-	do {
-		/* Takes whole UTF-8 characters while the width and the row's room allow. */
-		take = 0U;
-		characters = 0U;
-		while (at + take < length && characters < LINE_WIDTH) {
-			step = 1U;
-			while (at + take + step < length && ((unsigned char)bytes[at + take + step] & 0xc0U) == 0x80U)
-				step++;
+	for (index = move; index > 0U; index--)
+		ok->out[length + index] = ok->out[index - 1U];
 
-			/* Stops where the row has no room for the character. */
-			if (take + step > LINE_BYTES)
-				break;
-
-			/* Takes it. */
-			take += step;
-			characters++;
-		}
-
-		/* A character wider than the room, of stray bytes, is cut. */
-		if (take == 0U && at < length)
-			take = 1U;
-
-		/* Writes the line. */
-		log_add(menu, bytes + at, take);
-		at += take;
-	} while (at < length);
-}
-
-/* Appends one line of at most a row's bytes, dropping the oldest lines to make room. */
-static void
-log_add(
-	struct zbl_menu *menu,
-	const char *bytes,
-	size_t length)
-{
-	size_t index;
-	unsigned lines;
-
-	/* Drops lines until the new one fits and the count stays within its bound. */
-	lines = log_count(menu);
-	while (menu->log_length + length + 1U > ZBL_MENU_LOG_SIZE || lines >= LINES_MAX) {
-		log_drop_first(menu);
-		lines--;
-	}
-
-	/* Copies the line and ends it. */
+	/* Writes it in front. */
 	for (index = 0U; index < length; index++)
-		menu->log[menu->log_length + index] = bytes[index];
-	menu->log[menu->log_length + length] = '\n';
-	menu->log_length += length + 1U;
+		ok->out[index] = string[index];
+
+	ok->out[length] = '\n';
+	ok->out_length = length + 1U + move;
 }
 
-/* Counts the lines of the output. */
-static unsigned
-log_count(
-	const struct zbl_menu *menu)
+/* Takes the next word between blanks from a position it moves past it; returns 0 when there is none. */
+static int
+word_next(
+	struct zbl_ok_text line,
+	size_t *position,
+	struct zbl_ok_text *word)
 {
-	size_t index;
-	unsigned lines;
+	size_t start;
+	size_t end;
 
-	/* Every line ends in a new line. */
-	lines = 0U;
-	for (index = 0U; index < menu->log_length; index++) {
-		if (menu->log[index] == '\n')
-			lines++;
+	/* Passes the blanks before it. */
+	start = *position;
+	while (start < line.length && (line.bytes[start] == ' ' || line.bytes[start] == '\t'))
+		start++;
+
+	if (start >= line.length) {
+		*position = line.length;
+		return 0;
 	}
 
-	/* Reports the count. */
-	return lines;
+	/* Takes the bytes up to the next blank. */
+	end = start;
+	while (end < line.length && line.bytes[end] != ' ' && line.bytes[end] != '\t')
+		end++;
+
+	word->bytes = line.bytes + start;
+	word->length = end - start;
+	*position = end;
+
+	/* Succeeded: a word was taken. */
+	return 1;
 }
 
-/* Takes the first line of the output away. */
-static void
-log_drop_first(
-	struct zbl_menu *menu)
+/* Reports whether a word has a '='. */
+static int
+word_has_equal(
+	struct zbl_ok_text word)
 {
-	size_t end;
 	size_t index;
 
-	/* Finds where the first line ends, its new line with it. */
-	end = 0U;
-	while (end < menu->log_length && menu->log[end] != '\n')
-		end++;
-	if (end < menu->log_length)
-		end++;
+	/* Looks at each byte. */
+	for (index = 0U; index < word.length; index++) {
+		if (word.bytes[index] == '=')
+			return 1;
+	}
 
-	/* Moves the rest down over it. */
-	for (index = end; index < menu->log_length; index++)
-		menu->log[index - end] = menu->log[index];
-	menu->log_length -= end;
+	/* Reports none. */
+	return 0;
+}
+
+/* Reports whether a word is a string, the case mattering. */
+static int
+word_is(
+	struct zbl_ok_text word,
+	const char *string)
+{
+	size_t index;
+
+	/* Compares each byte, and the string must end with them. */
+	for (index = 0U; index < word.length; index++) {
+		if (string[index] != word.bytes[index] || string[index] == '\0')
+			return 0;
+	}
+
+	if (string[word.length] != '\0')
+		return 0;
+
+	/* Reports the same word. */
+	return 1;
+}
+
+/* Copies bytes into a terminated string, cut to its room. */
+static void
+text_copy(
+	char *destination,
+	size_t size,
+	const char *bytes,
+	size_t length)
+{
+	size_t index;
+
+	/* Copies what fits before the NUL. */
+	if (length > size - 1U)
+		length = size - 1U;
+
+	for (index = 0U; index < length; index++)
+		destination[index] = bytes[index];
+
+	destination[length] = '\0';
+}
+
+/* Copies bytes, one at a time. */
+static void
+bytes_copy(
+	void *destination,
+	const void *source,
+	size_t size)
+{
+	unsigned char *to;
+	const unsigned char *from;
+	size_t index;
+
+	/* The loader has no memcpy. */
+	to = destination;
+	from = source;
+	for (index = 0U; index < size; index++)
+		to[index] = from[index];
 }
 
 /* Measures a string. */
@@ -1174,44 +2303,4 @@ string_length(
 
 	/* Reports the length. */
 	return length;
-}
-
-/* Reports whether a word is a name, the case mattering. */
-static int
-word_is(
-	const char *word,
-	const char *name)
-{
-	size_t index;
-
-	/* Compares until the word ends. */
-	for (index = 0U; word[index] != '\0'; index++) {
-		if (word[index] != name[index])
-			return 0;
-	}
-
-	/* The name must end there too. */
-	if (name[index] != '\0')
-		return 0;
-
-	/* Reports the same word. */
-	return 1;
-}
-
-/* Reports whether a string starts with a prefix. */
-static int
-starts_with(
-	const char *string,
-	const char *prefix)
-{
-	size_t index;
-
-	/* Compares each byte of the prefix. */
-	for (index = 0U; prefix[index] != '\0'; index++) {
-		if (string[index] != prefix[index])
-			return 0;
-	}
-
-	/* Reports that it starts so. */
-	return 1;
 }

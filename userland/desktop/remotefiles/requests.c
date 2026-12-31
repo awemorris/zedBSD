@@ -161,6 +161,7 @@ static void requests_refresh(struct rf_requests *requests);
 static struct requests_told *requests_told_of(struct rf_requests *requests, const char *id);
 static void requests_told_forget(struct rf_requests *requests, const char *id);
 static void requests_notify(struct rf_requests *requests, const char *title, const char *body);
+static const char *requests_words(const struct rf_requests *requests, const char *english);
 static void requests_cut(char *out, size_t size, const char *text);
 static void requests_wipe_secrets(struct mj_value *value);
 static int requests_id(struct mj_value *root, const char *key, const char **id);
@@ -321,8 +322,11 @@ rf_requests_changed(
 	struct requests_told *told;
 	struct rf_child_view view;
 	char body[REQUESTS_BODY_SIZE];
+	const char *english;
+	const char *pattern;
 	int connected;
 	int failed;
+	int canceled;
 
 	/* A test has no registration and no row in the status. */
 	entry = rf_servers_find(requests->sources.servers, id);
@@ -330,14 +334,21 @@ rf_requests_changed(
 		rf_children_view(requests->sources.children, id, &view);
 		connected = strcmp(view.phase, "connected");
 		failed = strcmp(view.phase, "failed");
+		canceled = strcmp(view.error, "canceled");
 		told = requests_told_of(requests, id);
 		if (told != NULL && connected == 0) {
 			told->question = 0;
 			told->failed = 0;
 		}
-		if (told != NULL && failed == 0 && told->failed == 0) {
+
+		/* A connection the user gave up is no news. */
+		if (told != NULL && failed == 0 && canceled != 0 && told->failed == 0) {
 			told->failed = 1;
-			rf_word_say(view.error, entry, body, sizeof(body));
+
+			/* The reason's sentence in the user's language, with the server's details. */
+			english = rf_word_text(view.error, entry->place.scheme);
+			pattern = requests_words(requests, english);
+			rf_word_fill(pattern, view.error, entry, body, sizeof(body));
 			requests_notify(requests, entry->name, body);
 		}
 	}
@@ -361,6 +372,7 @@ rf_requests_question(
 	const char *kind;
 	const char *subject;
 	const char *detail;
+	const char *words;
 	int64_t number;
 	int answered;
 	int new_key;
@@ -392,12 +404,15 @@ rf_requests_question(
 			told->question = 1;
 			new_key = strcmp(kind, "new-key");
 			certificate = strcmp(kind, "certificate");
+
+			/* What is asked, in the user's language. */
 			if (new_key == 0)
-				requests_notify(requests, entry->name, "The server's key is new. Check it before connecting.");
+				words = requests_words(requests, "The server's key is new. Check it before connecting.");
 			else if (certificate == 0)
-				requests_notify(requests, entry->name, "The server's certificate is new. Check it before connecting.");
+				words = requests_words(requests, "The server's certificate is new. Check it before connecting.");
 			else
-				requests_notify(requests, entry->name, "Needs your password.");
+				words = requests_words(requests, "Needs your password.");
+			requests_notify(requests, entry->name, words);
 		}
 		requests_changed_questions(requests, id);
 		return;
@@ -1951,6 +1966,25 @@ requests_notify(
 	requests_cut(short_title, sizeof(short_title), title);
 	requests_cut(short_body, sizeof(short_body), body);
 	requests->calls.notify(requests->calls.context, short_title, short_body);
+}
+
+/* Gives a notification's words in the user's language, the English without a translator. */
+static const char *
+requests_words(
+	const struct rf_requests *requests,
+	const char *english)
+{
+	const char *words;
+
+	/* Without a translator the English stands. */
+	if (requests->calls.words == NULL)
+		return english;
+
+	/* The translator's words stand until the next notification is made. */
+	words = requests->calls.words(requests->calls.context, english);
+
+	/* Succeeded: the words of the user's language. */
+	return words;
 }
 
 /* Copies text, cut between characters when it does not fit. */

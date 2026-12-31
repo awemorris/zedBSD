@@ -56,7 +56,7 @@ compile fm "$FILES_FLAGS" \
 	"$F/rename.c" "$F/ui-widgets.c" "$F/select.c" "$F/ui-overlay.c" \
 	"$F/ui-preview.c" "$F/ui-info.c" "$F/ui-help.c" "$F/ui-home.c" \
 	"$F/ui-search.c" "$F/ui-drag.c" "$F/touch.c" "$F/menu.c" "$F/titlebar.c" \
-	"$F/ui-context.c" "$F/actions.c" "$F/undo.c" "$F/task.c" "$F/trash.c" "$F/clip.c" "$F/info.c" \
+	"$F/ui-context.c" "$F/actions.c" "$F/undo.c" "$F/task.c" "$F/task-run.c" "$F/trash.c" "$F/clip.c" "$F/info.c" \
 	"$F/search.c" "$F/ui-menu.c" "$U/artwork/mark.c"
 compile ui "$UI_FLAGS" \
 	"$K/canvas.c" "$K/text.c" "$K/icons.c" "$K/icons-line.c" "$K/theme.c" \

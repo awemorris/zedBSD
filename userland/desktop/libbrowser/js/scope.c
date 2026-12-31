@@ -96,6 +96,7 @@ static int scope_has_own_arguments(const struct js_function_info *info);
 static void scope_arrow_this(struct js_compiler *compiler, struct js_scope *scope);
 static void scope_arrow_home(struct js_compiler *compiler, struct js_scope *scope);
 static void scope_arrow_super(struct js_compiler *compiler, struct js_scope *scope);
+static void scope_super_call(struct js_compiler *compiler, struct js_scope *scope, struct js_function_info *owner);
 static void scope_meta_property(struct js_compiler *compiler, struct js_scope *scope, struct js_node *node);
 static void scope_visit_class(struct js_compiler *compiler, struct js_scope *scope, struct js_node *node);
 static struct js_node *scope_default_constructor(struct js_compiler *compiler, struct js_node *node);
@@ -2496,21 +2497,41 @@ scope_arrow_super(
 
 	/* A constructor's own super(...) needs nothing. */
 	owner = scope->function;
-	if (owner->program || (owner->node->flags & JS_FLAG_ARROW) == 0U)
+	if (!owner->program && (owner->node->flags & JS_FLAG_ARROW) == 0U)
 		return;
 
-	/* The constructor: the nearest function around it that is not an arrow function. */
+	/* The constructor: the nearest function around it that is not an arrow function (the program, in a direct eval's code). */
 	while (!owner->program && (owner->node->flags & JS_FLAG_ARROW) != 0U)
 		owner = owner->parent;
 
-	/* Its hidden bindings, which the arrow's call captures. */
-	scope_declare(compiler, owner->scope, js_super_callee_name, JS_SUPER_CALLEE_NAME_LENGTH, JS_BINDING_SUPER_CALLEE);
+	/* What the call reads of it. */
+	scope_super_call(compiler, scope, owner);
+}
+
+/*
+ * Makes the constructor around a super(...) keep what that needs of it in
+ * hidden bindings, which the code at scope captures.  In a direct eval's
+ * code outside its functions (owner is its program), those are the ones of
+ * the constructor around the eval's call.
+ */
+static void
+scope_super_call(
+	struct js_compiler *compiler,
+	struct js_scope *scope,
+	struct js_function_info *owner)
+{
+	/* The constructor's hidden bindings (a direct eval's call declared those around it). */
+	if (!owner->program) {
+		scope_declare(compiler, owner->scope, js_super_callee_name, JS_SUPER_CALLEE_NAME_LENGTH, JS_BINDING_SUPER_CALLEE);
+		scope_declare(compiler, owner->scope, js_super_fields_name, JS_SUPER_FIELDS_NAME_LENGTH, JS_BINDING_SUPER_FIELDS);
+		scope_declare(compiler, owner->scope, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH, JS_BINDING_NEW_TARGET);
+		scope_declare(compiler, owner->scope, js_this_name, JS_THIS_NAME_LENGTH, JS_BINDING_THIS);
+	}
+
+	/* The code's use of each captures it. */
 	scope_reference(compiler, scope, js_super_callee_name, JS_SUPER_CALLEE_NAME_LENGTH);
-	scope_declare(compiler, owner->scope, js_super_fields_name, JS_SUPER_FIELDS_NAME_LENGTH, JS_BINDING_SUPER_FIELDS);
 	scope_reference(compiler, scope, js_super_fields_name, JS_SUPER_FIELDS_NAME_LENGTH);
-	scope_declare(compiler, owner->scope, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH, JS_BINDING_NEW_TARGET);
 	scope_reference(compiler, scope, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH);
-	scope_declare(compiler, owner->scope, js_this_name, JS_THIS_NAME_LENGTH, JS_BINDING_THIS);
 	scope_reference(compiler, scope, js_this_name, JS_THIS_NAME_LENGTH);
 }
 
@@ -2525,6 +2546,7 @@ scope_arrow_this(
 	struct js_scope *scope)
 {
 	struct js_function_info *owner;
+	uint16_t flags;
 
 	/* An ordinary function (or the program) reads its own this. */
 	owner = scope->function;
@@ -2534,6 +2556,13 @@ scope_arrow_this(
 	/* The nearest function around it that is not an arrow function (the program at the latest). */
 	while (!owner->program && (owner->node->flags & JS_FLAG_ARROW) != 0U)
 		owner = owner->parent;
+
+	/* A direct eval's code that may call super() keeps no this of its own: it is the constructor's around the eval's call, which super() binds. */
+	flags = scope_eval_flags(compiler);
+	if (owner->program && (flags & VM_EVAL_RECORD_SUPER_CALL) != 0U) {
+		scope_reference(compiler, scope, js_this_name, JS_THIS_NAME_LENGTH);
+		return;
+	}
 
 	/* Its hidden binding, which the arrow's use captures. */
 	scope_declare(compiler, owner->scope, js_this_name, JS_THIS_NAME_LENGTH, JS_BINDING_THIS);
@@ -2736,6 +2765,10 @@ scope_direct_eval(
 		scope_reference(compiler, scope, js_home_name, JS_HOME_NAME_LENGTH);
 	}
 
+	/* A super(...) of the code constructs for the constructor around the call, and binds its this. */
+	if ((node->flags & JS_FLAG_EVAL_SUPER_CALL) != 0U)
+		scope_super_call(compiler, scope, owner);
+
 	/* A sloppy function's eval code declares its vars in an object its hidden binding holds (a script's, and eval code's own, are elsewhere). */
 	function = scope->function;
 	if (!function->program && !function->strict && function->scope->with == NULL) {
@@ -2859,6 +2892,8 @@ scope_record_units(
 		flags |= VM_EVAL_RECORD_FIELD;
 	if ((call->flags & JS_FLAG_EVAL_SUPER) != 0U)
 		flags |= VM_EVAL_RECORD_SUPER;
+	if ((call->flags & JS_FLAG_EVAL_SUPER_CALL) != 0U)
+		flags |= VM_EVAL_RECORD_SUPER_CALL;
 	SCOPE_RECORD_PUT(flags);
 
 	/* Each scope out from the call's. */

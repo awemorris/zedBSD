@@ -19,6 +19,7 @@
 #ifndef GLSL_INTERNAL_H
 #define GLSL_INTERNAL_H
 
+#include "arena.h"
 #include "glsl.h"
 #include "../../portable.h"
 
@@ -407,19 +408,8 @@ enum glsl_node_kind {
 /* A node of a long chain in a web page's shader that was checked before the node above it. */
 #define GLSL_NODE_PREPARED	0x2000U
 
-/*
- * A memory arena: the blocks one compile or one link allocates from, all
- * freed together.  An allocation that fails jumps to `failure`.
- */
-struct glsl_arena_block;
-
-struct glsl_arena {
-	struct glsl_arena_block *blocks;
-	jmp_buf *failure;
-
-	/* Why the allocation or the emitter gave up (a text that is never freed), NULL for a lack of memory. */
-	const char *reason;
-};
+/* A switch that a continue inside it leaves for the loop around it. */
+#define GLSL_NODE_CONTINUED	0x4000U
 
 /*
  * A growing text: an info log or a name being built.
@@ -742,6 +732,22 @@ struct glsl_symbol {
 	/* A sampler parameter given an element of an array at a computed subscript: the subscript's id, and the array's length (0: none). */
 	uint32_t sampler_index;
 	unsigned sampler_count;
+
+	/*
+	 * A parameter whose argument holds samplers of structs: the program's
+	 * uniform of the first of them (0: none).
+	 */
+	unsigned leaf;
+
+	/*
+	 * When computed subscripts of arrays of structs led to its argument:
+	 * how far each sampler they can name is from leaf (offsets,
+	 * offset_count of them; 0: none did), and the id of the number, a uint,
+	 * of the one they name.
+	 */
+	const unsigned *offsets;
+	unsigned offset_count;
+	uint32_t offset_choice;
 };
 
 /*
@@ -1201,13 +1207,7 @@ struct glsl_scope {
 	unsigned int_precision;
 };
 
-/* arena.c: memory, text and the info log. */
-void *glsl_alloc(struct glsl_arena *arena, size_t size);
-void glsl_arena_free(struct glsl_arena *arena);
-char *glsl_strndup(struct glsl_arena *arena, const char *text, size_t length);
-/* arena.c: gives a compile or a link up for a reason its log tells. */
-PORTABLE_NORETURN void glsl_give_up(struct glsl_arena *arena, const char *reason);
-
+/* arena.c: text and the info log (the arena itself is arena.h's). */
 /* arena.c: the log of a compile or a link that gave up: the text it has, or a new one with the reason. */
 char *glsl_failure_log(const struct glsl_arena *arena, char *log);
 
@@ -1270,6 +1270,9 @@ int glsl_type_equal(const struct glsl_type *left, const struct glsl_type *right)
 int glsl_type_numeric(const struct glsl_type *type);
 int glsl_type_contains_sampler(const struct glsl_type *type);
 unsigned glsl_type_sampler_units(const struct glsl_type *type);
+int glsl_type_has_data(const struct glsl_type *type);
+unsigned glsl_type_member(const struct glsl_type *type, unsigned field);
+unsigned glsl_type_leaves(const struct glsl_type *type);
 unsigned glsl_type_scalars(const struct glsl_type *type);
 unsigned glsl_type_locations(const struct glsl_type *type);
 void glsl_type_name(const struct glsl_type *type, char *out, size_t size);

@@ -660,6 +660,23 @@ test_focus_and_keys(void)
 	query_state();
 	check(strstr(output, "paused=true") != NULL, "second Space pauses focused audio", output);
 
+	/* Space held down is one press: its repeats toggle nothing and scroll nothing. */
+	(void)browser_view_key(view, " ", "Space", " ", 1, 0, 0U);
+	(void)browser_view_key(view, " ", "Space", " ", 1, 1, 0U);
+	query_state();
+	check(strstr(output, "paused=false") != NULL, "one repeat of a held Space leaves the playback on", output);
+	(void)browser_view_key(view, " ", "Space", " ", 1, 1, 0U);
+	query_state();
+	check(strstr(output, "paused=false") != NULL, "a second repeat of a held Space leaves the playback on", output);
+	check(strstr(output, "sy=0") != NULL, "a held Space on focused audio does not scroll page", output);
+	(void)browser_view_key(view, " ", "Space", NULL, 0, 0, 0U);
+
+	/* The next press toggles again, and the seeks below start at the beginning. */
+	press_key(" ", "Space", " ");
+	query_state();
+	check(strstr(output, "paused=true") != NULL, "Space after a held one pauses focused audio", output);
+	press_key("ArrowLeft", "ArrowLeft", NULL);
+
 	/* ArrowRight seeks forward and ArrowLeft seeks back toward zero. */
 	press_key("ArrowRight", "ArrowRight", NULL);
 	query_state();
@@ -676,6 +693,16 @@ test_focus_and_keys(void)
 	if (pos != NULL)
 		t_left = strtod(pos + 5, NULL);
 	check(t_left < 0.1, "ArrowLeft seeks backward on focused audio", output);
+
+	/* An arrow held down goes on seeking with every repeat. */
+	(void)browser_view_key(view, "ArrowRight", "ArrowRight", NULL, 1, 1, 0U);
+	query_state();
+	t_right = -1.0;
+	pos = strstr(output, "time=");
+	if (pos != NULL)
+		t_right = strtod(pos + 5, NULL);
+	check(t_right > 0.5, "a repeat of a held ArrowRight seeks on focused audio", output);
+	(void)browser_view_key(view, "ArrowRight", "ArrowRight", NULL, 0, 0, 0U);
 }
 
 /* Checks audio controls inside a same-agent iframe (sizing, painting, and play click). */

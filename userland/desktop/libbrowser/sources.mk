@@ -87,6 +87,8 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/jit/masm-check.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-control.c \
+	$(LIBBROWSER_DIR)/vm/jit/baseline-raw.c \
+	$(LIBBROWSER_DIR)/vm/jit/baseline-raw-memory.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir-build.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir-ops.c \
@@ -179,7 +181,23 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wgsl/half.c \
 	$(LIBBROWSER_DIR)/wgsl/evaluate.c \
 	$(LIBBROWSER_DIR)/wgsl/evaluate-math.c \
-	$(LIBBROWSER_DIR)/wgsl/evaluate-pack.c
+	$(LIBBROWSER_DIR)/wgsl/evaluate-pack.c \
+	$(LIBBROWSER_DIR)/wgsl/builtin.c \
+	$(LIBBROWSER_DIR)/wgsl/builtin-texture.c \
+	$(LIBBROWSER_DIR)/wgsl/validate.c \
+	$(LIBBROWSER_DIR)/wgsl/flow.c \
+	$(LIBBROWSER_DIR)/wgsl/attribute.c \
+	$(LIBBROWSER_DIR)/wgsl/attribute-io.c \
+	$(LIBBROWSER_DIR)/wgsl/uses.c \
+	$(LIBBROWSER_DIR)/wgsl/shader-stage.c \
+	$(LIBBROWSER_DIR)/wgsl/entry.c \
+	$(LIBBROWSER_DIR)/wgsl/memory.c \
+	$(LIBBROWSER_DIR)/wgsl/handles.c \
+	$(LIBBROWSER_DIR)/wgsl/uniform.c \
+	$(LIBBROWSER_DIR)/wgsl/uniform-expression.c \
+	$(LIBBROWSER_DIR)/wgsl/uniform-statement.c \
+	userland/desktop/libglesv2/glsl/module.c \
+	userland/desktop/libglesv2/glsl/arena.c
 
 # The memories, tables and globals of WebAssembly are bodies of the heap of vm/cell.h; the older heap has none.
 ifneq ($(LIBBROWSER_HEAP),old)
@@ -613,11 +631,22 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/webgl/program.c \
 	$(LIBBROWSER_DIR)/webgl/uniform.c \
 	$(LIBBROWSER_DIR)/webgl/draw.c \
+	$(LIBBROWSER_DIR)/webgl/texture.c \
+	$(LIBBROWSER_DIR)/webgl/texture-pixels.c \
+	$(LIBBROWSER_DIR)/webgl/framebuffer.c \
+	$(LIBBROWSER_DIR)/webgl/renderbuffer.c \
+	$(LIBBROWSER_DIR)/webgl/read.c \
+	$(LIBBROWSER_DIR)/webgl/samplers.c \
 	$(LIBBROWSER_DIR)/bind/webgl.c \
 	$(LIBBROWSER_DIR)/bind/webgl-call.c \
 	$(LIBBROWSER_DIR)/bind/webgl-object.c \
 	$(LIBBROWSER_DIR)/bind/webgl-state.c \
-	$(LIBBROWSER_DIR)/bind/webgl-buffer.c
+	$(LIBBROWSER_DIR)/bind/webgl-buffer.c \
+	$(LIBBROWSER_DIR)/bind/webgl-texture.c \
+	$(LIBBROWSER_DIR)/bind/webgl-picture.c \
+	$(LIBBROWSER_DIR)/bind/webgl-framebuffer.c \
+	$(LIBBROWSER_DIR)/bind/webgl-program.c \
+	$(LIBBROWSER_DIR)/bind/webgl-uniform.c
 
 # The bindings of a build without WebGL, which answer that it has none: the Windows build takes it in place of the list above.
 LIBBROWSER_WEBGL_NONE_SOURCES := $(LIBBROWSER_DIR)/bind/webgl-none.c

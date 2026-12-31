@@ -1720,9 +1720,9 @@ msg	PIN and security keys	PIN y llaves de seguridad
 # userland/desktop/settings/page-users.c:188
 msg	Sign in and unlock with a PIN or a FIDO2 security key.	Inicie sesión y desbloquee con un PIN o una llave FIDO2.
 # userland/desktop/settings/page-users.c:189
-msg	They are set on the Security Keys page.	Se configuran en la página Llaves de seguridad.
+msg	They are set on the Sign-in page.	Se configuran en la página Inicio de sesión.
 # userland/desktop/settings/page-users.c:190, userland/desktop/settings/page-users.c:191
-msg	Security Keys	Llaves de seguridad
+msg	Sign-in	Inicio de sesión
 # userland/desktop/settings/page-users.c:359
 msg	Users on this computer	Usuarios en este equipo
 # userland/desktop/settings/page-users.c:361
@@ -1758,8 +1758,6 @@ msg	Sign-in Methods	Métodos de inicio de sesión
 # userland/desktop/settings/page-users-password.c:319
 msg	What the login and locked screens take. The console, su, sudo and SSH always take your password.	Lo que aceptan las pantallas de inicio y bloqueo. La consola, su, sudo y SSH siempre piden su contraseña.
 # userland/desktop/settings/page-users-pin.c:90
-msg	Software Security Key	Llave de seguridad por software
-# userland/desktop/settings/page-users-pin.c:90
 msg	A PIN of four to six digits that signs in and unlocks on this computer's screen.	Un PIN de cuatro a seis dígitos para iniciar sesión y desbloquear en esta pantalla.
 # userland/desktop/settings/page-users-pin.c:92
 msg	This desktop cannot set a PIN here.	Este escritorio no puede establecer un PIN aquí.
@@ -1791,6 +1789,26 @@ msg	Static address	Dirección estática
 msg	Not known	Desconocido
 # userland/desktop/settings/search.c:290
 msg	Nothing matches "{1}".	Nada coincide con "{1}".
+plural	{1} result for "{2}".	{1} results for "{2}".	{1} resultado para "{2}".	{1} resultados para "{2}".
+# The names of the settings the search lists (search.c search_settings).
+msg	Wi-Fi radio	Radio Wi-Fi
+msg	Networks around	Redes cercanas
+msg	Network key	Contraseña de la red
+msg	Netmask	Máscara de subred
+msg	MAC address	Dirección MAC
+msg	Bytes received and sent	Bytes recibidos y enviados
+msg	Connection status	Estado de la conexión
+msg	DNS servers	Servidores DNS
+msg	Network activity	Actividad de red
+msg	Solid look	Aspecto sólido
+msg	Desktop picture	Imagen del escritorio
+msg	Disk usage	Uso del disco
+msg	Touchpad speed	Velocidad del panel táctil
+msg	Touchpad acceleration	Aceleración del panel táctil
+msg	Touchpad scrolling	Desplazamiento del panel táctil
+msg	Key repeat rate	Velocidad de repetición de teclas
+msg	System version	Versión del sistema
+msg	Uptime	Tiempo activo
 # userland/desktop/settings/search.c:534
 # userland/desktop/settings/storage.c:48
 msg	There is no home folder to analyse.	No hay carpeta personal que analizar.
@@ -1830,6 +1848,24 @@ msg	Try the key again, or press Next and connect later in Settings.	Pruebe la cl
 msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	No se encontró conexión Wi-Fi ni por cable. Pulse Siguiente; Ajustes > Ethernet o Wi-Fi conecta después.
 # userland/desktop/settings/welcome.c:948
 msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	No se pudo marcar la bienvenida como completada; volverá a mostrarse al iniciar sesión. Pulse de nuevo para continuar.
+# userland/desktop/settings/wired.c:112
+msg	Type an IPv4 address such as 192.168.1.20.	Escriba una dirección IPv4 como 192.168.1.20.
+# userland/desktop/settings/wired.c:120
+msg	Type a subnet mask such as 255.255.255.0.	Escriba una máscara de subred como 255.255.255.0.
+# userland/desktop/settings/wired.c:126
+msg	The address is the subnet's own or its broadcast; choose another.	Es la dirección de la propia subred o la de difusión; elija otra.
+# userland/desktop/settings/wired.c:136
+msg	The router must be another address of the same subnet.	El router debe ser otra dirección de la misma subred.
+# userland/desktop/settings/wired.c:149
+msg	The first DNS server is not an IPv4 address that can be reached.	El servidor DNS 1 no es una dirección IPv4 accesible.
+# userland/desktop/settings/wired.c:151
+msg	The second DNS server is not an IPv4 address that can be reached.	El servidor DNS 2 no es una dirección IPv4 accesible.
+# userland/desktop/settings/wired.c:161
+msg	Type the first DNS server before the second.	Escriba primero el servidor DNS 1.
+# userland/desktop/settings/wired.c:219
+msg	Applying the settings of {1}...	Aplicando la configuración de {1}...
+# userland/desktop/settings/wired.c:247
+msg	The settings of {1} are applied and kept.	La configuración de {1} se ha aplicado y guardado.
 # userland/desktop/settings/wired.c:252
 msg	Only a member of the network group may change the wired settings.	Solo un miembro del grupo network puede cambiar los ajustes cableados.
 # userland/desktop/settings/wired.c:255
@@ -1844,7 +1880,7 @@ msg	{1} d {2} h {3} min	{1} d {2} h {3} min
 msg	{1} h {2} min	{1} h {2} min
 msg	{1} min	{1} min
 msg	{1} GB ({2} GB free)	{1} GB ({2} GB libres)
-msg	The PIN and the security keys you sign in with.	El PIN y las llaves de seguridad con los que inicia sesión.
+msg	How you sign in to this computer and unlock it.	Cómo iniciar sesión en este equipo y desbloquearlo.
 msg	The device is paired.	El dispositivo está emparejado.
 msg	The phone is paired.	El teléfono está emparejado.
 msg	The device is removed.	El dispositivo se ha eliminado.
@@ -1927,10 +1963,10 @@ msg	Standard	Estándar
 msg	You	Usted
 # The password's and the sign-in methods' popups (page-users-password.c), the PIN's (page-users-pin.c) and a popup's steps (dialog.c).
 msg	Step {1} of {2}	Paso {1} de {2}
-msg	PIN (Software Security Key)	PIN (llave de seguridad por software)
+msg	PIN	PIN
 msg	Security Key	Llave de seguridad
-msg	Not set up: set a PIN on the Security Keys page.	Sin configurar: ponga un PIN en la página Llaves de seguridad.
-msg	No key registered: add one on the Security Keys page.	No hay ninguna llave registrada: añada una en la página Llaves de seguridad.
+msg	Not set up: set a PIN on the Sign-in page.	Sin configurar: ponga un PIN en la página Inicio de sesión.
+msg	No key registered: add one on the Sign-in page.	No hay ninguna llave registrada: añada una en la página Inicio de sesión.
 msg	The password or a security key must stay on.	La contraseña o una llave de seguridad debe seguir activada.
 msg	Your password is changed. Use the new one from now on.	Su contraseña se ha cambiado. A partir de ahora use la nueva.
 msg	Sign-in methods	Métodos de inicio de sesión
@@ -1966,17 +2002,26 @@ msg	Looking for your PIN...	Buscando su PIN...
 msg	No PIN is set. The login and locked screens take your password.	No hay ningún PIN. Las pantallas de inicio de sesión y bloqueo aceptan su contraseña.
 msg	A PIN is set. The login and locked screens ask for it first.	Hay un PIN. Las pantallas de inicio de sesión y bloqueo lo piden primero.
 msg	Set Up PIN	Configurar PIN
-msg	The PIN is set. The login and locked screens take it from now on.	El PIN está configurado. Desde ahora las pantallas de inicio de sesión y bloqueo lo aceptan.
-msg	The PIN is removed. The login and locked screens take your password.	Se ha quitado el PIN. Las pantallas de inicio de sesión y bloqueo aceptan su contraseña.
 msg	Your account is locked: it cannot have a PIN.	Su cuenta está bloqueada: no puede tener PIN.
 msg	The PIN is not accepted: use four to six digits.	El PIN no se acepta: use de cuatro a seis dígitos.
 msg	This desktop cannot set a PIN.	Este escritorio no puede configurar un PIN.
 msg	Another check is under way. Try again in a moment.	Hay otra comprobación en curso. Vuelva a intentarlo en un momento.
 msg	The PIN could not be changed.	No se pudo cambiar el PIN.
-msg	Remove the PIN	Quitar el PIN
-msg	Type your password to remove the PIN. The login and locked screens will take your password.	Escriba su contraseña para quitar el PIN. Las pantallas de inicio de sesión y bloqueo aceptarán su contraseña.
-msg	Type your password to set the PIN.	Escriba su contraseña para configurar el PIN.
-msg	Choose four to six digits.	Elija de cuatro a seis dígitos.
+# The Secure PIN's rows and refusals (page-users-pin.c).
+msg	The digits that sign in and unlock on this computer's screen. One of the two is used.	Cifras para iniciar sesión y desbloquear en la pantalla de este equipo. Se usa uno de los dos.
+msg	Kept by this computer's security chip.	Protegido por el chip de seguridad de este equipo.
+msg	Kept in a file on this computer.	Guardado en un archivo de este equipo.
+msg	In use.	En uso.
+msg	Not used, since you have a Secure PIN.	No se usa, porque tiene un Secure PIN.
+msg	The security chip is not the one used before. Setting it up again replaces the old Secure PIN.	El chip de seguridad es otro. Configurarlo de nuevo sustituye el Secure PIN anterior.
+msg	Set Up	Configurar
+msg	Use This	Usar este
+msg	Change Secure PIN	Cambiar Secure PIN
+msg	Secure PIN	Secure PIN
+msg	The security chip did not answer. Nothing was changed.	El chip de seguridad no respondió. No se ha cambiado nada.
+msg	Another system has locked the security chip, so the Secure PIN cannot be used.	Otro sistema ha bloqueado el chip de seguridad, así que no se puede usar el Secure PIN.
+msg	This security chip cannot hold a Secure PIN.	Este chip de seguridad no puede guardar un Secure PIN.
+msg	The security chip takes no new PIN for now, after too many wrong tries. Leave the computer on and try again later.	Tras demasiados intentos erróneos, el chip de seguridad no admite un PIN nuevo por ahora. Deje el equipo encendido y vuelva a intentarlo más tarde.
 msg	Set PIN	Establecer PIN
 msg	New PIN	PIN nuevo
 msg	Four to six digits	De cuatro a seis dígitos

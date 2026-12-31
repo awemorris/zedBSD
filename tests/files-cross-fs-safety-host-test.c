@@ -56,6 +56,10 @@ static int folder_sync_error;
 static const char *watched;
 static int synced_first;
 
+/* How many syncs of a folder succeed before the error is reported, and how many of a file were made. */
+static int folder_sync_passes;
+static int file_syncs;
+
 /* The real fsync, which the wrapper calls (the linker's names). */
 int __real_fsync(int descriptor);
 int __wrap_fsync(int descriptor);
@@ -96,6 +100,18 @@ static void check_large(int error);
 static void check_empty_record(void);
 static void check_folder_attrs(void);
 static void check_drop(void);
+static void check_replace_steps(unsigned kind);
+static void check_replace_cancelled(void);
+static void check_replace_unread(int locked);
+static void check_replace_foreign(void);
+static void check_replace_unsynced(int passes);
+static void check_replace_changed(void);
+static void check_replace_whole(int folder_source, int folder_target);
+static void begin_replace(const char *name);
+static struct fm_task *replace_task(unsigned kind, const char *name);
+static void expect_replaced(void);
+static int count_in(const char *folder);
+static int count_aside(const char *folder, const char *content);
 
 /* Sees each sync of a folder, and fails it when the case asks. */
 int
@@ -112,10 +128,14 @@ __wrap_fsync(
 	if (folder != 0) {
 		if (watched != NULL && exists(watched))
 			synced_first++;
-		if (folder_sync_error != 0) {
+		if (folder_sync_error != 0 && folder_sync_passes == 0) {
 			errno = folder_sync_error;
 			return -1;
 		}
+		if (folder_sync_passes > 0)
+			folder_sync_passes--;
+	} else {
+		file_syncs++;
 	}
 
 	/* The sync itself. */
@@ -213,6 +233,18 @@ main(
 	check_empty_record();
 	check_folder_attrs();
 	check_drop();
+	check_replace_steps(FM_TASK_MOVE);
+	check_replace_steps(FM_TASK_COPY);
+	check_replace_cancelled();
+	check_replace_unread(0);
+	check_replace_unread(1);
+	check_replace_foreign();
+	check_replace_unsynced(0);
+	check_replace_unsynced(1);
+	check_replace_changed();
+	check_replace_whole(0, 0);
+	check_replace_whole(1, 0);
+	check_replace_whole(0, 1);
 
 	/* A leak is a failure too, told before anything is removed. */
 	leaked = __lsan_do_recoverable_leak_check();
@@ -305,6 +337,325 @@ check_drop(void)
 	run(task);
 	expect(task->kind == FM_TASK_COPY && exists(near_at("a/d")), "the merged folder stays");
 	fm_task_free(task);
+}
+
+/*
+ * A permanent replacement (no trash: HOME is empty) keeps, after every step,
+ * the new content at the source or at the name, and the old one somewhere
+ * until the new one has the name.  A copy has its file on the disk before the
+ * old item is deleted.
+ */
+static void
+check_replace_steps(
+	unsigned kind)
+{
+	struct fm_task *task;
+	int more;
+
+	begin_replace("replace-steps");
+	put(near_at("a/f"), "NEW");
+	put(far_at("dst/f"), "OLD");
+	task = replace_task(kind, "a/f");
+	plan(task);
+	file_syncs = 0;
+	more = 1;
+	while (more != 0) {
+		/* The only removal of a copy is the old item's. */
+		if (kind == FM_TASK_COPY && task->step_index < task->step_count &&
+		    task->steps[task->step_index].kind == FM_STEP_UNLINK)
+			expect(file_syncs > 0, "the copy is on the disk before the old item goes");
+		more = fm_task_step(task, 0U);
+		expect(holds(near_at("a/f"), "NEW") || holds(far_at("dst/f"), "NEW"), "the new content is at the source or the name");
+		if (!holds(far_at("dst/f"), "NEW"))
+			survives("OLD");
+	}
+
+	/* The whole of it. */
+	expect(task->error_count == 0U && holds(far_at("dst/f"), "NEW"), "the new item has the name");
+	expect(exists(near_at("a/f")) == (kind == FM_TASK_COPY), "a moved source goes, a copied one stays");
+	expect(count_in(far_at("dst")) == 1, "nothing hidden is left");
+	fm_task_free(task);
+}
+
+/* A permanent replacement cancelled after each of its steps in turn. */
+static void
+check_replace_cancelled(void)
+{
+	struct fm_task *task;
+	unsigned at;
+	unsigned step;
+	int more;
+
+	/* Until the task ends before it is cancelled. */
+	more = 1;
+	for (at = 0U; more != 0 && at < 64U; at++) {
+		begin_replace("replace-cancel");
+		put(near_at("a/f"), "NEW");
+		put(far_at("dst/f"), "OLD");
+		put(far_at("dst/.f.12345678"), "PRE");
+		task = replace_task(FM_TASK_MOVE, "a/f");
+		plan(task);
+		for (step = 0U; step < at && more != 0; step++)
+			more = fm_task_step(task, 0U);
+		fm_task_cancel(task);
+		expect_replaced();
+		fm_task_free(task);
+	}
+
+	expect(more == 0, "the task ends");
+}
+
+/*
+ * A folder with something that cannot be copied (a pipe, found by the plan,
+ * or a file that cannot be read, found by its copy) replaces nothing: the old
+ * folder and the source stay whole and no part of the copy is left, also one
+ * made read-only.
+ */
+static void
+check_replace_unread(
+	int locked)
+{
+	struct fm_task *task;
+
+	begin_replace("replace-unread");
+	mkdir(near_at("a/d"), 0755);
+	put(near_at("a/d/x"), "NEW");
+	mkdir(near_at("a/d/ro"), 0755);
+	put(near_at("a/d/ro/g"), "INNER");
+	chmod(near_at("a/d/ro"), 0555);
+	expect(symlink("x", near_at("a/d/l")) == 0, "a link");
+	if (locked != 0) {
+		put(near_at("a/d/shut"), "SHUT");
+		chmod(near_at("a/d/shut"), 0);
+	} else {
+		expect(mkfifo(near_at("a/d/pipe"), 0644) == 0, "a pipe");
+	}
+
+	mkdir(far_at("dst/d"), 0755);
+	put(far_at("dst/d/x"), "OLD");
+	put(far_at("dst/.d.12345678"), "PRE");
+	task = replace_task(FM_TASK_MOVE, "a/d");
+	run(task);
+	expect(task->error_count >= 1U, "the failure is told");
+	expect(holds(near_at("a/d/x"), "NEW") && holds(near_at("a/d/ro/g"), "INNER"), "the source stays whole");
+	expect(exists(near_at("a/d/l")), "with its link");
+	expect(holds(far_at("dst/d/x"), "OLD"), "the old folder stays");
+	expect(holds(far_at("dst/.d.12345678"), "PRE"), "an older hidden file stays");
+	expect(count_in(far_at("dst")) == 2, "nothing of the copy is left");
+	chmod(near_at("a/d/ro"), 0755);
+	if (locked != 0)
+		chmod(near_at("a/d/shut"), 0644);
+	fm_task_free(task);
+}
+
+/* What another put into the temporary folder stays when the copy is cleared away. */
+static void
+check_replace_foreign(void)
+{
+	struct fm_task *task;
+	char staging[PATH_SIZE + 256];
+	char foreign[PATH_SIZE + 512];
+
+	begin_replace("replace-foreign");
+	mkdir(near_at("a/d"), 0755);
+	put(near_at("a/d/x"), "NEW");
+	mkdir(far_at("dst/d"), 0755);
+	put(far_at("dst/d/x"), "OLD");
+	task = replace_task(FM_TASK_MOVE, "a/d");
+	run_until_copied(task);
+	expect(task->step_count != 0U && task->steps[0].kind == FM_STEP_MKDIR, "the copy makes a folder first");
+	snprintf(staging, sizeof(staging), "%s", task->steps[0].target);
+	snprintf(foreign, sizeof(foreign), "%s/other", staging);
+	put(foreign, "FOREIGN");
+	fm_task_cancel(task);
+	expect(holds(far_at("dst/d/x"), "OLD") && holds(near_at("a/d/x"), "NEW"), "both folders stay");
+	expect(holds(foreign, "FOREIGN") && count_in(staging) == 1, "only what another put there stays");
+	expect(count_in(far_at("dst")) == 2, "in its folder");
+	fm_task_free(task);
+}
+
+/*
+ * A folder that cannot be written keeps the old item and the source: before
+ * the swap (no sync succeeds) nothing changes, after it (one succeeds) the old
+ * item stays aside.
+ */
+static void
+check_replace_unsynced(
+	int passes)
+{
+	struct fm_task *task;
+
+	begin_replace("replace-unsynced");
+	put(near_at("a/f"), "NEW");
+	put(far_at("dst/f"), "OLD");
+	task = replace_task(FM_TASK_MOVE, "a/f");
+	folder_sync_error = EIO;
+	folder_sync_passes = passes;
+	run(task);
+	folder_sync_error = 0;
+	folder_sync_passes = 0;
+	expect(task->error_count == 1U && task->error == EIO, "the failure is told");
+	expect(holds(near_at("a/f"), "NEW"), "the source stays");
+	if (passes == 0) {
+		expect(holds(far_at("dst/f"), "OLD") && count_in(far_at("dst")) == 1, "the old item stays and no copy");
+	} else {
+		expect(holds(far_at("dst/f"), "NEW") && count_in(far_at("dst")) == 2, "the new item arrived");
+		expect(count_aside(far_at("dst"), "OLD") == 1, "the old one is kept aside");
+	}
+	fm_task_free(task);
+}
+
+/* A source written after its copy stays; the copy has replaced the old item. */
+static void
+check_replace_changed(void)
+{
+	struct fm_task *task;
+
+	begin_replace("replace-changed");
+	put(near_at("a/f"), "NEW");
+	put(far_at("dst/f"), "OLD");
+	task = replace_task(FM_TASK_MOVE, "a/f");
+	run_until_copied(task);
+	append(near_at("a/f"), "MORE");
+	run(task);
+	expect(task->error_count == 1U && task->error_changed != 0, "the change is told");
+	expect(holds(near_at("a/f"), "NEWMORE"), "the source stays");
+	expect(holds(far_at("dst/f"), "NEW") && count_in(far_at("dst")) == 1, "the copy replaced the old item");
+	fm_task_free(task);
+}
+
+/* Each shape of source replaces each shape of item whole, and the source goes. */
+static void
+check_replace_whole(
+	int folder_source,
+	int folder_target)
+{
+	struct fm_task *task;
+
+	begin_replace("replace-whole");
+	if (folder_source != 0) {
+		mkdir(near_at("a/n"), 0755);
+		put(near_at("a/n/x"), "NEW");
+	} else {
+		put(near_at("a/n"), "NEW");
+	}
+	if (folder_target != 0) {
+		mkdir(far_at("dst/n"), 0755);
+		put(far_at("dst/n/y"), "OLD");
+	} else {
+		put(far_at("dst/n"), "OLD");
+	}
+
+	task = replace_task(FM_TASK_MOVE, "a/n");
+	run(task);
+	expect(task->error_count == 0U, "no failure");
+	expect(!exists(near_at("a/n")), "the source goes");
+	if (folder_source != 0)
+		expect(holds(far_at("dst/n/x"), "NEW"), "the folder arrived");
+	else
+		expect(holds(far_at("dst/n"), "NEW"), "the file arrived");
+	expect(count_in(far_at("dst")) == 1, "nothing hidden is left");
+	fm_task_free(task);
+}
+
+/* Makes a case's directories and takes the trash away (HOME leads nowhere until the next case). */
+static void
+begin_replace(
+	const char *name)
+{
+	begin(name);
+	setenv("HOME", "", 1);
+}
+
+/* A move or copy into the far destination that replaces the item of its name for good. */
+static struct fm_task *
+replace_task(
+	unsigned kind,
+	const char *name)
+{
+	struct fm_task *task;
+
+	task = make_task(kind, near_at(name), NULL, far_at("dst"));
+	task->collisions[0] = FM_COLLISION_REPLACE_FOREVER;
+	return task;
+}
+
+/*
+ * What holds of a cancelled replacement of dst/f by a/f: the name has the old
+ * item (the source whole and no part of the copy left) or the new one (at
+ * most the old one aside), and a hidden file from before stays.
+ */
+static void
+expect_replaced(void)
+{
+	int placed;
+	int kept;
+
+	placed = holds(far_at("dst/f"), "NEW");
+	kept = holds(far_at("dst/f"), "OLD");
+	expect(placed || kept, "the name has the old item or the new one");
+	expect(holds(far_at("dst/.f.12345678"), "PRE"), "an older hidden file stays");
+	if (placed != 0) {
+		expect(count_in(far_at("dst")) == 2 + count_aside(far_at("dst"), "OLD"), "only the old item is aside");
+	} else {
+		expect(holds(near_at("a/f"), "NEW"), "the source stays");
+		expect(count_in(far_at("dst")) == 2, "no part of the copy is left");
+	}
+}
+
+/* How many entries a folder holds, hidden ones too. */
+static int
+count_in(
+	const char *folder)
+{
+	DIR *directory;
+	struct dirent *entry;
+	int count;
+
+	directory = opendir(folder);
+	if (directory == NULL)
+		return -1;
+	count = 0;
+	for (;;) {
+		entry = readdir(directory);
+		if (entry == NULL)
+			break;
+		if (strcmp(entry->d_name, ".") != 0 && strcmp(entry->d_name, "..") != 0)
+			count++;
+	}
+
+	closedir(directory);
+	return count;
+}
+
+/* How many hidden files of a folder hold the content (the old item a swap moved aside). */
+static int
+count_aside(
+	const char *folder,
+	const char *content)
+{
+	DIR *directory;
+	struct dirent *entry;
+	char path[PATH_SIZE + 512];
+	int count;
+
+	directory = opendir(folder);
+	if (directory == NULL)
+		return 0;
+	count = 0;
+	for (;;) {
+		entry = readdir(directory);
+		if (entry == NULL)
+			break;
+		if (entry->d_name[0] != '.' || strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+			continue;
+		snprintf(path, sizeof(path), "%s/%s", folder, entry->d_name);
+		if (holds(path, content))
+			count++;
+	}
+
+	closedir(directory);
+	return count;
 }
 
 /* What cannot be copied stays, with the folders above it; the rest moves. */

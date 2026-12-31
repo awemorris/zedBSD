@@ -248,6 +248,9 @@ msg	the server refused the connection	el servidor rechazó la conexión
 msg	the network cannot reach the server	la red no llega al servidor
 msg	the server closed the connection	el servidor cerró la conexión
 msg	TLS cannot be set up	no se puede preparar TLS
+msg	the TLS connection could not be made ({1})	no se pudo establecer la conexión TLS ({1})
+msg	the server turned the connection away ({1})	el servidor no aceptó la conexión ({1})
+msg	the server ended the session ({1})	el servidor terminó la sesión ({1})
 msg	the server refused the user name or the password	el servidor rechazó el usuario o la contraseña
 msg	it failed ({1})	falló ({1})
 # A file's kind and size (store.c).

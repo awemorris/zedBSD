@@ -11,7 +11,9 @@
  * (opening, open or closing) the swipe to the other does not open it: a
  * finger's and the mouse's do nothing, nor does their release reach anything
  * once what covered the desktop has gone, and the touch pad's closes the
- * screen it began on with its usual fade.  A tap at those edges, a drag
+ * screen it began on with its usual fade.  Two fingers too quick for the
+ * pad's edges scroll instead, which each screen takes as from anywhere on
+ * the pad.  A tap at those edges, a drag
  * across them and the swipes that close a screen do what they did.
  *
  * The real shell (shell.c), App Home (home.c) and rules (edge.c), with the
@@ -81,6 +83,7 @@ static void case_on_wiseview(void);
 static void case_held_past(void);
 static void case_pad_closes(void);
 static void case_pad_held(void);
+static void case_pad_quick(void);
 static void case_kept(void);
 
 /* A part of the compositor that takes no button, for it shows nothing. */
@@ -148,6 +151,7 @@ int kwl_power_menu_is_open(void) { return 0; }
 int kwl_record_mark_width(void) { return 0; }
 int kwl_recording_bar_width(void) { return 0; }
 int kwl_status_panel_is_open(void) { return 0; }
+int kwl_switch_pad_swipe(struct kwl_server *server, unsigned direction) { (void)server; (void)direction; return 0; }
 int kwl_volume_is_open(void) { return 0; }
 int32_t kwl_media_width(void) { return 0; }
 int32_t glass_text_width(struct kwl_server *server, enum glass_size size, const char *text) { (void)server; (void)size; (void)text; return 0; }
@@ -198,6 +202,7 @@ main(
 	case_held_past();
 	case_pad_closes();
 	case_pad_held();
+	case_pad_quick();
 	case_kept();
 
 	/* Succeeded when none failed. */
@@ -443,6 +448,34 @@ case_pad_held(
 	test_move(TEST_MIDDLE, 500, KWL_CONTACT_TOUCH);
 	(void)test_release(KWL_CONTACT_TOUCH);
 	test_check(test_wiseview_open(), "and opens it", TEST_WISEVIEW_OPENING);
+}
+
+/* Two fingers too quick for the edges' swipes scroll: up from the bottom edge it leaves either screen open, down from the top edge it chooses on Wiseview. */
+static void
+case_pad_quick(
+	void)
+{
+	int taken;
+
+	/* Up 20 mm on App Home: its pages', as the wheel. */
+	test_start(TEST_HOME);
+	taken = kwl_glass_pad_scroll(&test_server, 8, 0, 1);
+	test_check(!taken, "the shell leaves the scroll to Home", TEST_HOME);
+	taken = kwl_home_axis(&test_server, 8, 0);
+	test_check(taken && test_home_open() && !test_wiseview_open(), "a quick swipe up keeps Home", TEST_HOME);
+
+	/* Up 20 mm on Wiseview does nothing. */
+	test_start(TEST_WISEVIEW);
+	taken = kwl_glass_pad_scroll(&test_server, 8, 0, 1);
+	kwl_glass_gesture(&test_server, KWL_TOUCHPAD_GESTURE_SWIPE2, KWL_TOUCHPAD_PHASE_END, 0, 0);
+	test_check(taken, "Wiseview takes the scroll", TEST_WISEVIEW);
+	test_stays(TEST_WISEVIEW, "a quick swipe up");
+
+	/* Down 20 mm on Wiseview chooses, as the slow swipe from the top edge. */
+	test_start(TEST_WISEVIEW);
+	taken = kwl_glass_pad_scroll(&test_server, -8, 0, 1);
+	kwl_glass_gesture(&test_server, KWL_TOUCHPAD_GESTURE_SWIPE2, KWL_TOUCHPAD_PHASE_END, 0, 0);
+	test_check(taken && !test_wiseview_open() && !test_home_open(), "a quick swipe down chooses on Wiseview", TEST_WISEVIEW);
 }
 
 /* What the edges and the closing swipes did besides stays. */

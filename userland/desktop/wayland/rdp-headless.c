@@ -109,7 +109,6 @@ static int rdp_fence_make(struct kwl_rdp *rdp, VkFence *fence);
 static int rdp_fence_submit(struct kwl_rdp *rdp, pthread_mutex_t *queue_lock, VkCommandBuffer command, VkFence *fence);
 static int rdp_restore_layout(struct kwl_rdp *rdp, pthread_mutex_t *queue_lock);
 static int rdp_read_back_map(struct kwl_rdp *rdp, pthread_mutex_t *queue_lock, uint32_t width, uint32_t height, const void **pixels);
-static uint64_t rdp_frame_hash(const uint8_t *picture, size_t size);
 static void rdp_mark_closed(struct kwl_rdp *rdp, const char *site, int error);
 static int rdp_flush_locked(struct kwl_rdp *rdp, const char *site);
 static int rdp_report_closed(struct kwl_server *server, struct kwl_rdp *rdp);
@@ -829,30 +828,6 @@ kwl_rdp_resize(
 	return 0;
 }
 
-/* Hashes a whole picture by 8 byte words, to tell whether it changed. */
-static uint64_t
-rdp_frame_hash(
-	const uint8_t *picture,
-	size_t size)
-{
-	const uint64_t *words;
-	uint64_t hash;
-	size_t count;
-	size_t i;
-
-	/* FNV-1a over the words; the picture is allocated, so it is aligned for them. */
-	hash = 14695981039346656037ULL;
-	words = (const uint64_t *)picture;
-	count = size / sizeof(uint64_t);
-	for (i = 0U; i < count; i++) {
-		hash ^= words[i];
-		hash *= 1099511628211ULL;
-	}
-
-	/* The picture's hash. */
-	return hash;
-}
-
 /* Records that the channel to rdpd is lost; the caller holds out_lock, and the first cause is the one kept. */
 static void
 rdp_mark_closed(
@@ -1281,7 +1256,7 @@ kwl_rdp_encode_and_send(
 	if ((send_flags & MEDIA_ENCODE_HIGH_QUALITY) == 0U) {
 		unsigned was_refine;
 		uint64_t h;
-		h = rdp_frame_hash(rdp->remote.picture, rdp->remote.picture_bytes);
+		h = kwl_remote_encoder_hash(&rdp->remote);
 		was_refine = __atomic_load_n(&rdp->need_refine, __ATOMIC_ACQUIRE);
 		if (was_refine == 0U || h != rdp->last_hash) {
 			rdp->last_hash = h;

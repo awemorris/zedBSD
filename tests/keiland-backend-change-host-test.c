@@ -56,6 +56,8 @@ static unsigned test_session_count;
 static unsigned test_write_short;
 
 static void check(int condition, const char *what, ...) __attribute__((format(printf, 2, 3)));
+static void test_secure_pin(void);
+static void test_recovery(void);
 
 ssize_t __real_write(int descriptor, const void *bytes, size_t size);
 
@@ -568,6 +570,87 @@ test_flow(
 	check(status == EINVAL, "cancel NULL: %d", status);
 }
 
+/* The styles and what is enrolled, with a Secure PIN. */
+static void
+test_secure_pin(
+	void)
+{
+	static const struct {
+		const char *line;
+		unsigned pin;
+	} enrolled[] = {
+		{ "ENROLLED pin=0 fido2=0 key-pin=1 key-touch=1 methods=7\n", KL_BACKEND_PIN_NONE },
+		{ "ENROLLED pin=1 fido2=0 key-pin=1 key-touch=1 methods=7\n", KL_BACKEND_PIN_SET },
+		{ "ENROLLED pin=3 fido2=0 key-pin=1 key-touch=1 methods=7\n", KL_BACKEND_PIN_SECURE },
+		{ "ENROLLED pin=7 fido2=0 key-pin=1 key-touch=1 methods=7\n", KL_BACKEND_PIN_SET }
+	};
+	static const struct {
+		const char *line;
+		unsigned styles;
+	} styles[] = {
+		{ "STYLES password secure-pin fido2\n",
+		  KL_BACKEND_STYLE_PASSWORD | KL_BACKEND_STYLE_PIN | KL_BACKEND_STYLE_SECURE_PIN | KL_BACKEND_STYLE_KEY },
+		{ "STYLES secure-pin\n", KL_BACKEND_STYLE_PIN | KL_BACKEND_STYLE_SECURE_PIN },
+		{ "STYLES password pin\n", KL_BACKEND_STYLE_PASSWORD | KL_BACKEND_STYLE_PIN },
+		{ "STYLES recovery secure-pin fido2\n",
+		  KL_BACKEND_STYLE_RECOVERY | KL_BACKEND_STYLE_PIN | KL_BACKEND_STYLE_SECURE_PIN | KL_BACKEND_STYLE_KEY },
+		{ "STYLES recovery\n", KL_BACKEND_STYLE_RECOVERY }
+	};
+	unsigned got;
+	unsigned pin;
+	unsigned keys;
+	size_t index;
+	int status;
+
+	/* A secure-pin is a PIN that is the Secure PIN. */
+	for (index = 0U; index < sizeof(styles) / sizeof(styles[0]); index++) {
+		fresh();
+		status = kl_backend_session_styles(&test_backend, NULL);
+		check(status == 0, "styles %zu: %d", index, status);
+		(void)peer_read();
+		say(styles[index].line);
+		got = kl_backend_session_styles_get(&test_backend);
+		check(got == styles[index].styles, "styles %zu: %u", index, got);
+	}
+
+	/* pin=3 is the Secure PIN; any other number but 0 is a PIN. */
+	for (index = 0U; index < sizeof(enrolled) / sizeof(enrolled[0]); index++) {
+		fresh();
+		status = kl_backend_session_enrolled(&test_backend);
+		check(status == 0, "enrolled %zu: %d", index, status);
+		(void)peer_read();
+		say(enrolled[index].line);
+		kl_backend_session_enrolled_get(&test_backend, &pin, &keys);
+		check(pin == enrolled[index].pin, "enrolled %zu: pin %u", index, pin);
+	}
+}
+
+/* The recovery code of an account without a password goes to sessiond by its word, at an unlock and at a login. */
+static void
+test_recovery(
+	void)
+{
+	const char *sent;
+	int status;
+
+	/* The lock screen's unlock, the code as it was typed. */
+	fresh();
+	status = kl_backend_session_unlock(&test_backend, KL_BACKEND_STYLE_RECOVERY, "abcd-1234 efgh");
+	sent = peer_read();
+	check(status == 0 && strcmp(sent, "UNLOCK recovery\nabcd-1234 efgh\n") == 0, "unlock recovery: %d '%s'", status, sent);
+	check(!backend_holds("abcd-1234 efgh"), "the code stayed");
+
+	/* The login screen's login. */
+	fresh();
+	test_backend.options.greeter_descriptor = test_backend.options.session_descriptor;
+	test_backend.options.session_descriptor = -1;
+	status = kl_backend_session_authenticate(&test_backend, "alice", KL_BACKEND_STYLE_RECOVERY, "ABCD-1234");
+	sent = peer_read();
+	check(status == 0 && strcmp(sent, "AUTH alice recovery\nABCD-1234\n") == 0, "login recovery: %d '%s'", status, sent);
+	close(test_backend.options.greeter_descriptor);
+	test_backend.options.greeter_descriptor = -1;
+}
+
 int
 main(
 	void)
@@ -575,6 +658,8 @@ main(
 	test_requests();
 	test_answers_read();
 	test_flow();
+	test_secure_pin();
+	test_recovery();
 	printf("keiland-backend-change-host-test: %u checks, %u failed\n", test_passed + test_failed, test_failed);
 	return test_failed != 0;
 }

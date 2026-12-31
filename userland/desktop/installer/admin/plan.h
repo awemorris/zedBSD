@@ -14,7 +14,7 @@
  *   probe
  *   cancel
  *   install DISK LAYOUT units N NAME... user FIELD fullname FIELD
- *           password FIELD pin FIELD autologin yes|no
+ *           (password|recovery) FIELD (pin|secure-pin) FIELD autologin yes|no
  *           hostname FIELD [packages yes|no]
  *
  * where DISK is "disk REGISTRATION NAME SECTOR-BYTES SECTORS DIGEST" (the
@@ -32,7 +32,11 @@
  * a colon and exactly that many bytes -- so no space or newline in it can
  * break the request.  Other tokens are printable ASCII without a space.
  * pin is the PIN the user signs in with at the login screen: four to six
- * digits.  Root is given no password.
+ * digits.  secure-pin is a Secure PIN instead: the account's whole "tpm"
+ * line of /etc/passkey, as passkey's make-line made it (the PIN itself is
+ * not sent).  password is the user's password; recovery, only with
+ * secure-pin, is the recovery code of a user without one, as it is kept
+ * (twenty characters, no spaces).  Root is given no password.
  * "packages no" asks for the default packages (the helper's settings name
  * them) to be left out; without the word they are installed.
  */
@@ -41,6 +45,8 @@
 #define USERLAND_DESKTOP_INSTALLER_ADMIN_PLAN_H
 
 #include "index.h"
+
+#include "userland/base/passkey/recovery.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -55,6 +61,9 @@
 #define PLAN_PASSWORD_MAX	256U
 #define PLAN_PIN_MAX		6U
 #define PLAN_HOSTNAME_MAX	63U
+
+/* The longest line of a Secure PIN. */
+#define PLAN_SECURE_PIN_MAX	1100U
 
 /* The text of a GUID: 8-4-4-4-12 hex digits. */
 #define PLAN_GUID_TEXT		36U
@@ -127,8 +136,10 @@ struct install_plan {
 	unsigned unit_count;
 	char user[PLAN_USER_MAX + 1U];
 	char fullname[PLAN_FULLNAME_MAX + 1U];
-	char password[PLAN_PASSWORD_MAX + 1U];
-	char pin[PLAN_PIN_MAX + 1U];
+	char password[PLAN_PASSWORD_MAX + 1U];	/* empty for an account without one, which has recovery */
+	char pin[PLAN_PIN_MAX + 1U];		/* empty for a Secure PIN, which has secure_pin */
+	char secure_pin[PLAN_SECURE_PIN_MAX + 1U];	/* the account's whole tpm line of /etc/passkey */
+	char recovery[PASSKEY_RECOVERY_SIZE];	/* the recovery code of an account without a password */
 	int autologin;
 	char hostname[PLAN_HOSTNAME_MAX + 1U];
 	int packages;

@@ -9,45 +9,18 @@
  * The loader's waits for a key.
  *
  * A wait is turns of 20 ms: each reads one key and, when there is none,
- * stalls, so fifty stalls are a second whatever is typed.  The start hint is
- * drawn over the part of the screen it covers, kept in two small pictures
- * from the pool, and the part is put back as it was when the wait ends.  A
- * firmware that cannot give the pictures or copy the screen only loses the
- * hint; the wait is as long.
+ * stalls, so fifty stalls are a second whatever is typed.  The first screen's
+ * wait shows the time passing as a row of dots, one more every ten turns,
+ * with the cursor after the last; a screen that cannot show it only loses the
+ * dots and the wait is as long.
  */
 
 #include "menu-wait.h"
 
-#include "screen.h"
-#include "bootloader/common/boot-menu-draw.h"
+/* The turns between two dots of the first screen. */
+#define DOT_TURNS	10U
 
-/* The bytes of one pixel of the pictures. */
-#define HINT_PIXEL_BYTES	4U
-
-/*
- * The share of the screen's base width the hint's bar takes, as the drawing
- * has it, used to redraw only when the bar has grown.
- */
-#define HINT_BAR_SHARE		1200U
-
-/* The start hint on the screen: where it is, what was there and the picture drawn on. */
-struct start_hint {
-	EFI_GRAPHICS_OUTPUT_PROTOCOL *gop;
-	EFI_BOOT_SERVICES *boot;
-	uint32_t *under;
-	uint32_t *picture;
-	struct zbl_menu_box box;
-	uint32_t width;
-	uint32_t height;
-	int on_picture;
-	int bar_width;
-	int filled;
-};
-
-static int hint_open(struct start_hint *hint, EFI_BOOT_SERVICES *boot, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, int on_picture);
-static void hint_show(struct start_hint *hint, unsigned done, unsigned whole);
-static void hint_draw(struct start_hint *hint, unsigned done, unsigned whole);
-static void hint_close(struct start_hint *hint);
+static void dots_draw(struct zbl_uefi_text_view *view, unsigned row, unsigned dots);
 
 /* Starts a wait that reads keys from the given keyboard. */
 void
@@ -93,37 +66,62 @@ zbl_uefi_wait_turn(
 }
 
 /*
- * Waits the seconds for a plain key, showing the start hint when shown is not
- * zero; on_picture says whether a logo is under it.
+ * Says how many dots the wait shows on a row of the columns: one from its
+ * start and one more every ten turns, up to one column short of the row.
+ */
+unsigned
+zbl_uefi_start_dots(
+	const struct zbl_uefi_wait *wait,
+	unsigned columns)
+{
+	unsigned dots;
+
+	/* A row too narrow for a dot and the cursor shows none. */
+	if (columns <= 1U)
+		return 0U;
+
+	dots = 1U + wait->turns / DOT_TURNS;
+	if (dots > columns - 1U)
+		dots = columns - 1U;
+
+	/* Reports the dots. */
+	return dots;
+}
+
+/*
+ * Waits the seconds for a plain key, showing a dot more on the row every 0.2
+ * seconds and the cursor after them, up to one column short of the row's end;
+ * the wait goes on once the row is full.
  *
  * A key that came with a modifier, or any key after a modifier was seen, is
- * read and counts for nothing.  Returns 1 when a plain key ended the wait.
+ * read and counts for nothing.  Returns whether the time ran out or a plain
+ * key was typed, and whether that key was Return.
  */
-int
+enum zbl_uefi_start_end
 zbl_uefi_start_wait(
 	struct zbl_uefi_wait *wait,
-	EFI_GRAPHICS_OUTPUT_PROTOCOL *gop,
-	unsigned seconds,
-	int shown,
-	int on_picture)
+	struct zbl_uefi_text_view *view,
+	unsigned row,
+	unsigned seconds)
 {
-	struct start_hint hint;
 	struct zbl_menu_key key;
 	enum zbl_uefi_wait_event event;
 	unsigned whole;
 	unsigned done;
 	unsigned held;
-	int drawn;
-	int typed;
+	unsigned dots;
+	unsigned next;
 
 	whole = seconds * ZBL_UEFI_WAIT_TURNS_PER_SECOND;
-	typed = 0;
 	done = 0U;
+	wait->turns = 0U;
 
-	/* Puts the hint up; without it the wait goes on. */
-	drawn = 0;
-	if (shown && whole != 0U)
-		drawn = hint_open(&hint, wait->boot, gop, on_picture);
+	/* Shows the first dot; a screen without a view shows none. */
+	dots = 0U;
+	if (view != 0 && whole != 0U)
+		dots = zbl_uefi_start_dots(wait, view->layout.columns);
+	if (dots != 0U)
+		dots_draw(view, row, dots);
 
 	/* Reads keys and stalls until the time is up or a plain key is typed. */
 	while (done < whole) {
@@ -132,134 +130,40 @@ zbl_uefi_start_wait(
 			held = 0U;
 			if (wait->keys->boot_keys != 0)
 				held = wait->keys->boot_keys->held;
-			if (key.modifiers == 0U && held == 0U) {
-				typed = 1;
-				break;
-			}
-			continue;
+			if (key.modifiers != 0U || held != 0U)
+				continue;
+			if (key.kind == ZBL_MENU_KEY_ENTER)
+				return ZBL_UEFI_START_RETURN;
+			return ZBL_UEFI_START_KEY;
 		}
 
+		/* One more dot, while the row has room and the time is not up. */
 		done++;
-		if (drawn)
-			hint_show(&hint, done, whole);
+		if (done < whole && dots != 0U) {
+			next = zbl_uefi_start_dots(wait, view->layout.columns);
+			if (next != dots) {
+				dots = next;
+				dots_draw(view, row, dots);
+			}
+		}
 	}
 
-	/* Puts the screen back. */
-	if (drawn)
-		hint_close(&hint);
-
-	/* Reports whether a plain key was typed. */
-	return typed;
+	/* The time ran out. */
+	return ZBL_UEFI_START_TIME;
 }
 
-/*
- * Keeps what is under the hint and shows the hint with an empty bar; returns
- * 0, holding nothing, when the firmware will not give the storage or copy the
- * screen.
- */
-static int
-hint_open(
-	struct start_hint *hint,
-	EFI_BOOT_SERVICES *boot,
-	EFI_GRAPHICS_OUTPUT_PROTOCOL *gop,
-	int on_picture)
-{
-	const EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *info;
-	EFI_STATUS status;
-	UINTN bytes;
-	int usable;
-
-	/* A screen too small for the pictures has no hint. */
-	usable = zbl_uefi_screen_usable(gop);
-	if (!usable || boot->AllocatePool == 0 || boot->FreePool == 0)
-		return 0;
-
-	/* Finds where the hint stands on this screen. */
-	info = gop->Mode->Info;
-	hint->gop = gop;
-	hint->boot = boot;
-	hint->under = 0;
-	hint->picture = 0;
-	hint->width = info->HorizontalResolution;
-	hint->height = info->VerticalResolution;
-	hint->on_picture = on_picture;
-	hint->bar_width = zbl_menu_pixels(hint->width, hint->height, HINT_BAR_SHARE);
-	hint->filled = 0;
-	zbl_menu_hint_box(hint->width, hint->height, &hint->box);
-
-	/* Takes the two pictures, each of the hint's rectangle. */
-	bytes = (UINTN)hint->box.width * (UINTN)hint->box.height * HINT_PIXEL_BYTES;
-	status = boot->AllocatePool(EfiLoaderData, bytes, (void **)&hint->under);
-	if (status != EFI_SUCCESS || hint->under == 0)
-		return 0;
-	status = boot->AllocatePool(EfiLoaderData, bytes, (void **)&hint->picture);
-	if (status != EFI_SUCCESS || hint->picture == 0) {
-		(void)boot->FreePool(hint->under);
-		return 0;
-	}
-
-	/* Keeps the screen under the hint. */
-	status = zbl_uefi_screen_read(gop, hint->under, hint->box.left, hint->box.top, hint->box.width, hint->box.height);
-	if (status != EFI_SUCCESS) {
-		(void)boot->FreePool(hint->picture);
-		(void)boot->FreePool(hint->under);
-		return 0;
-	}
-
-	/* Shows the words with an empty bar. */
-	hint_draw(hint, 0U, 1U);
-
-	/* Succeeded: the hint is up. */
-	return 1;
-}
-
-/* Redraws the hint when its bar has grown. */
+/* Draws the row of the dots, with the cursor in the column after the last. */
 static void
-hint_show(
-	struct start_hint *hint,
-	unsigned done,
-	unsigned whole)
+dots_draw(
+	struct zbl_uefi_text_view *view,
+	unsigned row,
+	unsigned dots)
 {
-	int filled;
+	char text[ZBL_TEXT_COLUMNS];
+	unsigned index;
 
-	/* The bar as wide as the share of the time that has passed. */
-	filled = (int)((unsigned)hint->bar_width * done / whole);
-	if (filled == hint->filled)
-		return;
-
-	hint->filled = filled;
-	hint_draw(hint, done, whole);
-}
-
-/* Draws the hint over a copy of what was under it and puts it on the screen. */
-static void
-hint_draw(
-	struct start_hint *hint,
-	unsigned done,
-	unsigned whole)
-{
-	struct zbl_canvas canvas;
-	UINTN pixels;
-	UINTN index;
-
-	/* Starts over from the screen as it was, so edges do not add up. */
-	pixels = (UINTN)hint->box.width * (UINTN)hint->box.height;
-	for (index = 0U; index < pixels; index++)
-		hint->picture[index] = hint->under[index];
-
-	zbl_canvas_init(&canvas, hint->picture, (uint32_t)hint->box.width, (uint32_t)hint->box.height, (uint32_t)hint->box.width);
-	zbl_menu_hint_draw(&canvas, hint->width, hint->height, hint->on_picture, done, whole);
-	(void)zbl_uefi_screen_write(hint->gop, hint->picture, (uint32_t)hint->box.width,
-				    hint->box.left, hint->box.top, hint->box.width, hint->box.height);
-}
-
-/* Puts back what was under the hint and gives the pictures back. */
-static void
-hint_close(
-	struct start_hint *hint)
-{
-	(void)zbl_uefi_screen_write(hint->gop, hint->under, (uint32_t)hint->box.width,
-				    hint->box.left, hint->box.top, hint->box.width, hint->box.height);
-	(void)hint->boot->FreePool(hint->picture);
-	(void)hint->boot->FreePool(hint->under);
+	/* At most one column short of the widest row. */
+	for (index = 0U; index < dots && index < sizeof(text); index++)
+		text[index] = '.';
+	zbl_uefi_text_view_row(view, row, text, index, (int)index, ZBL_TEXT_NO_MARK);
 }

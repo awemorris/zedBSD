@@ -124,6 +124,9 @@ struct fm_step {
 	int done;
 	int guarded;
 
+	/* Whether this copying step writes under a temporary name that a swap renames: it is on the disk before the swap, and undo cannot name where it went. */
+	int staged;
+
 	/* The link a moved symbolic link's copy was read from (its source is the link's text). */
 	char *link_source;
 
@@ -149,6 +152,9 @@ struct fm_walk {
 	int removal;
 	size_t first;
 
+	/* Whether those removals follow a swap: they are guarded, and the folders were synced before it. */
+	int swapped;
+
 	/* Set when a child inside this folder failed during planning so post-order rmdir is skipped. */
 	int had_error;
 	int guarded;
@@ -160,6 +166,22 @@ struct fm_walk {
 	size_t mkdir_step;
 };
 
+/* The pool of threads and its jobs (work.h). */
+struct fm_work;
+struct fm_work_pool;
+
+/* How far a task is, for the window; a copy the task's thread puts out. */
+struct fm_task_progress {
+	unsigned kind;
+	unsigned state;
+	uint64_t files_total;
+	uint64_t files_done;
+	uint64_t bytes_total;
+	uint64_t bytes_done;
+	int has_away;
+	int cloud_fetching;
+};
+
 /*
  * One background task.
  *
@@ -168,6 +190,13 @@ struct fm_walk {
  * then carried out a slice at a time, a large file in chunks.  results
  * pairs each source with where it went (for undo and for selecting the
  * outcome).
+ *
+ * While a job carries the task out (task-run.c), only the job touches it,
+ * except work, which is the window's, and progress and stop, which are under
+ * the job's lock; id, sources, source_count, destination and undoing do not
+ * change once it started.  While a look at its names runs (actions.c), only
+ * the look changes it, and not its kind, state or figures, which the window
+ * reads for the status.
  */
 struct fm_task {
 	unsigned id;
@@ -249,6 +278,9 @@ struct fm_task {
 	char *replace_staging;
 	char *replace_backup;
 
+	/* The first step of the staged copy (the step count when nothing was copied). */
+	size_t replace_first;
+
 	/*
 	 * The folder each source goes into when it is not the destination
 	 * (NULL for the destination), in the sources' order: the contents of a
@@ -281,6 +313,26 @@ struct fm_task {
 
 	/* How its outcome is recorded: 0 as a new change, 1 not at all (an undo), 2 as a change redone. */
 	int undoing;
+
+	/* The job that carries the task out (NULL before it starts and once taken), what it told last and whether it is to stop (both under the job's lock). */
+	struct fm_work *work;
+	struct fm_task_progress progress;
+	int stop;
+
+	/* For a copy that ended, which results have no trash to undo into (NULL until then). */
+	unsigned char *trashless;
+
+	/* Whether the names it would take are still to be looked at. */
+	int unlooked;
+
+	/*
+	 * For the paste of a cut, the paths the clipboard held (NULL
+	 * otherwise), in the window's hands: until the task is queued the
+	 * same cut is not pasted again, and when it is queued the clipboard is
+	 * emptied if it still holds that cut.
+	 */
+	char **cut_paths;
+	size_t cut_count;
 };
 
 /*
@@ -357,6 +409,18 @@ int fm_ops_rename_new(const char *source, const char *target);
 int fm_unique_name(const char *folder, const char *name, const char *suffix, char *path, size_t size);
 uint64_t fm_ops_clock(void);
 
+/* Carrying a task out on a thread, or in the caller without one (task-run.c). */
+/* Starts carrying a task out on a thread of the pool; without a pool nothing starts.  Returns 0 or an errno value. */
+int fm_task_begin(struct fm_task *task, struct fm_work_pool *pool);
+/* Moves a task on: takes the job's end, or without a job works for the budget.  Returns 1 while there is more. */
+int fm_task_go_on(struct fm_task *task, uint64_t budget_ms);
+/* Stops a task: at once without a job, else when the call it is in returns. */
+void fm_task_stop(struct fm_task *task);
+/* Waits, without a limit, until the task's job has ended.  Without a job it returns at once. */
+void fm_task_wait(struct fm_task *task);
+/* Copies how far a task is. */
+void fm_task_told(const struct fm_task *task, struct fm_task_progress *progress);
+
 /* The trash (trash.c). */
 int fm_trash_path(char *path, size_t size);
 int fm_trash_info_read(const char *trash, const char *name, char *original, size_t size, time_t *deleted);
@@ -379,6 +443,7 @@ void fm_undo_free(struct fm_undo *history);
 /* The clipboard (clip.c). */
 int fm_clip_set(unsigned mode, char *const *paths, size_t count);
 int fm_clip_get(unsigned *mode, char ***paths, size_t *count);
+int fm_clip_is_cut(char *const *paths, size_t count);
 void fm_clip_clear(void);
 void fm_paths_free(char **paths, size_t count);
 

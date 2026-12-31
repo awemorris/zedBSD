@@ -737,6 +737,9 @@ run_boot(
 	memset(&volume, 0, sizeof(volume));
 	memset(&config, 0, sizeof(config));
 	memset(selected_uuid, 0, sizeof(selected_uuid));
+	loader.notices[0] = 0;
+	loader.notices[1] = 0;
+	loader.notice_seconds = 0U;
 	run_status = discover_config_volume(&loader, &loaded_image, &volume);
 	discovery_length = console_used;
 	if (EFI_ERROR(run_status))
@@ -773,7 +776,8 @@ expect_boot(
 	check(strcmp(load_console(), console) == 0, name, "the console");
 	if (strcmp(load_console(), console) != 0)
 		printf("  got \"%s\"\n", load_console());
-	check(stall_calls == seconds, name, "the seconds the screen is held");
+	/* The first screen holds a notice; reading the configurations waits for nothing. */
+	check(stall_calls == 0U && loader.notice_seconds == seconds, name, "the seconds the screen is held");
 	check_untouched(name);
 }
 
@@ -1228,7 +1232,7 @@ test_once(
 		 "zedbsd.cfg rejected: malformed-line (line 2)\r\nloader: zedbsd.bak is booted\r\n"
 		 "loader: kernel path vmunix\r\nloader: parameters boot0=UUID=1234-ABCD init=/backup\r\n",
 		 rejected);
-	expect_boot("once rejected, backup", "boot0=UUID=1234-ABCD init=/backup", expected, 20);
+	expect_boot("once rejected, backup", "boot0=UUID=1234-ABCD init=/backup", expected, 10);
 
 	/* A rejected one and nothing else good. */
 	reset_world();

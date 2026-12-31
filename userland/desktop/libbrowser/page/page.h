@@ -63,6 +63,7 @@ typedef void (*page_script_time)(void *context, const char *name, int known_inli
 struct page;
 struct page_download;
 struct page_find;
+struct page_scroll_state;
 
 /* Whose a text put on the clipboard is: the person's copy, the person's cut (whose answer takes the text out), a script's execCommand, or its writeText (whose answer settles a promise). */
 #define PAGE_CLIPBOARD_PERSON	0
@@ -941,6 +942,8 @@ struct page_text_drag {
 /* The most rows a select's picker keeps, and the most it shows at once. */
 #define PAGE_PICKER_ROWS_MAX	10000
 #define PAGE_PICKER_SHOWN_MAX	20
+/* The most rows a picker draws: a list between rows shows a part of one more. */
+#define PAGE_PICKER_VIEW_MAX	(PAGE_PICKER_SHOWN_MAX + 1)
 
 /* What a picker is open for. */
 #define PAGE_PICKER_SELECT	1
@@ -1069,6 +1072,10 @@ struct page_picker_row {
  * the keys chose (a close that is not an acceptance keeps it); where the last
  * page_paint placed it, in the page's document in layout units, and the rows
  * it shows, which the painting draws.
+ *
+ * A list scrolls by the pixel under a finger, so it may rest between rows:
+ * first is then the row that shows in part at the top and offset how much of
+ * it is above the list.  offset is 0 when first is the last it can be.
  */
 struct page_picker {
 	struct dom_element *owner;		/* traced; NULL: closed */
@@ -1091,6 +1098,7 @@ struct page_picker {
 
 	int press_held;				/* the main button's press that opened it is still down */
 	double wheel_rest;			/* the wheel's distance not yet a whole row, in pixels */
+	double gesture_rest;			/* a finger's distance not yet a whole layout unit, in pixels */
 
 	/* Where the last page_paint put it (placed: it did). */
 	int placed;
@@ -1099,7 +1107,8 @@ struct page_picker {
 	int viewport_height;
 	layout_unit x, y, width, height;	/* the picker's border box */
 	layout_unit row, border, thumb;		/* thumb: the scroll thumb's width, 0 when every row shows */
-	long first, shown, total;		/* the first row shown, how many show, all rows */
+	long first, shown, total;		/* the first row shown, how many whole rows fit, all rows */
+	layout_unit offset;			/* how much of the first row is above the list: 0 or more, less than a row */
 	uint32_t pin;
 	int rtl;
 	struct text_font plain;			/* the select's font, and the optgroup labels' bold one */
@@ -1107,8 +1116,8 @@ struct page_picker {
 	float zoom;
 
 	/* The rows shown, and the text of each. */
-	struct paint_picker_row view[PAGE_PICKER_SHOWN_MAX];
-	struct layout_shown view_text[PAGE_PICKER_SHOWN_MAX];
+	struct paint_picker_row view[PAGE_PICKER_VIEW_MAX];
+	struct layout_shown view_text[PAGE_PICKER_VIEW_MAX];
 	long view_count;
 };
 
@@ -1824,6 +1833,8 @@ struct page {
 	/* The button of a mouse press the picker took, whose release it takes too (-1: none), and the finger it took (its moves, up, cancel and tap; 0: none). */
 	int picker_press;
 	uint32_t picker_touch;
+	/* The program's scroll gesture that an open list holds, which moves the list and nothing else (0: none). */
+	uint32_t picker_gesture;
 	/* The type-ahead of a select (its picker's, or a closed one's): the text typed, its length, and when the last character came (the page's time). */
 	uint16_t select_typed[32];
 	size_t select_typed_length;
@@ -1842,6 +1853,8 @@ struct page {
 	int focus_ring_off;
 	/* Whether a press of Space armed the focused element, which its release presses (cleared when the focus leaves it). */
 	int space_armed;
+	/* Whether the last keydown the page heard was a repeat of a key held down (its default action may ask). */
+	int key_repeated;
 	/* Whether the person's last press landed on what is not edited, inside what has the focus since (cleared when the focus moves). */
 	int press_fixed;
 	/* The editing host a press with shift is moving the focus to, while it moves (NULL otherwise; only compared with, never followed). */
@@ -2644,6 +2657,9 @@ int page_picker_move(struct page *page, const struct page_pointer *pointer, int 
 int page_picker_wheel(struct page *page, const struct page_pointer *pointer, int *taken);
 int page_picker_touch(struct page *page, int kind, uint32_t contact, const struct page_pointer *pointer, int *taken);
 int page_picker_press_default(struct page *page, const struct page_pointer *pointer);
+int page_picker_scroll_range(struct page *page, const struct page_pointer *pointer, struct page_scroll_state *state);
+int page_picker_scroll_by(struct page *page, double delta_y);
+void page_picker_reveal_row(struct page_picker *picker, long index);
 
 /* The suggestions of an input's datalist (suggest.c), shown by the picker. */
 void page_suggest_edited(struct page *page, struct dom_element *element);

@@ -354,7 +354,10 @@ compositor's work, done before libkeiland sees them, because only the
 compositor knows the pad's millimetres. The inertia is the program's side's,
 because only it knows the ends of its content and the times of its frames; a
 compositor that made a momentum of its own would double the one of a program
-that has its own, and could not rebound at an end.
+that has its own, and could not rebound at an end. A program that takes the
+window's fingers as its pointer itself also hands their throw to the scroller
+(`kl_scroller_press`, `_drag`, `_release`), so that a swipe glides as
+everywhere else.
 
 The two kinds of finger move differently:
 
@@ -2163,7 +2166,7 @@ field.
 
 Mail (`folders`, `messages`), Calendar (`calendars`, right-hand `panel`), Music
 (`albums`), Photos (`lists`), Phone (`contacts`), Calculator (right-hand
-`history`), and Files (`places`, pointer
+`history`), Remote Files (`servers`), and Files (`places`, pointer
 and touch only) let the user resize their side panes by dragging the gaps
 between cards, double-clicking or double-tapping a gap to return to the
 default, or moving a focused gap with the keyboard.
@@ -2236,6 +2239,25 @@ window back to a window, for a finger and the mouse alike.
 A swipe down from the top edge opens Wiseview: a finger's on a touch screen, or
 two fingers' on a touch pad, where two fingers up from the bottom edge open App
 Home.
+
+**On a touch pad these two swipes are slow ones.** A scroll often begins at the
+bottom or the top edge and goes the same way as the swipe, so only its speed
+tells them apart. The first 4 mm of the two fingers are held back, and decide:
+at most 60 mm/s is the swipe, faster is a scroll, which then gets the held-back
+travel too, with the time it took. The decision holds until the fingers lift. The speed is the one over the
+last 30 ms before the decision, not the mean of the 4 mm: fingers start from
+rest, often after lying on the pad a while, so the mean of a quick scroll is
+slow. The left and the right edges' swipes, three fingers and the touch screen
+have no such limit (`touchpad.c`).
+
+- On App Home two quick fingers down from the top edge close it following them,
+  as two fingers down from anywhere else on the pad do; up from the bottom edge
+  they turn its pages, as anywhere else.
+- On Wiseview quick fingers down choose the current tile, as slow ones do; up
+  from the bottom edge they do nothing, where slow ones close it.
+- With `--log-frames` the compositor writes a `KWL PAD edge=` line for each
+  such decision: the edge, `swipe` or `scroll`, the speed (micrometres a
+  second), the travel and the time it was held back.
 
 **App Home and Wiseview do not lead to each other by a swipe.** While App Home
 covers the desktop, the swipe down from the top edge does not open Wiseview,
@@ -2611,8 +2633,8 @@ behaves like the desktop. sessiond starts it like this:
    | Request | Answer |
    | --- | --- |
    | `READY` | `GO` once nothing else holds the display |
-   | `STYLES name` | `STYLES password[ pin][ fido2]`: the ways the account can log in now |
-   | `AUTH name style`, then the secret on the next line | `TOUCH` while a security key waits to be touched, then `OK`, or `FAIL reason` after a delay |
+   | `STYLES name` | `STYLES password[ pin\|secure-pin][ fido2]`: the ways the account can log in now; an account without a password is told `STYLES recovery[ pin\|secure-pin][ fido2]`, its recovery code first and never the password. A Secure PIN is told as `secure-pin` (its request is still `AUTH name pin`), and the PIN is left out while it may not be tried |
+   | `AUTH name style`, then the secret on the next line (for `recovery`, the code) | `TOUCH` while a security key waits to be touched, then `OK`, or `FAIL reason` after a delay |
    | `KEYOWNER` | `KEYOWNER user=NAME key-pin=0\|1 key-touch=0\|1 card=0\|1`: whose the security key there is, and what its sign-in asks; or `KEYOWNER reason`, passkey's own word. At most one a second |
    | `CANCEL` | stops a security key attempt under way (its answer is `FAIL timeout`) |
    | `POWER poweroff` / `POWER reboot` | `OK`, then the machine ends; `ERROR` when init could not be asked |
@@ -2646,10 +2668,16 @@ from passkey's own ([the request](security.md#the-request)):
 | `bad-secret` | `bad-secret`, `no-such-user`, `not-enrolled`, `bad-key-pin`, `pin-policy`, and any word not in this table |
 | `locked` | `locked-account`, `key-locked`, `key-replug` |
 | `device` | `device`, `no-pin`, `not-allowed`, `pin-set` |
+| `chip-gone` | `chip-gone`, `chip-changed`, `chip-locked`, `chip-owned`; or none, when sessiond keeps the PIN away and does not ask passkey |
 | `timeout` | `timeout`, `canceled`; or none, when sessiond stopped passkey |
-| `style-off`, `no-key`, `many-keys`, `cloned`, `pin-required`, `busy`, `bad-request` | the same word |
+| `style-off`, `no-key`, `many-keys`, `cloned`, `pin-required`, `busy`, `bad-request`, and an enrolment's `chip-none`, `chip-unfit`, `changed-meanwhile` | the same word |
 | `internal` | `internal`; or none, when passkey ended by itself or is not there |
 | `pin-off` | `pin-off`; or none, when sessiond has turned the PIN off and does not ask passkey |
+| `pin-wait` | `pin-off`, of an account without a password: its PIN waits for its next try; told at once and not counted |
+
+A Secure PIN that the chip did not judge (`chip-gone`, `device` or `busy`) is
+not counted and is told without a delay
+([The Secure PIN](security.md#the-secure-pin)).
 
 The session's other requests about the PIN and the keys (below) are told
 passkey's own word.
@@ -2668,7 +2696,8 @@ passkey uses the same routine as the console `login`
 
 1. Look the account up in `/etc/passwd`, then its hash in `/etc/shadow`
    (readable only by root).
-2. A hash starting with `!` or `*` is a locked account and takes no password.
+2. A hash starting with `!` or `*` is a locked account and takes no password
+   (`*passkey`, an account without a password, takes none either).
    An empty hash takes only an empty password.
 3. Otherwise hash the password with `crypt()` and the stored salt (SHA-512
    crypt), and compare.
@@ -2676,7 +2705,9 @@ passkey uses the same routine as the console `login`
 
 After a wrong password, PIN or key the answer waits: 2 seconds, doubling after
 every three failures in a row, up to 16 seconds. Five wrong PINs in a row turn
-the PIN off until the next password or security key login. Every success and
+the PIN off until the next password or security key login; the PIN of an
+account without a password waits instead
+([Failure counts and delays](security.md#failure-counts-and-delays)). Every success and
 failure is logged to syslog, and no secret is ever written anywhere.
 
 ### Starting the session
@@ -2692,16 +2723,16 @@ signing in, and two others:
 
 | Request | Meaning |
 | --- | --- |
-| `UNLOCK style`, then the secret on the next line | The lock screen: check the session user's password, PIN or security key, as at login. The user is the session's, not a name the compositor sends. |
-| `STYLES` | The ways the session user can unlock now, as the greeter's `STYLES`. |
+| `UNLOCK style`, then the secret on the next line | The lock screen: check the session user's password, PIN, security key or recovery code, as at login. The user is the session's, not a name the compositor sends. |
+| `STYLES` | The ways the session user can unlock now, as the greeter's `STYLES` (`secure-pin` for a Secure PIN, unlocked with `UNLOCK pin`). |
 | `KEYOWNER` | As the greeter's, for the session user's keys only. |
 | `CANCEL` | Stop a security key attempt under way. |
-| `ENROLLED` | The session user's PIN and security keys, without secrets (Settings' Users and Security Keys pages). |
+| `ENROLLED` | The session user's PIN and security keys, without secrets (Settings' Users and Sign-in pages). |
 | `ENROLL pin` / `ENROLL fido2 label`, then the current password and the new PIN or the key's PIN on the next lines | Set the PIN or register a security key for the session user. |
 | `REMOVE pin` / `REMOVE fido2 id`, then the current password on the next line | Remove the PIN or a security key of the session user. |
 | `SETOPTIONS key-pin key-touch` (each 0 or 1), then the current password on the next line | Choose whether a sign-in with a key asks the key's PIN, and an unlock its touch. |
 | `SETMETHODS methods` (`password,pin,fido2` or part of it), then the current password on the next line | Choose the sign-in methods of the login and lock screens. |
-| `CHANGE origin what`, `CONFIRM id style`, `GIVE id pin\|account`, `CHANGE CANCEL` | A change of the PIN that sessiond keeps and has confirmed. `sessiond` answers these; the compositor does not send them yet, so the change is **not implemented yet** ([Changing the PIN from the desktop](security.md#changing-the-pin-from-the-desktop-not-implemented-yet)). |
+| `CHANGE origin what`, `CONFIRM id style`, `GIVE id pin\|account`, `CHANGE CANCEL` | A change of the PIN that sessiond keeps and has confirmed ([Changing the PIN from the desktop](security.md#changing-the-pin-from-the-desktop)). |
 | `KEYINFO` | What key is there: `KEYINFO count=N`, and for one key its name, whether it has a PIN, the tries left and the PIN's fewest characters. |
 | `KEYPIN set`, then the new PIN on the next line / `KEYPIN change`, then the key's PIN and the new one | Set or change the key's own PIN. |
 | `KEYRESET`, then the current password on the next line | Reset the key: `REPLUG` while it is to be plugged in again, `TOUCH`, then `OK removed=N`. |
@@ -2716,9 +2747,10 @@ socket that another process could connect to exists.
 The lock screen is drawn by the user's own compositor, which runs as the user.
 It sends what the user typed to sessiond with `UNLOCK`, so the compositor
 never sees a password hash, a PIN hash or a key's stored public key. Settings'
-Security Keys page sets the PIN and registers security keys through the
-compositor's system extension, which passes the request to sessiond on the same
-control socket.
+Sign-in page changes the PIN and registers security keys through the
+compositor's system extension, which passes the requests to sessiond on the
+same control socket; for the PIN, Settings sends no secret
+([Changing the PIN from the desktop](security.md#changing-the-pin-from-the-desktop)).
 
 The desktop's on-screen keyboard does not open on the login screen and the lock
 screen; they have a keypad of their own under the field (`lock-keypad.c`). It
@@ -2751,6 +2783,17 @@ still waiting. A mount whose server does not answer is told apart from a folder
 that cannot be opened. A folder already shown keeps its old items until the new
 reading is complete, and the desktop never shows a reading part way.
 
+A copy, a move, a removal or a move to the Trash is planned and carried out on
+one more thread, in a pool of its own, so that a long operation takes none of
+the readings' threads (`task-run.c`). One operation runs at a time, in the order
+asked. While its thread works, only that thread touches the operation; the
+window draws the progress the thread copies out under the pool's lock, and a
+press of the cancel button asks it to stop, which it does once the file system
+call it is in returns. Closing the window stops every operation and waits, so
+that an item being replaced is put back before the program ends. What undo needs
+to know from the file system (whether a copy has a Trash to be moved to) is asked
+by that thread too.
+
 ## What a drop does in Files
 
 A drop without a key held moves the items within a file system and copies them
@@ -2760,6 +2803,24 @@ Where they do not tell, or one mount holds both paths, the drop asks for
 `FM_TASK_DROP`: a move whose plan first compares the file system of the first
 item with that of the folder, through a link too, and turns into a copy when
 they differ. The log and the Undo history name what the operation became.
+
+Replacing an item for good (a disk with no Trash, confirmed by the user), for a
+drop as for a paste or "Move To", keeps the new content at the source or at the
+name at every step (`task.c`):
+
+1. The new item is copied to a hidden name beside the old one, each file synced.
+2. The folders of the copy, and the folder holding it, are synced.
+3. The old item is renamed to a second hidden name.
+4. The copy is renamed to the item's name; on a failure or a cancel before this,
+   the old item is put back.
+5. The folder is synced.
+6. The old item is deleted.
+7. A move only: the source, unchanged since its copy began, is removed.
+
+A step that fails stops the ones after it. A move within one file system needs
+no copy: the source is renamed to the name at step 4 and is never under a hidden
+name. A copy that never takes the name is removed, only what the task itself
+made, so what another program put into its folder stays.
 
 ## Files and cloud storage badges
 

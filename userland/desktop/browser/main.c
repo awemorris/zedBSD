@@ -105,8 +105,10 @@
  * --steps=S[;S...] (--run) carries out each step in turn, after the --key,
  * the page settling after each: click:X,Y; down:X,Y[,B] and up:X,Y[,B] (B is
  * l, m, r, b or f, the left button unless named); move:X,Y; wheel:X,Y,DY[,DX]
- * (DX turns across); gesture:X,Y,DY (a scroll gesture that begins and ends
- * there, its answer written as "ZRUN scroll-target N kind=page|inner|held");
+ * (DX turns across); gesture:X,Y,DY[,BY] (a scroll gesture that begins and ends
+ * there, its answer written as "ZRUN scroll-target N kind=page|inner|held";
+ * with BY, the gesture's scroller is then moved BY pixels down and the answer
+ * written again as "ZRUN scroll-place N kind=... y=... high=...");
  * touch:C,X,Y,K (the finger C, K is down, move, up or cancel; a down's answer
  * is written as "ZRUN touch-action C actions=0x.."); tap:C,X,Y; and key:K (a
  * word of --key).
@@ -939,6 +941,7 @@ main_step(
 	int button;
 	int kind;
 	int answered;
+	int moved_by;
 
 	/* A key is a word of --key. */
 	at = strchr(step, ':');
@@ -993,7 +996,18 @@ main_step(
 			return 0;
 		(void)browser_view_wheel(page->view, (float)values[0], (float)values[1], (float)values[3], (float)values[2], 0U);
 	} else if (strncmp(step, "gesture:", 8U) == 0) {
-		if (!main_step_numbers(&at, values, 3U) || *at != '\0')
+		if (!main_step_numbers(&at, values, 3U))
+			goto bad;
+
+		/* The distance the scroller is moved by follows when it is named. */
+		moved_by = 0;
+		if (*at == ',') {
+			at++;
+			if (!main_step_numbers(&at, values + 3, 1U))
+				goto bad;
+			moved_by = 1;
+		}
+		if (*at != '\0')
 			goto bad;
 		if (page == NULL)
 			return 0;
@@ -1006,6 +1020,19 @@ main_step(
 		else
 			printf("ZRUN scroll-target %u kind=none\n", (unsigned)number);
 		fflush(stdout);
+		if (moved_by) {
+			(void)browser_view_scroll_by(page->view, number, 0.0f, (float)values[3]);
+			if (main_settle(page, 0U) != 0)
+				return 1;
+			answered = browser_view_scroll_target(page->view, number, &target);
+			if (answered && target.kind >= 0 && target.kind < 3) {
+				printf("ZRUN scroll-place %u kind=%s y=%g high=%g\n", (unsigned)number, targets[target.kind], target.y,
+				    target.high_y);
+			} else {
+				printf("ZRUN scroll-place %u kind=none\n", (unsigned)number);
+			}
+			fflush(stdout);
+		}
 		(void)browser_view_scroll_end(page->view, number);
 	} else if (strncmp(step, "tap:", 4U) == 0) {
 		if (!main_step_numbers(&at, values, 3U) || *at != '\0' || values[0] < 1.0)

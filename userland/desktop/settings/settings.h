@@ -223,7 +223,10 @@ enum se_event_type {
  * fraction, 0 for fingers that have come to the pad and not moved), and
  * scroll is its whole part.  serial is the compositor's serial of a
  * button press.  touch is 1 for the pointer's moves and presses a finger
- * on the touch screen made (a drag of the finger scrolls a pane).
+ * on the touch screen made (a drag of the finger scrolls a pane); touch_us
+ * is then when the finger was there (kl_window_event's time, microseconds),
+ * and cancelled is 1 for a release the compositor made by taking the finger
+ * away (it throws nothing and clicks nothing).
  */
 struct se_event {
 	unsigned type;
@@ -243,6 +246,8 @@ struct se_event {
 	int focused;
 	uint32_t action;
 	int touch;
+	int cancelled;
+	uint64_t touch_us;
 	unsigned source;
 	uint32_t axis_ms;
 	char text[SE_TEXT_INPUT_MAX];
@@ -395,6 +400,9 @@ struct se_hit {
 	/* A slider's place, for the keyboard: how many steps it has (0 for another control), and its knob's middle across the window. */
 	int slider;
 	int knob;
+
+	/* 1 for a control a finger's drag moves (a slider, a display's card); the finger scrolls the page from any other. */
+	int drags;
 };
 
 /*
@@ -1336,7 +1344,7 @@ struct se_password {
 };
 
 /*
- * The Security Keys page's wizards (page-users-keys.c and
+ * The Sign-in page's wizards (page-users-keys.c and
  * page-users-pin.c): the one under way and its step, the account's
  * password kept between the steps that ask it and the one that sends it
  * (wiped then, when the popup closes, and when it is left alone), the new
@@ -1345,14 +1353,16 @@ struct se_password {
  * keys' own operations (i03): a new PIN kept from its step to the
  * registration that uses it, what the keys there are (asked, its request,
  * known), the part of an addition under way (its first PIN, or the
- * registration), and how many registrations a reset removed.
+ * registration), and how many registrations a reset removed; for the PIN
+ * card, which change (KL_ACCOUNT_CHANGE_*) was asked, and whether the
+ * security chip was refused as not the one used before (kept until a change
+ * goes through or the window ends).
  */
 enum se_keys_flow {
 	SE_KEYS_FLOW_NONE,
 	SE_KEYS_FLOW_ADD,
 	SE_KEYS_FLOW_REMOVE,
 	SE_KEYS_FLOW_PIN_SET,
-	SE_KEYS_FLOW_PIN_REMOVE,
 	SE_KEYS_FLOW_KEY_PIN,
 	SE_KEYS_FLOW_RESET,
 	SE_KEYS_FLOW_OPTIONS
@@ -1377,6 +1387,8 @@ struct se_keys {
 	unsigned option_pin;
 	unsigned option_touch;
 	int weaker;
+	unsigned change;
+	int chip_changed;
 };
 
 /*
@@ -1736,10 +1748,14 @@ struct se_sound {
 };
 
 /*
- * A touch pad's two fingers scrolling a pane, and its flight after they
- * lift: whether they hold a pane and which
- * (SE_KINETIC_*), and whether it flies.  libkeiland's scroller does the
- * rest, as for every program: their velocity and the flight's slowing.
+ * The panes' scrolling by a touch pad's two fingers or a finger on the
+ * screen, and its flight after they lift: whether the touch pad's fingers
+ * hold a pane, the pane (SE_KINETIC_*) the scroller has, and whether it
+ * flies.  libkeiland's scroller does the rest, as for every program: the
+ * flight's slowing and the way back.  past is how far past an end the pane
+ * shows (below 0 past its top), which its own scroll never is; started and
+ * from are when and where a flight began, for its line in the log.  device
+ * and motion find a finger's speed when it lifts, made at the first finger.
  */
 #define SE_KINETIC_NONE		0
 #define SE_KINETIC_PAGE		1
@@ -1749,22 +1765,25 @@ struct se_kinetic {
 	int holding;
 	int pane;
 	int flying;
+	int past;
+	uint64_t started;
+	int from;
 	struct kl_scroller *scroller;
+	struct kl_motion_device *device;
+	struct kl_motion *motion;
 };
 
 /*
- * A finger on the touch screen held on a pane, which a drag of it scrolls:
- * where it touched, the pane and its scroll then, and whether
- * it has moved far enough to be a scroll rather than a tap.  held is 0 when
- * no finger is down (or the finger is on a slider, which it drags instead).
+ * A finger on the touch screen held on a pane (se_kinetic's), which a drag
+ * of it scrolls: where it touched, and whether it has moved far enough to be
+ * a scroll rather than a tap.  held is 0 when no finger is down (or the
+ * finger is on a control it drags instead).
  */
 struct se_touch_scroll {
 	int held;
 	int scrolling;
-	unsigned pane;
 	int start_x;
 	int start_y;
-	int start_scroll;
 };
 
 /*
@@ -2436,7 +2455,7 @@ int se_password_press(struct se_app *app, int index);
 int se_password_result(struct se_app *app, uint32_t request, int error);
 void se_password_end(struct se_app *app);
 
-/* The Security Keys page (page-users-keys.c and page-users-pin.c). */
+/* The Sign-in page (page-users-keys.c and page-users-pin.c). */
 int se_keys_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_keys_press(struct se_app *app, int index);
 int se_keys_result(struct se_app *app, uint32_t request, int error);
@@ -2448,7 +2467,6 @@ void se_keys_end(struct se_app *app);
 int se_keys_soft_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 int se_keys_soft_press(struct se_app *app, int index);
 void se_keys_soft_act(struct se_app *app, unsigned action);
-int se_keys_soft_ready(const struct se_app *app);
 void se_keys_soft_result(struct se_app *app, int error);
 const char *se_keys_refusal(struct se_app *app, uint32_t request);
 void se_keys_keep_password(struct se_app *app);

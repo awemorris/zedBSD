@@ -31,7 +31,8 @@ ONLINE=$ROOT/userland/desktop/libonline
 INCLUDES="-I$ROOT -I$ROOT/apps/keiland/include"
 FLAGS="-std=c17 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -g -O1 -pthread"
 JSON="$ONLINE/json.c $ROOT/userland/desktop/mediastorage/json.c"
-COMMAND="$DIR/main.c $DIR/command.c $DIR/client.c $DIR/words.c $DIR/servers.c $DIR/names.c $DIR/target.c"
+COMMAND="$DIR/main.c $DIR/command.c $DIR/client.c $DIR/words.c $DIR/servers.c $DIR/names.c $DIR/target.c
+	$ROOT/tests/remotefiles-window-none.c"
 DAEMON="$DIR/daemon-main.c $DIR/daemon.c $DIR/children.c $DIR/requests.c $DIR/words.c $DIR/child.c
 	$DIR/servers.c $DIR/wire.c $DIR/names.c $DIR/target.c $DIR/mount.c $DIR/folder.c $DIR/server.c $DIR/work.c
 	$DIR/node.c $DIR/call.c $DIR/content.c $DIR/cache.c $DIR/cache-map.c $DIR/units.c $DIR/edit.c $DIR/change.c
@@ -53,7 +54,7 @@ build() {
 	"$CC" $FLAGS $sanitizer $INCLUDES -I"$OUT/shim" -DRF_TIME_DIV=10LL -Wl,--wrap=rf_mount_busy \
 		$DAEMON $FAKES $JSON "$OUT/control-$name.o" -o "$OUT/remotefilesd-$name"
 	# shellcheck disable=SC2086
-	"$CC" $FLAGS $sanitizer $INCLUDES -D_GNU_SOURCE "$ROOT/tests/remote-command-host-test.c" $JSON -o "$OUT/driver-$name" -lutil
+	"$CC" $FLAGS $sanitizer $INCLUDES -D_GNU_SOURCE "$ROOT/tests/remote-command-host-test.c" "$DIR/words.c" $JSON -o "$OUT/driver-$name" -lutil
 }
 
 build asan "-fsanitize=address,undefined -fno-sanitize-recover=all"

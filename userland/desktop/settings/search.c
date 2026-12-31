@@ -64,7 +64,8 @@ struct search_words {
 /*
  * The settings the pages show, in the order the results list them after
  * the pages.  A page that is not ready has none yet.  The table lives for
- * the whole run; results point at its names.
+ * the whole run; results point at its names, which are shown in the user's
+ * language (userland/desktop/locale/settings.keys lists them).
  */
 static const struct search_setting search_settings[] = {
 	{ SE_PAGE_WIFI, "Wi-Fi radio", "switch on off turn radio wireless" },
@@ -282,6 +283,8 @@ se_search_draw(
 {
 	struct se_page header;
 	char summary[SE_SEARCH_QUERY + 64];
+	char number[16];
+	const char *pattern;
 	unsigned index;
 	int height;
 	int y;
@@ -293,10 +296,10 @@ se_search_draw(
 	header.name = "Search Results";
 	if (app->search.count == 0U) {
 		(void)kl_tr_format(summary, sizeof(summary), kl_tr("Nothing matches \"{1}\"."), app->search.query, (const char *)NULL);
-	} else if (app->search.count == 1U) {
-		(void)snprintf(summary, sizeof(summary), "1 result for \"%s\".", app->search.query);
 	} else {
-		(void)snprintf(summary, sizeof(summary), "%u results for \"%s\".", app->search.count, app->search.query);
+		pattern = kl_trn("{1} result for \"{2}\".", "{1} results for \"{2}\".", (unsigned long)app->search.count);
+		(void)snprintf(number, sizeof(number), "%u", app->search.count);
+		(void)kl_tr_format(summary, sizeof(summary), pattern, number, app->search.query, (const char *)NULL);
 	}
 
 	/* The header as a page's, large. */

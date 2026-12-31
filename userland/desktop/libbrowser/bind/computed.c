@@ -2228,53 +2228,22 @@ computed_custom_listed(
 	size_t place,
 	struct vm_string **name)
 {
-	const struct css_custom **seen;
-	const struct css_custom *first;
-	const struct css_custom *node;
 	struct css_style *style;
-	size_t slots;
-	size_t slot;
-	size_t count;
 	size_t listed;
+	int error;
 
 	/* The style (on the heap: it is large). */
 	*name = NULL;
 	style = malloc(sizeof(*style));
 	if (style == NULL)
 		return 0;
-	node = NULL;
-	if (computed_style_take(element->node.document->view, element, COMPUTED_STYLE_CUSTOM, style) == 0)
-		node = style->custom;
-	free(style);
-	if (node == NULL)
-		return 0;
 
-	/* A table of the names met, at most half full. */
-	count = 0;
-	for (first = node; node != NULL; node = node->next)
-		count++;
-	for (slots = 2U; slots < count * 2U; slots *= 2U)
-		continue;
-	seen = calloc(slots, sizeof(*seen));
-	if (seen == NULL)
-		return 0;
-
-	/* The list (kept as long as the engine): the first of a name counts, an ancestor's follows the element's own, and one without a value is not listed. */
+	/* What the style's list names. */
 	listed = 0;
-	for (node = first; node != NULL; node = node->next) {
-		slot = vm_string_hash(node->name) & (slots - 1U);
-		while (seen[slot] != NULL && seen[slot]->name != node->name && !vm_string_equal(seen[slot]->name, node->name))
-			slot = (slot + 1U) & (slots - 1U);
-		if (seen[slot] != NULL)
-			continue;
-		seen[slot] = node;
-		if (node->invalid)
-			continue;
-		if (listed == place)
-			*name = node->name;
-		listed++;
-	}
-	free(seen);
+	error = computed_style_take(element->node.document->view, element, COMPUTED_STYLE_CUSTOM, style);
+	if (error == 0)
+		listed = css_custom_listed(style, place, name);
+	free(style);
 	return listed;
 }
 

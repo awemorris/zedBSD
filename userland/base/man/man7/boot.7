@@ -37,6 +37,23 @@ starts the services in the order of their dependencies alone.
 Adds
 .BR login=console :
 the login is the console's, not the graphical one.
+.PP
+When the settings cannot be used or the kernel cannot be loaded, the loader
+shows why, and a menu from which another kernel or other settings can be
+started.
+It waits there and starts nothing by itself.
+.PP
+A file
+.I zedonce.cfg
+beside
+.I zedbsd.cfg
+is used in its place for one start, and is deleted as it is read.
+As in
+.IR zedbsd.cfg ,
+each of its lines holds one parameter, with no blank, tab, #, ;, quote or
+backslash; a file with any other line is rejected whole.
+When that start fails in the loader, the machine restarts after 60 seconds,
+with the usual settings, unless a key is pressed.
 .SS The kernel
 The machine-dependent start-up code sets up the console, the processors, the
 paging, the interrupts, the system call entry, the timer and the platform

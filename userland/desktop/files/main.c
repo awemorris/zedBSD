@@ -372,6 +372,7 @@ main(
 	}
 	fm_cloud_set_wake(&main_app, main_cloud_wake, NULL);
 	fm_work_set_wake(main_app.work, main_cloud_wake, NULL);
+	fm_work_set_wake(main_app.operations, main_cloud_wake, NULL);
 
 	/* The dashboard's picture, when another was asked for. */
 	main_startup.app = fm_clock();
@@ -458,10 +459,13 @@ main(
 			fm_log("PANE save errno=%d", error);
 	}
 
-	/* Everything goes, the titlebar, the menus, the glass and the app before the window they belong to. */
+	/* Everything goes, the titlebar, the menus and the glass before the window they belong to. */
 	fm_titlebar_close(&main_titlebar);
 	fm_menu_close(&main_menu);
 	fm_glass_close(&main_glass);
+
+	/* The window leaves the screen before the app, which waits for a file operation's call that may not come back soon. */
+	fm_window_hide(&main_window);
 	fm_desktop_release(&main_app.desk);
 	fm_app_release(&main_app);
 	kl_canvas_release(&main_canvas);

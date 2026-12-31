@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  WebGL: shaders and programs.  The sources a page gives come back the same,
+  names are refused where WebGL says, the page's objects are told apart, and
+  WebGLActiveInfo and WebGLShaderPrecisionFormat read as the specification
+  says.  Prints WEBGL PASS / WEBGL FAIL, and WEBGL DONE.
+-->
+<html><body>
+<script>
+var group = '';
+
+function check(name, run) {
+  var answer;
+  try {
+    answer = run();
+  } catch (error) {
+    answer = 'threw ' + error;
+  }
+  console.log(answer === true ? 'WEBGL PASS ' + group + ' ' + name : 'WEBGL FAIL ' + group + ' ' + name + ' ' + answer);
+}
+
+function throws(run, type) {
+  try {
+    run();
+  } catch (error) {
+    if (!(error instanceof type)) return String(error);
+    return true;
+  }
+  return 'no throw';
+}
+
+var gl = document.createElement('canvas').getContext('webgl');
+var other = document.createElement('canvas').getContext('webgl');
+
+var VERTEX = 'attribute vec2 position;\n' +
+  'attribute vec3 color;\n' +
+  'uniform float u_array[3];\n' +
+  'uniform mat2 u_matrix;\n' +
+  'varying vec3 v_color;\n' +
+  'void main() {\n' +
+  '  v_color = color * (u_array[0] + u_array[1] + u_array[2]);\n' +
+  '  gl_Position = vec4(u_matrix * position, 0.0, 1.0);\n' +
+  '}\n';
+var FRAGMENT = 'precision mediump float;\n' +
+  'varying vec3 v_color;\n' +
+  'void main() { gl_FragColor = vec4(v_color, 1.0); }\n';
+
+function compiled(context, type, source) {
+  var shader = context.createShader(type);
+  context.shaderSource(shader, source);
+  context.compileShader(shader);
+  return shader;
+}
+
+function linked(context) {
+  var program = context.createProgram();
+  context.attachShader(program, compiled(context, context.VERTEX_SHADER, VERTEX));
+  context.attachShader(program, compiled(context, context.FRAGMENT_SHADER, FRAGMENT));
+  context.linkProgram(program);
+  return program;
+}
+
+group = 'source';
+var shader = gl.createShader(gl.VERTEX_SHADER);
+check('a shader', function () {
+  return shader instanceof WebGLShader && shader instanceof WebGLObject &&
+    Object.prototype.toString.call(shader) === '[object WebGLShader]';
+});
+check('no source yet', function () { return gl.getShaderSource(shader) === ''; });
+function round(name, text) {
+  check(name, function () {
+    gl.shaderSource(shader, text);
+    var back = gl.getShaderSource(shader);
+    var e = gl.getError();
+    return (back === String(text) && e === 0) || 'length ' + back.length + ' error ' + e;
+  });
+}
+round('ascii', 'void main() { gl_Position = vec4(0.0); }\n');
+round('japanese', '// \u3053\u3093\u306b\u3061\u306f \u4e09\u89d2\u5f62\nvoid main() { gl_Position = vec4(0.0); }\n');
+round('zero', 'void main() {}\u0000// after');
+round('lone surrogate', 'void main() {} // \ud800 and \udc00 alone');
+round('pair', '// \ud83d\ude00\nvoid main() {}');
+round('empty', '');
+round('long', 'a'.repeat(100000));
+round('undefined', undefined);
+round('null', null);
+check('a zero character fails the compile', function () {
+  var s = gl.createShader(gl.VERTEX_SHADER);
+  gl.shaderSource(s, 'void main() {}\u0000');
+  var before = gl.getError();
+  gl.compileShader(s);
+  var status = gl.getShaderParameter(s, gl.COMPILE_STATUS);
+  var log = gl.getShaderInfoLog(s);
+  return (before === 0 && status === false && typeof log === 'string' && log.indexOf('zero') >= 0) || before + ' ' + status + ' ' + log;
+});
+check('a compile error has a log', function () {
+  var s = compiled(gl, gl.FRAGMENT_SHADER, 'this is not a shader');
+  var log = gl.getShaderInfoLog(s);
+  return (gl.getShaderParameter(s, gl.COMPILE_STATUS) === false && typeof log === 'string' && log.length > 0) || String(log);
+});
+check('the parameters', function () {
+  var s = compiled(gl, gl.FRAGMENT_SHADER, FRAGMENT);
+  var type = gl.getShaderParameter(s, gl.SHADER_TYPE);
+  var status = gl.getShaderParameter(s, gl.COMPILE_STATUS);
+  var deleted = gl.getShaderParameter(s, gl.DELETE_STATUS);
+  var bad = gl.getShaderParameter(s, gl.LINK_STATUS);
+  var e = gl.getError();
+  return (type === gl.FRAGMENT_SHADER && status === true && deleted === false && bad === null && e === 1280) || type + ' ' + status + ' ' + deleted + ' ' + bad + ' ' + e;
+});
+check('a deleted shader', function () {
+  var s = gl.createShader(gl.VERTEX_SHADER);
+  gl.shaderSource(s, 'void main() {}');
+  gl.deleteShader(s);
+  var source = gl.getShaderSource(s);
+  var e = gl.getError();
+  gl.shaderSource(s, 'x');
+  var f = gl.getError();
+  return (source === null && e === 1281 && f === 1281) || source + ' ' + e + ' ' + f;
+});
+check('a deleted shader a program has', function () {
+  var program = gl.createProgram();
+  var s = gl.createShader(gl.VERTEX_SHADER);
+  gl.shaderSource(s, 'void main() {}');
+  gl.attachShader(program, s);
+  gl.deleteShader(s);
+  var source = gl.getShaderSource(s);
+  return (source === 'void main() {}' && gl.isShader(s) === true && gl.getShaderParameter(s, gl.DELETE_STATUS) === true) || String(source);
+});
+
+group = 'name';
+var program = linked(gl);
+check('linked', function () { return (gl.getError() === 0 && gl.getProgramParameter(program, gl.LINK_STATUS) === true) || gl.getProgramInfoLog(program); });
+check('zero in an attribute', function () {
+  var place = gl.getAttribLocation(program, 'position\u0000x');
+  var e = gl.getError();
+  return (place === -1 && e === 1281) || place + ' ' + e;
+});
+check('zero in a uniform', function () {
+  var place = gl.getUniformLocation(program, 'u_matrix\u0000');
+  var e = gl.getError();
+  return (place === null && e === 1281) || place + ' ' + e;
+});
+check('zero in a bound name', function () {
+  gl.bindAttribLocation(program, 0, 'position\u0000');
+  var e = gl.getError();
+  return e === 1281 || e;
+});
+check('long name', function () {
+  var place = gl.getAttribLocation(program, 'a'.repeat(257));
+  var e = gl.getError();
+  return (place === -1 && e === 1281) || place + ' ' + e;
+});
+check('long uniform name', function () {
+  var place = gl.getUniformLocation(program, 'a'.repeat(257));
+  var e = gl.getError();
+  return (place === null && e === 1281) || place + ' ' + e;
+});
+check('lone surrogate name', function () {
+  var place = gl.getAttribLocation(program, '\ud800');
+  var e = gl.getError();
+  return (place === -1 && e === 1281) || place + ' ' + e;
+});
+check('reserved name', function () {
+  var place = gl.getAttribLocation(program, 'gl_Position');
+  var uniform = gl.getUniformLocation(program, 'gl_DepthRange.near');
+  var e = gl.getError();
+  return (place === -1 && uniform === null && e === 0) || place + ' ' + uniform + ' ' + e;
+});
+check('no such name', function () {
+  var place = gl.getAttribLocation(program, 'nothing');
+  var uniform = gl.getUniformLocation(program, 'nothing');
+  var e = gl.getError();
+  return (place === -1 && uniform === null && e === 0) || place + ' ' + uniform + ' ' + e;
+});
+check('a name from toString', function () {
+  var place = gl.getAttribLocation(program, { toString: function () { return 'position'; } });
+  return place >= 0 || place;
+});
+check('bound place', function () {
+  var p = gl.createProgram();
+  gl.attachShader(p, compiled(gl, gl.VERTEX_SHADER, VERTEX));
+  gl.attachShader(p, compiled(gl, gl.FRAGMENT_SHADER, FRAGMENT));
+  gl.bindAttribLocation(p, 3, 'color');
+  gl.linkProgram(p);
+  var place = gl.getAttribLocation(p, 'color');
+  return (place === 3 && gl.getError() === 0) || place;
+});
+
+group = 'object';
+check('a program', function () {
+  return program instanceof WebGLProgram && program instanceof WebGLObject &&
+    Object.prototype.toString.call(program) === '[object WebGLProgram]';
+});
+check('new refused', function () {
+  return throws(function () { new WebGLShader(); }, TypeError) === true && throws(function () { new WebGLProgram(); }, TypeError);
+});
+check('names on the window', function () {
+  return 'WebGLShader' in window && 'WebGLProgram' in window && 'WebGLUniformLocation' in window &&
+    'WebGLActiveInfo' in window && 'WebGLShaderPrecisionFormat' in window;
+});
+check('a plain object', function () {
+  return throws(function () { gl.attachShader(program, {}); }, TypeError);
+});
+check('a program as a shader', function () {
+  return throws(function () { gl.attachShader(program, program); }, TypeError);
+});
+check('a shader as a program', function () {
+  return throws(function () { gl.linkProgram(shader); }, TypeError);
+});
+check('a buffer as a shader', function () {
+  var buffer = gl.createBuffer();
+  return throws(function () { gl.compileShader(buffer); }, TypeError);
+});
+check('null where not taken', function () {
+  return throws(function () { gl.compileShader(null); }, TypeError) === true &&
+    throws(function () { gl.linkProgram(null); }, TypeError);
+});
+check('a place as a program', function () {
+  var place = gl.getUniformLocation(program, 'u_matrix');
+  return throws(function () { gl.useProgram(place); }, TypeError);
+});
+check('another context\'s shader', function () {
+  var foreign = other.createShader(other.VERTEX_SHADER);
+  var p = gl.createProgram();
+  gl.attachShader(p, foreign);
+  var e = gl.getError();
+  return e === 1282 || e;
+});
+check('another context\'s program', function () {
+  var foreign = other.createProgram();
+  gl.linkProgram(foreign);
+  var e = gl.getError();
+  return e === 1282 || e;
+});
+check('attached are the same objects', function () {
+  var p = gl.createProgram();
+  var v = gl.createShader(gl.VERTEX_SHADER);
+  var f = gl.createShader(gl.FRAGMENT_SHADER);
+  v.mine = 'kept';
+  gl.attachShader(p, v);
+  gl.attachShader(p, f);
+  var got = gl.getAttachedShaders(p);
+  var again = gl.getAttachedShaders(p);
+  return (Array.isArray(got) && got.length === 2 && got !== again && got.indexOf(v) >= 0 && got.indexOf(f) >= 0 &&
+    got[got.indexOf(v)].mine === 'kept') || String(got);
+});
+check('detach', function () {
+  var p = gl.createProgram();
+  var v = gl.createShader(gl.VERTEX_SHADER);
+  gl.attachShader(p, v);
+  gl.detachShader(p, v);
+  return (gl.getAttachedShaders(p).length === 0 && gl.getProgramParameter(p, gl.ATTACHED_SHADERS) === 0) || 'attached';
+});
+check('a bad shader type', function () {
+  var s = gl.createShader(1234);
+  var e = gl.getError();
+  return (s === null && e === 1280) || s + ' ' + e;
+});
+check('delete', function () {
+  var p = gl.createProgram();
+  var s = gl.createShader(gl.VERTEX_SHADER);
+  var before = gl.isProgram(p) && gl.isShader(s);
+  gl.deleteProgram(p);
+  gl.deleteShader(s);
+  gl.deleteProgram(null);
+  gl.deleteShader(undefined);
+  return (before === true && gl.isProgram(p) === false && gl.isShader(s) === false && gl.isProgram(null) === false && gl.getError() === 0) || 'still there';
+});
+check('program answers', function () {
+  gl.validateProgram(program);
+  var valid = gl.getProgramParameter(program, gl.VALIDATE_STATUS);
+  var shaders = gl.getProgramParameter(program, gl.ATTACHED_SHADERS);
+  var log = gl.getProgramInfoLog(program);
+  var deleted = gl.getProgramParameter(program, gl.DELETE_STATUS);
+  var bad = gl.getProgramParameter(program, gl.SHADER_TYPE);
+  var e = gl.getError();
+  return (valid === true && shaders === 2 && typeof log === 'string' && deleted === false && bad === null && e === 1280) || valid + ' ' + shaders + ' ' + log + ' ' + e;
+});
+check('program in use', function () {
+  gl.useProgram(program);
+  var now = gl.getParameter(gl.CURRENT_PROGRAM);
+  gl.useProgram(null);
+  return (now === program && gl.getParameter(gl.CURRENT_PROGRAM) === null && gl.getError() === 0) || String(now);
+});
+check('a link that fails', function () {
+  var p = gl.createProgram();
+  gl.linkProgram(p);
+  var log = gl.getProgramInfoLog(p);
+  return (gl.getProgramParameter(p, gl.LINK_STATUS) === false && typeof log === 'string' && log.length > 0 && gl.getError() === 0) || String(log);
+});
+
+group = 'info';
+function active(name) {
+  var count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
+  for (var i = 0; i < count; i++) {
+    var info = gl.getActiveUniform(program, i);
+    if (info.name === name) return info;
+  }
+  return null;
+}
+check('an array', function () {
+  var info = active('u_array[0]');
+  return (info !== null && info instanceof WebGLActiveInfo && Object.prototype.toString.call(info) === '[object WebGLActiveInfo]' &&
+    info.size === 3 && info.type === gl.FLOAT) || String(info);
+});
+check('a matrix', function () {
+  var info = active('u_matrix');
+  return (info !== null && info.size === 1 && info.type === gl.FLOAT_MAT2) || String(info);
+});
+check('an attribute', function () {
+  var count = gl.getProgramParameter(program, gl.ACTIVE_ATTRIBUTES);
+  var found = 0;
+  for (var i = 0; i < count; i++) {
+    var info = gl.getActiveAttrib(program, i);
+    if (info.name === 'position' && info.type === gl.FLOAT_VEC2 && info.size === 1) found++;
+    if (info.name === 'color' && info.type === gl.FLOAT_VEC3 && info.size === 1) found++;
+  }
+  return (count === 2 && found === 2) || count + ' ' + found;
+});
+check('read only', function () {
+  var info = active('u_matrix');
+  var fields = ['name', 'size', 'type'];
+  for (var i = 0; i < 3; i++) {
+    var descriptor = Object.getOwnPropertyDescriptor(WebGLActiveInfo.prototype, fields[i]);
+    if (descriptor === undefined || descriptor.set !== undefined) return 'setter ' + fields[i];
+  }
+  info.name = 'changed';
+  info.size = 9;
+  return (info.name === 'u_matrix' && info.size === 1) || info.name + ' ' + info.size;
+});
+check('out of range', function () {
+  var uniform = gl.getActiveUniform(program, 1000);
+  var e = gl.getError();
+  var attribute = gl.getActiveAttrib(program, 1000);
+  var f = gl.getError();
+  return (uniform === null && e === 1281 && attribute === null && f === 1281) || uniform + ' ' + e + ' ' + attribute + ' ' + f;
+});
+check('wrong this', function () {
+  var get = Object.getOwnPropertyDescriptor(WebGLActiveInfo.prototype, 'name').get;
+  var precision = gl.getShaderPrecisionFormat(gl.VERTEX_SHADER, gl.HIGH_FLOAT);
+  return throws(function () { get.call({}); }, TypeError) === true && throws(function () { get.call(precision); }, TypeError) === true &&
+    throws(function () { get.call(gl); }, TypeError);
+});
+check('a high float', function () {
+  var p = gl.getShaderPrecisionFormat(gl.VERTEX_SHADER, gl.HIGH_FLOAT);
+  return (p instanceof WebGLShaderPrecisionFormat && Object.prototype.toString.call(p) === '[object WebGLShaderPrecisionFormat]' &&
+    p.rangeMin === 127 && p.rangeMax === 127 && p.precision === 23) || p.rangeMin + ' ' + p.rangeMax + ' ' + p.precision;
+});
+check('a high int', function () {
+  var p = gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_INT);
+  return (p.rangeMin === 31 && p.rangeMax === 30 && p.precision === 0) || p.rangeMin + ' ' + p.rangeMax + ' ' + p.precision;
+});
+check('a bad precision', function () {
+  var p = gl.getShaderPrecisionFormat(gl.HIGH_INT, gl.VERTEX_SHADER);
+  var e = gl.getError();
+  return (p === null && e === 1280) || p + ' ' + e;
+});
+
+console.log('WEBGL DONE');
+</script>
+</body></html>

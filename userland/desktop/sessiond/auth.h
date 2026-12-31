@@ -41,6 +41,11 @@
 #define SESSIOND_PASSKEY_GRACE_MS	2000LL
 #endif
 
+/* How long the PIN stays away after the chip did not answer or refused everybody (milliseconds). */
+#ifndef SESSIOND_CHIP_WAIT_MS
+#define SESSIOND_CHIP_WAIT_MS		600000LL
+#endif
+
 /* A key's reset: the key plugged in again (30 s) and touched (33 s), with room. */
 #ifndef SESSIOND_PASSKEY_RESET_MS
 #define SESSIOND_PASSKEY_RESET_MS	75000LL
@@ -59,7 +64,7 @@
 #define SESSIOND_STYLE_PASSWORD		0
 #define SESSIOND_STYLE_PIN		1
 #define SESSIOND_STYLE_FIDO2		2
-#define SESSIOND_STYLE_RECOVERY		3	/* a change's confirmation alone; no line of the greeter or the session names it */
+#define SESSIOND_STYLE_RECOVERY		3	/* the recovery code of an account without a password */
 
 /* The requests of the greeter and the session that are about credentials. */
 enum sessiond_command {
@@ -78,6 +83,7 @@ enum sessiond_command {
 	/* What sessiond itself asks (confirm.c), no line's words. */
 	SESSIOND_COMMAND_PROVE,
 	SESSIOND_COMMAND_SET_PIN,
+	SESSIOND_COMMAND_SET_SECURE_PIN,
 	SESSIOND_COMMAND_COUNT
 };
 
@@ -96,16 +102,31 @@ enum sessiond_command {
 /* The longest text of that file. */
 #define SESSIOND_PIN_TRIES_TEXT		2048U
 
+/* What a refused PIN says of the chip. */
+enum sessiond_chip {
+	SESSIOND_CHIP_JUDGED,	/* the PIN was judged, or nobody knows: it counts */
+	SESSIOND_CHIP_BUSY,	/* not judged; another try may work at once */
+	SESSIOND_CHIP_AWAY,	/* not judged; the PIN stays away for SESSIOND_CHIP_WAIT_MS */
+	SESSIOND_CHIP_LOST	/* not judged; the PIN stays away until a new one is set */
+};
+
 /*
  * One account's counts (by user ID; the names no account has share one
  * entry): the failures in a row of every style, and those of the PIN (kept
- * in SESSIOND_PIN_TRIES_PATH too, so that a restart gives no new tries).
+ * in SESSIOND_PIN_TRIES_PATH too, so that a restart gives no new tries), and
+ * when a PIN the chip could not check may be tried again (kept in memory
+ * only, so that a restart asks the chip anew).  Whether the account has no
+ * password is looked up anew at each request.
  */
 struct sessiond_count {
 	uid_t uid;
 	int used;
 	unsigned wrong;
 	unsigned pin_wrong;
+	/* When a PIN the chip could not check may be tried again (monotonic milliseconds; 0 now, -1 not until a new PIN). */
+	long long pin_back_ms;
+	/* 1 when the account has *passkey for a password: it signs in with its recovery code, and passkey makes its PIN wait. */
+	int no_password;
 };
 
 /* Every account's counts, for sessiond's life. */
@@ -117,15 +138,17 @@ struct sessiond_policy {
 struct sessiond_count *sessiond_policy_count(struct sessiond_policy *policy, int known, uid_t uid);
 char *sessiond_policy_word(char **cursor, char separator);
 int sessiond_policy_style(const char *word);
-int sessiond_policy_pin_allowed(const struct sessiond_count *count);
 void sessiond_policy_attempt(struct sessiond_count *count, int style);
 void sessiond_policy_success(struct sessiond_count *count, int style);
 unsigned sessiond_policy_delay(const struct sessiond_count *count);
 void sessiond_policy_tries_read(struct sessiond_policy *policy, const char *text);
 size_t sessiond_policy_tries_write(const struct sessiond_policy *policy, char *out, size_t size);
 const char *sessiond_policy_reason(const char *passkey_reason);
-void sessiond_policy_styles(const char *listed, const struct sessiond_count *count, char *out, size_t size);
+void sessiond_policy_styles(const char *listed, const struct sessiond_count *count, int secure, long long now_ms, char *out, size_t size);
 int sessiond_policy_key_counts(const char *passkey_reason);
+enum sessiond_chip sessiond_policy_chip(const char *passkey_reason);
+void sessiond_policy_forgive(struct sessiond_count *count, int style);
+const char *sessiond_policy_pin_refusal(const struct sessiond_count *count, long long now_ms);
 
 /*
  * A request in progress on one socket (the greeter's or the session's):
@@ -198,5 +221,8 @@ void sessiond_exchange_cancel(struct sessiond_exchange *exchange);
  */
 long long sessiond_recent(uid_t uid);
 void sessiond_recent_forget(void);
+
+/* Tells 0 for an account whose password is *passkey, 1 for every other, also one whose shadow line cannot be read. */
+int sessiond_account_password(const char *name);
 
 #endif

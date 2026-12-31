@@ -6,7 +6,7 @@
  */
 
 /*
- * Host test of the drawing of the loader menu and of the start hint.
+ * Host test of the drawing of the loader menu.
  *
  * The test stands in for the menu: its zbl_menu_page() and zbl_menu_row()
  * give the screens it describes.  The drawing files are built so that their
@@ -39,7 +39,6 @@
 #define COLOR_SELECTED_OFF	0xd3e1f1U
 #define COLOR_SELECTED_NAME	0xffffffU
 #define COLOR_SELECTED_OFF_NAME	0x5b6778U
-#define COLOR_CURSOR		0x2f6fb7U
 
 /* One text the drawing drew: what, how, and the box it takes within the clip. */
 struct recorded {
@@ -78,7 +77,6 @@ struct scene {
 	const char *enter;
 	const char *space;
 	int narrows;
-	int console;
 	size_t rows;
 	size_t selected;
 	const struct row_spec *table;
@@ -205,7 +203,6 @@ static const struct row_spec long_rows[] = {
 };
 
 static void make_list(size_t index, struct zbl_menu_row *row);
-static void make_console(size_t index, struct zbl_menu_row *row);
 static void fail(const struct scene *scene, const struct size_spec *size, const char *what);
 static int base_width(const struct size_spec *size);
 static int share(const struct size_spec *size, int hundredths);
@@ -218,11 +215,9 @@ static void check_boxes(const struct scene *scene, const struct size_spec *size,
 static void check_words(const struct scene *scene, const struct size_spec *size);
 static void check_selected(const struct scene *scene, const struct size_spec *size, const uint32_t *pixels, const struct rect *panel);
 static void check_scroll(const struct scene *scene, const struct size_spec *size, const struct rect *highlight, int frame_top, int frame_bottom, int item);
-static void check_console(const struct scene *scene, const struct size_spec *size, const uint32_t *pixels);
 static int record_starts(const char *word);
 static int record_is(const char *word);
 static void bounds_of(const uint32_t *pixels, const struct size_spec *size, uint32_t color, struct rect *rect);
-static void check_hint(const struct size_spec *size, int on_picture, unsigned done, unsigned whole);
 static void pictures(const char *directory);
 static void write_ppm(const char *path, const uint32_t *pixels, uint32_t width, uint32_t height);
 static void fill_texts(char *bytes, size_t count, const char *pattern);
@@ -320,7 +315,6 @@ zbl_menu_page(
 	page->enter = shown->enter;
 	page->space = shown->space;
 	page->narrows = shown->narrows;
-	page->console = shown->console;
 	page->rows = shown->rows;
 	page->selected = shown->selected;
 }
@@ -369,56 +363,28 @@ make_list(
 	snprintf(row->detail, sizeof(row->detail), "Dec %zu 18:00", index % 28U + 1U);
 }
 
-/* Makes one line of the command line's output; the last is the line being typed. */
-static void
-make_console(
-	size_t index,
-	struct zbl_menu_row *row)
-{
-	row->kind = ZBL_MENU_ROW_TEXT;
-	if (index + 1U == shown->rows) {
-		row->kind = ZBL_MENU_ROW_TYPED;
-		snprintf(row->name, sizeof(row->name), "> %s", shown->selected % 2U == 0U ? long_typed + 40 : "kernel vmunix");
-		return;
-	}
-
-	if (index % 11U == 3U) {
-		row->name[0] = '\0';
-		return;
-	}
-	if (index % 7U == 2U) {
-		snprintf(row->name, sizeof(row->name), "%s", long_name);
-		return;
-	}
-	snprintf(row->name, sizeof(row->name), "output line %zu", index);
-}
-
 #define WARN_TEXT "The kernel and the system image are not of the same version. The system may not start."
 #define LINE_TEXT "kernel=rootpart:/boot/vmunix rootpart=PARTUUID=a8836ca0-91d2-4a1b-b7c3 swap0=PARTUUID=db1b3227-1111 login=graphical"
 #define NOTE_TEXT "zedBSD starts in 60 seconds unless a key is pressed."
 
 static const struct scene scenes[] = {
-	{ "main", "zedBSD", "Choose what to do. Nothing here changes the disk unless you save it.", "", "", NOTE_TEXT, "choose", "", 0, 0, 8U, 0U, main_rows, NULL },
-	{ "choose", "Choose what to start", "Start once keeps the saved settings as they are.", WARN_TEXT, LINE_TEXT, "", "choose", "", 0, 0, 7U, 0U, choose_rows, NULL },
-	{ "options", "Options", "Added to the ones zedbsd.cfg always has.", "", LINE_TEXT, "", "choose", "turn on or off", 0, 0, 10U, 4U, options_rows, NULL },
-	{ "system", "System", "An image is the whole system in one read-only file.", "", "", "", "choose", "", 0, 0, 5U, 3U, system_rows, NULL },
-	{ "system-off", "System", "An image is the whole system in one read-only file.", "boot0= names another partition, so an image cannot be chosen.", "", "", "choose", "", 0, 0, 5U, 4U, system_rows, NULL },
-	{ "save", "Save as the usual start?", "Written to zedbsd.cfg on the EFI partition. The file there now is kept as zedbsd.bak.", "If the system does not come up with the new settings, the next start uses the old ones.", LINE_TEXT, "", "choose", "", 0, 0, 2U, 0U, save_rows, NULL },
-	{ "failed", "zedBSD could not be started", "The kernel /boot/vmunix was not found on the zedBSD partition.", "", "", "", "choose", "", 0, 0, 6U, 0U, failed_rows, NULL },
-	{ "typed", "Type options", "One or more of name=value, with a blank between them.", "", "Example: xe.native=off display.mode=1920x1080", "", "keep", "", 0, 0, 1U, 0U, typed_rows, NULL },
-	{ "typed-long", "Type options", "One or more of name=value, with a blank between them.", "", "Example: xe.native=off display.mode=1920x1080", "", "keep", "", 0, 0, 1U, 0U, long_typed_rows, NULL },
-	{ "list-first", "Kernel", "Newest first. Type part of a name to narrow the list.", "", "", "", "choose", "", 1, 0, 1160U, 0U, NULL, make_list },
-	{ "list-middle", "Kernel", "Newest first. Type part of a name to narrow the list.", "", "", "", "choose", "", 1, 0, 1160U, 580U, NULL, make_list },
-	{ "list-last", "Kernel", "Newest first. Type part of a name to narrow the list.", "", "", "", "choose", "", 1, 0, 1160U, 1159U, NULL, make_list },
-	{ "list-second-last", "Kernel", "Newest first. Type part of a name to narrow the list.", "", "", "", "choose", "", 1, 0, 1160U, 1158U, NULL, make_list },
-	{ "long", "Kernel", "Newest first.", "", "", "", "choose", "turn on or off", 1, 0, 6U, 0U, long_rows, NULL },
-	{ "long-off", "Kernel", "Newest first.", "", "", "", "choose", "", 1, 0, 6U, 5U, long_rows, NULL },
-	{ "all-long", "Options", long_sub, long_warning, long_line, long_note, "choose", "turn on or off", 1, 0, 1160U, 580U, NULL, make_list },
-	{ "console-empty", "Command line", "Everything the menu does, typed.", "", "", "", "choose", "", 0, 1, 0U, 0U, NULL, make_console },
-	{ "console-5", "Command line", "Everything the menu does, typed.", "", "", "", "choose", "", 0, 1, 5U, 4U, NULL, make_console },
-	{ "console-600", "Command line", "Everything the menu does, typed.", "", "", "", "choose", "", 0, 1, 600U, 599U, NULL, make_console },
-	{ "console-short", "Command line", "Everything the menu does, typed.", "", "", "", "choose", "", 0, 1, 2U, 1U, NULL, make_console },
-	{ "none", "Recovery", "Starts a system image from the EFI partition.", "", "", "", "choose", "", 0, 0, 0U, 0U, main_rows, NULL }
+	{ "main", "zedBSD", "Choose what to do. Nothing here changes the disk unless you save it.", "", "", NOTE_TEXT, "choose", "", 0, 8U, 0U, main_rows, NULL },
+	{ "choose", "Choose what to start", "Start once keeps the saved settings as they are.", WARN_TEXT, LINE_TEXT, "", "choose", "", 0, 7U, 0U, choose_rows, NULL },
+	{ "options", "Options", "Added to the ones zedbsd.cfg always has.", "", LINE_TEXT, "", "choose", "turn on or off", 0, 10U, 4U, options_rows, NULL },
+	{ "system", "System", "An image is the whole system in one read-only file.", "", "", "", "choose", "", 0, 5U, 3U, system_rows, NULL },
+	{ "system-off", "System", "An image is the whole system in one read-only file.", "boot0= names another partition, so an image cannot be chosen.", "", "", "choose", "", 0, 5U, 4U, system_rows, NULL },
+	{ "save", "Save as the usual start?", "Written to zedbsd.cfg on the EFI partition. The file there now is kept as zedbsd.bak.", "If the system does not come up with the new settings, the next start uses the old ones.", LINE_TEXT, "", "choose", "", 0, 2U, 0U, save_rows, NULL },
+	{ "failed", "zedBSD could not be started", "The kernel /boot/vmunix was not found on the zedBSD partition.", "", "", "", "choose", "", 0, 6U, 0U, failed_rows, NULL },
+	{ "typed", "Type options", "One or more of name=value, with a blank between them.", "", "Example: xe.native=off display.mode=1920x1080", "", "keep", "", 0, 1U, 0U, typed_rows, NULL },
+	{ "typed-long", "Type options", "One or more of name=value, with a blank between them.", "", "Example: xe.native=off display.mode=1920x1080", "", "keep", "", 0, 1U, 0U, long_typed_rows, NULL },
+	{ "list-first", "Kernel", "Newest first. Type part of a name to narrow the list.", "", "", "", "choose", "", 1, 1160U, 0U, NULL, make_list },
+	{ "list-middle", "Kernel", "Newest first. Type part of a name to narrow the list.", "", "", "", "choose", "", 1, 1160U, 580U, NULL, make_list },
+	{ "list-last", "Kernel", "Newest first. Type part of a name to narrow the list.", "", "", "", "choose", "", 1, 1160U, 1159U, NULL, make_list },
+	{ "list-second-last", "Kernel", "Newest first. Type part of a name to narrow the list.", "", "", "", "choose", "", 1, 1160U, 1158U, NULL, make_list },
+	{ "long", "Kernel", "Newest first.", "", "", "", "choose", "turn on or off", 1, 6U, 0U, long_rows, NULL },
+	{ "long-off", "Kernel", "Newest first.", "", "", "", "choose", "", 1, 6U, 5U, long_rows, NULL },
+	{ "all-long", "Options", long_sub, long_warning, long_line, long_note, "choose", "turn on or off", 1, 1160U, 580U, NULL, make_list },
+	{ "none", "Recovery", "Starts a system image from the EFI partition.", "", "", "", "choose", "", 0, 0U, 0U, main_rows, NULL }
 };
 
 #define SCENE_COUNT	(sizeof(scenes) / sizeof(scenes[0]))
@@ -583,10 +549,7 @@ check_scene(
 
 	check_boxes(scene, size, &panel);
 	check_words(scene, size);
-	if (scene->console)
-		check_console(scene, size, pixels);
-	else
-		check_selected(scene, size, pixels, &panel);
+	check_selected(scene, size, pixels, &panel);
 
 	/* The same input draws the same picture. */
 	draw_scene(scene, size, &again);
@@ -729,26 +692,19 @@ check_words(
 	}
 
 	count = 0U;
-	if (scene->console) {
-		keys[count++] = "Enter";
-		keys[count++] = "run";
-		keys[count++] = "Esc";
-		keys[count++] = "back to the menu";
-	} else {
-		keys[count++] = "move";
-		keys[count++] = "Enter";
-		keys[count++] = scene->enter;
-		if (scene->space[0] != '\0') {
-			keys[count++] = "Space";
-			keys[count++] = scene->space;
-		}
-		if (scene->narrows) {
-			keys[count++] = "A-Z";
-			keys[count++] = "narrow";
-		}
-		keys[count++] = "Esc";
-		keys[count++] = "back";
+	keys[count++] = "move";
+	keys[count++] = "Enter";
+	keys[count++] = scene->enter;
+	if (scene->space[0] != '\0') {
+		keys[count++] = "Space";
+		keys[count++] = scene->space;
 	}
+	if (scene->narrows) {
+		keys[count++] = "A-Z";
+		keys[count++] = "narrow";
+	}
+	keys[count++] = "Esc";
+	keys[count++] = "back";
 	/* A typed line too long for its row shows its end. */
 	if (scene->table == long_typed_rows) {
 		length = strlen(long_typed);
@@ -893,194 +849,6 @@ check_scroll(
 	}
 }
 
-/* The command line ends at the bottom, shows no half line, and has its cursor. */
-static void
-check_console(
-	const struct scene *scene,
-	const struct size_spec *size,
-	const uint32_t *pixels)
-{
-	const struct recorded *lowest;
-	struct zbl_menu_row row;
-	struct rect cursor;
-	unsigned i;
-	size_t length;
-	size_t tail;
-	int line;
-
-	lowest = NULL;
-	for (i = 0U; i < record_count; i++) {
-		if (records[i].font != &zbl_font_mono)
-			continue;
-		if (records[i].cut)
-			fail(scene, size, "a line of the command line is cut");
-		if (lowest == NULL || records[i].top >= lowest->top)
-			lowest = &records[i];
-	}
-	if (scene->rows == 0U)
-		return;
-	if (lowest == NULL) {
-		fail(scene, size, "the command line is empty");
-		return;
-	}
-
-	/* The last line drawn is the end of the typed line. */
-	shown = scene;
-	zbl_menu_row(&fake_menu, scene->rows - 1U, &row);
-	length = strlen(row.name);
-	tail = strlen(lowest->text);
-	if (tail > length || strcmp(row.name + length - tail, lowest->text) != 0)
-		fail(scene, size, "the typed line is not at the bottom");
-
-	/* The cursor is there, at the bottom of the lines. */
-	bounds_of(pixels, size, COLOR_CURSOR, &cursor);
-	if (!cursor.found) {
-		fail(scene, size, "no cursor");
-		return;
-	}
-	line = (font_px(size, 110, 48) * 155 + 50) / 100;
-	if (cursor.bottom > lowest->clip_bottom || cursor.bottom <= lowest->clip_bottom - line)
-		fail(scene, size, "the cursor is not on the last line");
-}
-
-/* Draws the hint into its rectangle and checks the bar, the fill, the text and what is left. */
-static void
-check_hint(
-	const struct size_spec *size,
-	int on_picture,
-	unsigned done,
-	unsigned whole)
-{
-	static const char *const words = "Press any key for the start menu";
-	struct zbl_menu_box box;
-	struct zbl_canvas canvas;
-	uint32_t *memory;
-	uint32_t *pixels;
-	size_t stride;
-	size_t count;
-	size_t index;
-	uint32_t background;
-	uint32_t bar;
-	uint32_t fill;
-	uint32_t ink;
-	const uint32_t *row;
-	int bar_width;
-	int bar_height;
-	int bar_left;
-	int bar_top;
-	int filled;
-	int x;
-	int y;
-	int touched;
-	int fills;
-	int radius;
-
-	background = 0x123456U;
-	bar = on_picture ? 0xd3d5d9U : 0x2b323dU;
-	fill = on_picture ? 0x2f6fb7U : 0x7fb2eaU;
-	ink = on_picture ? 0x2f394cU : 0xedf1f6U;
-
-	zbl_menu_hint_box(size->width, size->height, &box);
-	if (box.width <= 0 || box.height <= 0 || box.left < 0 || box.top < 0 || box.left + box.width > (int)size->width || box.top + box.height > (int)size->height) {
-		fail(NULL, size, "the box is not on the screen");
-		return;
-	}
-	if (box.top + box.height != (int)size->height - share(size, 500))
-		fail(NULL, size, "the space below the bar");
-
-	stride = (size_t)box.width + 2U * GUARD;
-	count = stride * ((size_t)box.height + 2U * GUARD);
-	memory = malloc(count * sizeof(*memory));
-	if (memory == NULL) {
-		printf("out of memory\n");
-		exit(2);
-	}
-	for (index = 0U; index < count; index++)
-		memory[index] = GUARD_VALUE;
-	pixels = memory + GUARD * stride + GUARD;
-	for (y = 0; y < box.height; y++) {
-		for (x = 0; x < box.width; x++)
-			pixels[(size_t)y * stride + (size_t)x] = background;
-	}
-	record_count = 0U;
-	zbl_canvas_init(&canvas, pixels, (uint32_t)box.width, (uint32_t)box.height, (uint32_t)stride);
-	zbl_menu_hint_draw(&canvas, size->width, size->height, on_picture, done, whole);
-
-	for (index = 0U; index < count; index++) {
-		x = (int)(index % stride) - (int)GUARD;
-		y = (int)(index / stride) - (int)GUARD;
-		if (x >= 0 && x < box.width && y >= 0 && y < box.height)
-			continue;
-		if (memory[index] != GUARD_VALUE) {
-			fail(NULL, size, "wrote past the box");
-			break;
-		}
-	}
-
-	bar_width = share(size, 1200);
-	bar_height = share(size, 28);
-	if (bar_height < 2)
-		bar_height = 2;
-	bar_left = ((int)size->width - bar_width) / 2 - box.left;
-	bar_top = box.height - bar_height;
-	radius = bar_height / 2;
-	filled = (int)((uint64_t)bar_width * (done < whole ? done : whole) / whole);
-
-	/* The bar's middle row has the bar's width, its fill starting at the left. */
-	row = pixels + (size_t)(bar_top + bar_height / 2) * stride;
-	touched = 0;
-	for (x = 0; x < box.width; x++) {
-		if (row[x] != background)
-			touched++;
-	}
-	if (touched != bar_width)
-		fail(NULL, size, "the bar's width");
-	fills = 0;
-	for (y = 0; y < box.height; y++) {
-		for (x = 0; x < box.width; x++) {
-			if (pixels[(size_t)y * stride + (size_t)x] == fill && y >= bar_top)
-				fills++;
-		}
-	}
-	if (filled == 0 && fills != 0)
-		fail(NULL, size, "a fill with nothing done");
-	if (filled > radius) {
-		if (filled < bar_width - radius) {
-			if (row[bar_left + filled - 1] != fill || row[bar_left + filled] != bar)
-				fail(NULL, size, "the fill's width");
-		} else if (row[bar_left + bar_width - 1 - radius] != fill) {
-			fail(NULL, size, "the full fill");
-		}
-	}
-
-	/* The room between the text and the bar keeps what the picture held. */
-	for (y = bar_top - share(size, 100); y < bar_top; y++) {
-		if (y < 0) {
-			fail(NULL, size, "no room between the text and the bar");
-			break;
-		}
-		for (x = 0; x < box.width; x++) {
-			if (pixels[(size_t)y * stride + (size_t)x] != background) {
-				fail(NULL, size, "the room between the text and the bar is drawn on");
-				y = bar_top;
-				break;
-			}
-		}
-	}
-
-	/* The text is the hint, in the middle, inside the box and above the bar. */
-	if (record_count != 1U || strcmp(records[0].text, words) != 0 || records[0].color != ink) {
-		fail(NULL, size, "the hint's text");
-	} else {
-		x = zbl_text_width(&zbl_font_regular, font_px(size, 115, 64), words, strlen(words));
-		if (records[0].left + box.left < ((int)size->width - x) / 2 - 1 || records[0].left + box.left > ((int)size->width - x) / 2 + 1)
-			fail(NULL, size, "the text is not in the middle");
-		if (records[0].cut || records[0].bottom > bar_top - share(size, 100))
-			fail(NULL, size, "the text's box");
-	}
-	free(memory);
-}
-
 /* Writes a picture as a PPM file. */
 static void
 write_ppm(
@@ -1111,7 +879,7 @@ write_ppm(
 	fclose(file);
 }
 
-/* Writes pictures of the screens and of the hint at a few sizes. */
+/* Writes pictures of the screens at a few sizes. */
 static void
 pictures(
 	const char *directory)
@@ -1119,19 +887,13 @@ pictures(
 	static const struct size_spec shots[] = {
 		{ 640U, 400U }, { 640U, 480U }, { 1366U, 768U }, { 1920U, 1080U }, { 3840U, 2160U }, { 1200U, 1920U }
 	};
-	static const char *const names[] = { "main", "choose", "options", "system", "system-off", "save", "failed", "typed", "list-middle", "long", "all-long", "console-600" };
-	struct zbl_menu_box box;
-	struct zbl_canvas canvas;
+	static const char *const names[] = { "main", "choose", "options", "system", "system-off", "save", "failed", "typed", "list-middle", "long", "all-long" };
 	char path[512];
 	uint32_t *memory;
-	uint32_t *screen;
 	size_t stride;
-	size_t count;
-	size_t index;
 	size_t s;
 	size_t n;
 	size_t k;
-	int on_picture;
 
 	for (s = 0U; s < sizeof(shots) / sizeof(shots[0]); s++) {
 		for (n = 0U; n < sizeof(names) / sizeof(names[0]); n++) {
@@ -1146,23 +908,6 @@ pictures(
 			}
 		}
 
-		/* The hint over a black screen and over a light one. */
-		for (on_picture = 0; on_picture < 2; on_picture++) {
-			stride = shots[s].width + 2U * GUARD;
-			count = stride * (shots[s].height + 2U * GUARD);
-			memory = malloc(count * sizeof(*memory));
-			if (memory == NULL)
-				exit(2);
-			for (index = 0U; index < count; index++)
-				memory[index] = on_picture ? 0xeceff3U : 0U;
-			screen = memory + GUARD * stride + GUARD;
-			zbl_menu_hint_box(shots[s].width, shots[s].height, &box);
-			zbl_canvas_init(&canvas, screen + (size_t)box.top * stride + box.left, (uint32_t)box.width, (uint32_t)box.height, (uint32_t)stride);
-			zbl_menu_hint_draw(&canvas, shots[s].width, shots[s].height, on_picture, 2U, 3U);
-			snprintf(path, sizeof(path), "%s/hint%s-%ux%u.ppm", directory, on_picture ? "-picture" : "", shots[s].width, shots[s].height);
-			write_ppm(path, screen, shots[s].width, shots[s].height);
-			free(memory);
-		}
 	}
 }
 
@@ -1207,12 +952,6 @@ main(
 			check_scene(&scenes[n], &sizes[s]);
 			checks++;
 		}
-		check_hint(&sizes[s], 0, 0U, 1000U);
-		check_hint(&sizes[s], 0, 500U, 1000U);
-		check_hint(&sizes[s], 0, 1000U, 1000U);
-		check_hint(&sizes[s], 1, 500U, 1000U);
-		check_hint(&sizes[s], 1, 5000000U, 100000000U);
-		checks += 5U;
 	}
 
 	if (argc > 1)

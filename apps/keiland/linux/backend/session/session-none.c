@@ -171,6 +171,18 @@ kl_backend_session_enrolled_get(
 }
 
 /*
+ * Has no security chip to keep a Secure PIN.
+ */
+int
+kl_backend_session_chip(
+	const struct kl_backend *backend)
+{
+	/* No manager, so none. */
+	(void)backend;
+	return 0;
+}
+
+/*
  * Gives no key.
  */
 size_t

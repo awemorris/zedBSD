@@ -1,0 +1,38 @@
+#version 450
+// A loop that runs once, inside an outer loop.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) buffer O { uint o[]; };
+shared uint s[64];
+
+void sync()
+{
+	memoryBarrierShared();
+	barrier();
+}
+
+void main()
+{
+	uint l = gl_LocalInvocationIndex;
+	s[l] = l;
+	uint x = 0u;
+	for (uint a = 0u; a < 3u; a++)
+	{
+		for (;;)
+		{
+			sync();
+			uint q = s[(l + 1u) & 63u];
+			sync();
+			s[l] = q + a;
+			if (l > 3u)
+			{
+				x += 1u;
+				break;
+			}
+			x += 2u;
+			break;
+		}
+	}
+	sync();
+	o[l] = s[l] + x;
+}

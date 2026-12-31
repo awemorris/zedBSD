@@ -24,6 +24,10 @@
 /* The most arguments an operation takes. */
 #define WEBGL_ARGUMENTS		9U
 
+/* What a member does to the drawing buffer (struct webgl_method's draws); 0 is neither. */
+#define WEBGL_DRAWS		1	/* writes it: it is sized first and shown after */
+#define WEBGL_READS		2	/* reads it: it is sized first */
+
 /* The powerPreference a page asked for. */
 enum webgl_power {
 	WEBGL_POWER_DEFAULT,
@@ -101,8 +105,10 @@ union webgl_argument {
 	GLfloat real;			/* f: GLfloat */
 	GLboolean flag;			/* b: GLboolean */
 	int64_t offset;			/* l: GLintptr, GLsizeiptr, and D given a size */
-	struct webgl_object *object;	/* B and K: a WebGLBuffer, NULL for the page's null */
-	struct webgl_list list;		/* F, Y and D given bytes */
+	struct webgl_object *object;	/* B, K, S, s, P, p, C, A and R: one of the page's objects, NULL for the page's null */
+	struct webgl_uniform_location *location;	/* U and u: a WebGLUniformLocation's place, NULL for the page's null */
+	struct webgl_list list;		/* F, I, Y and D given bytes */
+	struct webgl_bytes bytes;	/* V and v: the view's bytes; data is NULL for the page's null */
 };
 
 /* One call of the page: the context is NULL when the page left it. */
@@ -111,19 +117,37 @@ struct webgl_call {
 	struct bind_webgl *webgl;
 	struct webgl_context *context;
 	const char *name;
+	const char *signature;	/* the letters of the form the page called */
+	unsigned form;		/* 0 for the shorter form of a method of two, else 1 */
 	int operation;		/* which of the method's file it is */
 	union webgl_argument arguments[WEBGL_ARGUMENTS];
-	unsigned char forms[WEBGL_ARGUMENTS];	/* enum webgl_form of F, Y and D */
+	unsigned char forms[WEBGL_ARGUMENTS];	/* enum webgl_form of F, I, Y and D */
 	vm_value values[WEBGL_ARGUMENTS];	/* the page's arguments, pinned: they keep the objects and typed arrays */
-	GLfloat *lists[WEBGL_ARGUMENTS];	/* copies of iterated lists, freed as the call ends */
+	void *lists[WEBGL_ARGUMENTS];	/* copies of iterated lists (GLfloat or GLint), freed as the call ends */
+	struct wb_units source;		/* the string of letter T, freed as the call ends */
+	struct wb_buffer text;		/* the name of letter N as UTF-8, freed as the call ends */
+	int zero_text;			/* the name of letter N has a zero character */
 	unsigned count;		/* how many the page gave */
 };
 
 /*
- * An operation or an attribute: its name; a letter for each argument (e, i,
- * f, b, l, B, K, F, Y and D as union webgl_argument says, and s for a string
- * that is converted and not kept); whether it draws into the drawing buffer;
- * which operation of its file it is; and what runs it.
+ * An operation or an attribute: its name; a letter for each argument; what it
+ * does to the drawing buffer; which operation of its file it is; and what runs
+ * it.  A method of two forms gives both, the shorter first, with '|' between
+ * them; the number of arguments picks one.  The letters are:
+ *
+ *   e, i, f, b, l  the numbers of union webgl_argument
+ *   B, K           a WebGLBuffer, B also null
+ *   S, s           a WebGLShader, s also null
+ *   P, p           a WebGLProgram, p also null
+ *   C, A, R        a WebGLTexture, WebGLFramebuffer or WebGLRenderbuffer, or null
+ *   V, v           an ArrayBufferView, v also null
+ *   M              a picture: an element, an OffscreenCanvas, an ImageBitmap or an ImageData
+ *   U, u           a uniform's place, u also null
+ *   F, I           a Float32List, an Int32List
+ *   Y, D           the bytes of a buffer source, or also null or a size
+ *   N, T           a name, a source
+ *   G              a string that is converted and not kept
  */
 struct webgl_method {
 	const char *name;
@@ -139,7 +163,23 @@ extern const struct webgl_method webgl_state_methods[];
 /* The operations of the buffers, the vertex attributes and the draws (webgl-buffer.c); the list ends with a NULL name. */
 extern const struct webgl_method webgl_buffer_methods[];
 
-/* An object of the page's: a body that holds one object of the layer, or a uniform's place, and lets it go when it is finalized. */
+/* The operations of the textures, readPixels and the copies (webgl-texture.c); the list ends with a NULL name. */
+extern const struct webgl_method webgl_texture_methods[];
+
+/* The operations of the framebuffers and the renderbuffers (webgl-framebuffer.c); the list ends with a NULL name. */
+extern const struct webgl_method webgl_framebuffer_methods[];
+
+/* The operations of the shaders and the programs (webgl-program.c); the list ends with a NULL name. */
+extern const struct webgl_method webgl_program_methods[];
+
+/* The operations of the uniforms (webgl-uniform.c); the list ends with a NULL name. */
+extern const struct webgl_method webgl_uniform_methods[];
+
+/*
+ * An object of the page's: a body that holds one object of the layer, a
+ * uniform's place or the values of a WebGLActiveInfo or a
+ * WebGLShaderPrecisionFormat, and lets them go when it is finalized.
+ */
 struct bind_webgl_object;
 
 /* The page's object for one of the layer's: the one it has, or a new one that takes the caller's hold (taken nonzero) or one of its own.  NULL gives null. */
@@ -147,6 +187,46 @@ int bind_webgl_wrap(struct vm_realm *realm, struct webgl_object *object, int tak
 
 /* The layer's object behind a value of the kind; 0 when the value is another. */
 int bind_webgl_unwrap(vm_value value, enum webgl_kind kind, struct webgl_object **object);
+
+/*
+ * A new page's object for a uniform's place, which takes the place (also on
+ * failure): it goes when the object is finalized.
+ */
+int bind_webgl_wrap_location(struct vm_realm *realm, struct webgl_uniform_location *location, vm_value *result);
+
+/* The place behind a page's WebGLUniformLocation; 0 when the value is another. */
+int bind_webgl_unwrap_location(vm_value value, struct webgl_uniform_location **location);
+
+/* A new WebGLActiveInfo, which copies the name. */
+int bind_webgl_wrap_info(struct vm_realm *realm, const struct webgl_active *active, vm_value *result);
+
+/* A new WebGLShaderPrecisionFormat; range has two numbers. */
+int bind_webgl_wrap_precision(struct vm_realm *realm, const GLint *range, GLint bits, vm_value *result);
+
+/*
+ * Keeps on a shader's page object the UTF-16 source the page gave, whose
+ * units it takes (source is left empty).  Nothing is taken when the object
+ * went.
+ */
+void bind_webgl_source_keep(struct vm_heap *heap, struct webgl_object *shader, struct wb_units *source);
+
+/* The source kept on a shader's page object; 0 when there is none. */
+int bind_webgl_source_kept(const struct webgl_object *shader, const uint16_t **units, size_t *length);
+
+/*
+ * The attributes of WebGLActiveInfo and WebGLShaderPrecisionFormat.
+ * *answered is 0 when the running member is of another interface.
+ */
+int bind_webgl_info_get(struct vm_realm *realm, vm_value this_value, int *answered, vm_value *result);
+
+/*
+ * The pictures texImage2D and texSubImage2D take (webgl-picture.c): check
+ * tells whether an argument is one; upload reads it (the last argument of the
+ * form called), throws SecurityError for one of another origin, and gives it
+ * to the layer.
+ */
+int bind_webgl_picture_check(struct webgl_call *call, size_t at, int *found);
+int bind_webgl_picture_upload(struct webgl_call *call, int sub);
 
 /* Tells the heap the bytes the object's store takes outside it, through the page's object. */
 void bind_webgl_weigh(struct vm_heap *heap, struct webgl_object *object, size_t bytes);

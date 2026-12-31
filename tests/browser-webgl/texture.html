@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  WebGL: textures.  The three interfaces of textures, framebuffers and
+  renderbuffers, the arguments refused, the two forms of texImage2D and
+  texSubImage2D, and what textures show when they are drawn and read back.
+  Prints WEBGL PASS / WEBGL FAIL, and WEBGL DONE.
+-->
+<html><body>
+<script>
+var group = '';
+
+function check(name, run) {
+  var answer;
+  try {
+    answer = run();
+  } catch (error) {
+    answer = 'threw ' + error;
+  }
+  console.log(answer === true ? 'WEBGL PASS ' + group + ' ' + name : 'WEBGL FAIL ' + group + ' ' + name + ' ' + answer);
+}
+
+function throws(run, type, message) {
+  try {
+    run();
+  } catch (error) {
+    if (!(error instanceof type)) return String(error);
+    if (message !== undefined && error.message.indexOf(message) < 0) return error.message;
+    return true;
+  }
+  return 'no throw';
+}
+
+var canvas = document.createElement('canvas');
+canvas.width = 4;
+canvas.height = 4;
+var gl = canvas.getContext('webgl');
+
+// Records no error, else says which.
+function clean() {
+  var e = gl.getError();
+  return e === 0 || 'error ' + e;
+}
+
+// The error the call leaves, which is the one wanted.
+function error(wanted, run) {
+  var left = gl.getError();
+  run();
+  var e = gl.getError();
+  return (left === 0 && e === wanted) || 'left ' + left + ' error ' + e;
+}
+
+group = 'interface';
+check('names', function () {
+  var names = ['WebGLTexture', 'WebGLFramebuffer', 'WebGLRenderbuffer'];
+  for (var i = 0; i < names.length; i++) {
+    var made = window[names[i]];
+    if (typeof made !== 'function') return names[i] + ' ' + typeof made;
+    if (Object.getPrototypeOf(made.prototype) !== WebGLObject.prototype) return names[i] + ' parent';
+    var refused = throws(function () { new made(); }, TypeError);
+    if (refused !== true) return names[i] + ' new ' + refused;
+  }
+  return true;
+});
+check('objects', function () {
+  var texture = gl.createTexture();
+  var framebuffer = gl.createFramebuffer();
+  var renderbuffer = gl.createRenderbuffer();
+  if (!(texture instanceof WebGLTexture) || !(framebuffer instanceof WebGLFramebuffer) || !(renderbuffer instanceof WebGLRenderbuffer)) return 'instanceof';
+  var strings = [texture, framebuffer, renderbuffer].map(function (o) { return Object.prototype.toString.call(o); }).join();
+  return strings === '[object WebGLTexture],[object WebGLFramebuffer],[object WebGLRenderbuffer]' || strings;
+});
+check('bindings are the same objects', function () {
+  var texture = gl.createTexture();
+  var framebuffer = gl.createFramebuffer();
+  var renderbuffer = gl.createRenderbuffer();
+  var cube = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.bindTexture(gl.TEXTURE_CUBE_MAP, cube);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  gl.bindRenderbuffer(gl.RENDERBUFFER, renderbuffer);
+  var same = gl.getParameter(gl.TEXTURE_BINDING_2D) === texture && gl.getParameter(gl.TEXTURE_BINDING_CUBE_MAP) === cube &&
+    gl.getParameter(gl.FRAMEBUFFER_BINDING) === framebuffer && gl.getParameter(gl.RENDERBUFFER_BINDING) === renderbuffer;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.bindRenderbuffer(gl.RENDERBUFFER, undefined);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  gl.bindTexture(gl.TEXTURE_CUBE_MAP, undefined);
+  return (same && gl.getParameter(gl.FRAMEBUFFER_BINDING) === null && gl.getParameter(gl.TEXTURE_BINDING_2D) === null && clean() === true) || 'bindings';
+});
+
+group = 'type';
+var texture = gl.createTexture();
+var buffer = gl.createBuffer();
+check('null is taken', function () {
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  gl.deleteTexture(null);
+  gl.deleteFramebuffer(undefined);
+  gl.deleteRenderbuffer(null);
+  var none = gl.isTexture(null) === false && gl.isFramebuffer(undefined) === false && gl.isRenderbuffer(null) === false;
+  return (none && clean() === true) || 'null';
+});
+check('other types are refused', function () {
+  var runs = [
+    function () { gl.bindTexture(gl.TEXTURE_2D, {}); },
+    function () { gl.bindTexture(gl.TEXTURE_2D, buffer); },
+    function () { gl.deleteTexture(1); },
+    function () { gl.isTexture({}); },
+    function () { gl.bindFramebuffer(gl.FRAMEBUFFER, texture); },
+    function () { gl.bindRenderbuffer(gl.RENDERBUFFER, texture); },
+    function () { gl.deleteFramebuffer(buffer); },
+    function () { gl.isRenderbuffer(texture); },
+    function () { gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, 5, 0); },
+    function () { gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, texture); }
+  ];
+  for (var i = 0; i < runs.length; i++) {
+    var refused = throws(runs[i], TypeError);
+    if (refused !== true) return i + ' ' + refused;
+  }
+  return clean();
+});
+
+gl.bindTexture(gl.TEXTURE_2D, texture);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+check('a view of another kind', function () {
+  var wrong = [new ArrayBuffer(16), 1, 'x', {}];
+  for (var i = 0; i < wrong.length; i++) {
+    var refused = throws(function () { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, wrong[i]); }, TypeError, 'ArrayBufferView');
+    if (refused !== true) return i + ' ' + refused;
+  }
+  return clean();
+});
+check('null and undefined pixels', function () {
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, undefined);
+  return clean();
+});
+check('a view that does not hold the type', function () {
+  var whole = error(gl.INVALID_OPERATION, function () { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, new DataView(new ArrayBuffer(16))); });
+  if (whole !== true) return 'DataView ' + whole;
+  whole = error(gl.INVALID_OPERATION, function () { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Float32Array(16)); });
+  if (whole !== true) return 'Float32Array ' + whole;
+  whole = error(gl.INVALID_OPERATION, function () { gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint16Array(4)); });
+  if (whole !== true) return 'sub Uint16Array ' + whole;
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, 2, 2, 0, gl.RGB, gl.UNSIGNED_SHORT_5_6_5, new Uint16Array(4));
+  return clean();
+});
+check('a short view and a null rectangle', function () {
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  var short_ = error(gl.INVALID_OPERATION, function () { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(15)); });
+  if (short_ !== true) return 'short ' + short_;
+  return error(gl.INVALID_VALUE, function () { gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, null); });
+});
+check('compressed formats', function () {
+  var none = throws(function () { gl.compressedTexImage2D(gl.TEXTURE_2D, 0, 0x83F0, 4, 4, 0, null); }, TypeError);
+  if (none !== true) return none;
+  none = throws(function () { gl.compressedTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 4, 4, 0x83F0, undefined); }, TypeError);
+  if (none !== true) return none;
+  var whole = error(gl.INVALID_ENUM, function () { gl.compressedTexImage2D(gl.TEXTURE_2D, 0, 0x83F0, 4, 4, 0, new Uint8Array(8)); });
+  if (whole !== true) return whole;
+  return error(gl.INVALID_ENUM, function () { gl.compressedTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 4, 4, 0x83F0, new Uint8Array(8)); });
+});
+check('texture parameters', function () {
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameterf(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  var given = gl.getTexParameter(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER) === gl.NEAREST &&
+    gl.getTexParameter(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER) === gl.NEAREST;
+  if (!given) return 'not given back';
+  var whole = error(gl.INVALID_ENUM, function () { gl.texParameterf(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, NaN); });
+  if (whole !== true) return whole;
+  whole = error(gl.INVALID_ENUM, function () { gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, 1); });
+  if (whole !== true) return whole;
+  return error(gl.INVALID_ENUM, function () { if (gl.getTexParameter(gl.TEXTURE_2D, 0) !== null) throw new Error('not null'); });
+});
+check('a view detached by a conversion', function () {
+  var data = new Uint8Array(16);
+  return error(gl.INVALID_OPERATION, function () {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, { valueOf: function () { data.buffer.transfer(); return 2; } }, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+  });
+});
+check('a frame removed by a conversion', function () {
+  var frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  var inner = frame.contentDocument.createElement('canvas');
+  frame.contentDocument.body.appendChild(inner);
+  var context = inner.getContext('webgl');
+  var made = context.createTexture();
+  context.bindTexture(context.TEXTURE_2D, made);
+  context.texImage2D(context.TEXTURE_2D, 0, context.RGBA, { valueOf: function () { frame.remove(); return 2; } }, 2, 0, context.RGBA, context.UNSIGNED_BYTE, new Uint8Array(16));
+  return (context.isContextLost() && context.createTexture() === null && context.isTexture(made) === false) || 'still there';
+});
+
+group = 'count';
+function call(context, method, list, count) {
+  return function () { context[method].apply(context, list.slice(0, count)); };
+}
+check('texImage2D', function () {
+  var nine = [gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, null, 0];
+  var six = [gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, null];
+  var answer = throws(call(gl, 'texImage2D', nine, 5), TypeError, 'arguments required');
+  if (answer !== true) return 5 + ' ' + answer;
+  answer = throws(call(gl, 'texImage2D', six, 6), TypeError, 'TexImageSource');
+  if (answer !== true) return 6 + ' ' + answer;
+  for (var n = 7; n <= 8; n++) {
+    answer = throws(call(gl, 'texImage2D', nine, n), TypeError, 'no form of it takes ' + n + ' arguments');
+    if (answer !== true) return n + ' ' + answer;
+  }
+  call(gl, 'texImage2D', nine, 9)();
+  call(gl, 'texImage2D', nine, 10)();
+  return clean();
+});
+check('texSubImage2D', function () {
+  var nine = [gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4), 0];
+  var seven = [gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, null];
+  var answer = throws(call(gl, 'texSubImage2D', nine, 6), TypeError, 'arguments required');
+  if (answer !== true) return 6 + ' ' + answer;
+  answer = throws(call(gl, 'texSubImage2D', seven, 7), TypeError, 'TexImageSource');
+  if (answer !== true) return 7 + ' ' + answer;
+  answer = throws(call(gl, 'texSubImage2D', nine, 8), TypeError, 'no form of it takes 8 arguments');
+  if (answer !== true) return 8 + ' ' + answer;
+  call(gl, 'texSubImage2D', nine, 9)();
+  call(gl, 'texSubImage2D', nine, 10)();
+  return clean();
+});
+
+group = 'picture';
+var VERTEX = 'attribute vec2 position;\n' +
+  'varying vec2 v_place;\n' +
+  'void main() { v_place = position * 0.5 + 0.5; gl_Position = vec4(position, 0.0, 1.0); }\n';
+var FLAT = 'precision mediump float;\n' +
+  'uniform sampler2D u_map;\n' +
+  'varying vec2 v_place;\n' +
+  'void main() { gl_FragColor = texture2D(u_map, v_place); }\n';
+var CUBE = 'precision mediump float;\n' +
+  'uniform samplerCube u_map;\n' +
+  'uniform vec3 u_way;\n' +
+  'void main() { gl_FragColor = textureCube(u_map, u_way); }\n';
+
+function compiled(type, source) {
+  var shader = gl.createShader(type);
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  return shader;
+}
+
+function linked(fragment) {
+  var program = gl.createProgram();
+  gl.attachShader(program, compiled(gl.VERTEX_SHADER, VERTEX));
+  gl.attachShader(program, compiled(gl.FRAGMENT_SHADER, fragment));
+  gl.bindAttribLocation(program, 0, 'position');
+  gl.linkProgram(program);
+  return program;
+}
+
+var flat = linked(FLAT);
+var cubed = linked(CUBE);
+var corners = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, corners);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+// The colour at a pixel of the drawing buffer, as "r,g,b,a".
+function pixel(x, y) {
+  var out = new Uint8Array(4);
+  gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
+  return Array.prototype.join.call(out, ',');
+}
+
+function draw(program) {
+  gl.useProgram(program);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawArrays(gl.TRIANGLES, 0, 6);
+}
+
+function nearest(target) {
+  gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(target, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(target, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+}
+
+// Texels in the order they are given: the lower row first.
+var SQUARE = new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]);
+
+function corner4() {
+  return [pixel(0, 0), pixel(3, 0), pixel(0, 3), pixel(3, 3)].join(' ');
+}
+
+check('a 2x2 texture', function () {
+  var map = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, map);
+  nearest(gl.TEXTURE_2D);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, SQUARE);
+  draw(flat);
+  var seen = corner4();
+  return (seen === '255,0,0,255 0,255,0,255 0,0,255,255 255,255,255,255' && clean() === true) || seen;
+});
+check('rows turned over', function () {
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, SQUARE);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  draw(flat);
+  var seen = corner4();
+  return (seen === '0,0,255,255 255,255,255,255 255,0,0,255 0,255,0,255' && clean() === true) || seen;
+});
+check('a rectangle replaced', function () {
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, SQUARE);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 1, 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([9, 8, 7, 255]));
+  draw(flat);
+  var seen = corner4();
+  return (seen === '255,0,0,255 0,255,0,255 0,0,255,255 9,8,7,255' && clean() === true) || seen;
+});
+check('a cube map', function () {
+  var map = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_CUBE_MAP, map);
+  nearest(gl.TEXTURE_CUBE_MAP);
+  var colours = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [0, 255, 255], [255, 0, 255]];
+  var ways = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+  for (var i = 0; i < 6; i++) gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, gl.RGB, 1, 1, 0, gl.RGB, gl.UNSIGNED_BYTE, new Uint8Array(colours[i]));
+  gl.useProgram(cubed);
+  gl.uniform1i(gl.getUniformLocation(cubed, 'u_map'), 1);
+  var way = gl.getUniformLocation(cubed, 'u_way');
+  for (var j = 0; j < 6; j++) {
+    gl.uniform3f(way, ways[j][0], ways[j][1], ways[j][2]);
+    draw(cubed);
+    var seen = pixel(1, 1);
+    if (seen !== colours[j].join(',') + ',255') return j + ' ' + seen;
+  }
+  gl.activeTexture(gl.TEXTURE0);
+  return clean();
+});
+check('mipmaps', function () {
+  var map = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, map);
+  var checks = new Uint8Array(64);
+  for (var i = 0; i < 16; i++) {
+    var light = ((i % 4) + Math.floor(i / 4)) % 2 === 0 ? 0 : 255;
+    checks.set([light, light, light, 255], i * 4);
+  }
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 4, 4, 0, gl.RGBA, gl.UNSIGNED_BYTE, checks);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST_MIPMAP_NEAREST);
+  gl.viewport(0, 0, 1, 1);
+  draw(flat);
+  var none = pixel(0, 0);
+  if (none !== '0,0,0,255') return 'without levels ' + none;
+  gl.generateMipmap(gl.TEXTURE_2D);
+  draw(flat);
+  var mixed = pixel(0, 0).split(',').map(Number);
+  gl.viewport(0, 0, 4, 4);
+  if (Math.abs(mixed[0] - 127.5) > 2 || mixed[3] !== 255) return 'mixed ' + mixed;
+  return clean();
+});
+check('sides that are no power of two', function () {
+  var map = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, map);
+  var texels = new Uint8Array(36);
+  for (var i = 0; i < 9; i++) texels.set([40, 80, 120, 255], i * 4);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 3, 3, 0, gl.RGBA, gl.UNSIGNED_BYTE, texels);
+  nearest(gl.TEXTURE_2D);
+  draw(flat);
+  var clamped = pixel(1, 1);
+  if (clamped !== '40,80,120,255') return 'clamped ' + clamped;
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  draw(flat);
+  var repeated = pixel(1, 1);
+  if (repeated !== '0,0,0,255') return 'repeated ' + repeated;
+  return error(gl.INVALID_OPERATION, function () { gl.generateMipmap(gl.TEXTURE_2D); });
+});
+
+console.log('WEBGL DONE');
+</script>
+</body></html>

@@ -17,8 +17,14 @@
  * exit status is 0 for ok, 1 for fail, 2 for an internal error.  It reads
  * nothing from its command line or its environment.
  *
- * set-pin also writes a password into /etc/shadow.  Passwords and PINs are
- * checked here with the C library's crypt() alone;
+ * A Secure PIN (an account's "tpm" line, and no "pin" line) is kept by the
+ * security chip: its sign-in, enroll-tpm, chip-state and make-line go to
+ * passkey-tpm (/usr/libexec/passkey-tpm), whose one line of answer is given
+ * once the count of wrong PINs is settled; a PIN that the chip did not
+ * judge is not counted.
+ *
+ * set-pin also writes a password into /etc/shadow.  Passwords, PINs and
+ * recovery codes are checked here with the C library's crypt() alone;
  * the security key style is passkey-fido2's (/usr/libexec/passkey-fido2,
  * ws172-p003), which gets the same request, as do a key's own operations
  * (ws199-p001: key-info, key-set-pin, key-change-pin, key-reset,
@@ -30,9 +36,16 @@
  *
  * The wrong PINs in a row are counted here (tries.h), whichever program
  * asks; five turn the PIN off until the password or a key proves the account.
+ * An account without a password has none to prove, so its PIN is off for a
+ * wait and then looked at once more.
+ *
+ * An account without a password may also sign in with its recovery code
+ * (recovery.h).  Wrong codes are not counted: a code of 100 bits cannot be
+ * guessed, and a count would let anybody shut the account's last way in.
  */
 
 #include "passkey.h"
+#include "recovery.h"
 #include "tries.h"
 
 #include "userland/base/common/account.h"
@@ -57,44 +70,62 @@
 #endif
 #define PASSKEY_UID_FIRST	1000U
 
+/* The Secure PIN's program (a build without it names a path that is not installed). */
+#ifndef PASSKEY_TPM_PATH
+#define PASSKEY_TPM_PATH	"/usr/libexec/passkey-tpm"
+#endif
+
 /* The largest /etc/passkey, read and written whole. */
 #define PASSKEY_FILE_MAX	65536U
+
+/* The largest text that can be read again: a file that fills the room it is read into is refused. */
+#define PASSKEY_TEXT_MAX	(PASSKEY_FILE_MAX - 1U)
+
+/* The kinds of lines that go when the account is given a new PIN, and when its PIN is removed (the recovery code stays). */
+#define PASSKEY_NEW_PIN_KINDS		3U
+#define PASSKEY_REMOVED_PIN_KINDS	2U
+
+/* What PIN an account has, as enrolled tells it: none, a hash in /etc/passkey, or a Secure PIN of the security chip. */
+#define PASSKEY_PIN_NONE	0
+#define PASSKEY_PIN_HASH	1
+#define PASSKEY_PIN_SECURE	3
 
 /* What an options line's change sets: the key's PIN and touch (set-options), or the sign-in methods (set-methods, WS200). */
 #define PASSKEY_CHANGE_KEY	1
 #define PASSKEY_CHANGE_METHODS	2
-
-/* The shadow field of an account that has no password. */
-#define PASSKEY_SHADOW_NONE	"*passkey"
 
 /* The exit statuses. */
 #define PASSKEY_EXIT_OK		0
 #define PASSKEY_EXIT_FAIL	1
 #define PASSKEY_EXIT_INTERNAL	2
 
-/*
- * What an account's shadow line lets passkey do: nothing (a locked,
- * expired or system account), use a PIN or a key beside its password, or
- * the same for an account that has none.
- */
-enum passkey_shadow {
-	PASSKEY_SHADOW_REFUSED,
-	PASSKEY_SHADOW_PASSWORD,
-	PASSKEY_SHADOW_PASSKEY
-};
+/* A new PIN ends the old PINs and the recovery code; the new one's own kind is last, where its line is added. */
+static const char *const passkey_new_pin_kinds[PASSKEY_NEW_PIN_KINDS] = { "tpm", "recovery", "pin" };
+
+/* Removing a PIN ends both kinds of PIN. */
+static const char *const passkey_removed_pin_kinds[PASSKEY_REMOVED_PIN_KINDS] = { "tpm", "pin" };
 
 static void passkey_setup(void);
 static int passkey_read(char *buffer, size_t capacity, size_t *length);
 static int passkey_fail(const char *reason);
 static int passkey_ok(uid_t uid, const char *extra);
 static int passkey_account(const char *name, struct passwd *account, char *buffer, size_t size);
-static enum passkey_shadow passkey_shadow_kind(const char *name, uid_t uid);
+static enum account_kind passkey_shadow_kind(const char *name, uid_t uid);
 static int passkey_usable(const char *name, uid_t uid);
+static int passkey_waits(const char *name, uid_t uid);
 static int passkey_file(char *text, size_t capacity, size_t *length, int need_private);
+static int passkey_pin_kind(const char *text, size_t length, const char *name, uid_t uid);
 static int passkey_auth_pin(const char *name, uid_t uid, char *pin);
+static int passkey_auth_tpm(const char *name, uid_t uid, char *pin);
+static int passkey_not_judged(const char *answer);
+static int passkey_secure_pin(int operation, uid_t uid, const char *request, size_t length);
+static int passkey_tpm(const char *request, size_t length, char *answer, size_t size);
+static int passkey_tpm_told(const char *answer);
+static int passkey_auth_recovery(const char *name, uid_t uid, char *code);
 static int passkey_styles(const char *name, uid_t uid, int enrolled);
 static int passkey_change_pin(const char *name, uid_t uid, const char *pin);
 static int passkey_set_pin(const char *name, uid_t uid, const char *pin, const char *password);
+static int passkey_lines_write(const char *name, const char *const *kinds, unsigned count, const char *line);
 static int passkey_set_options(const char *name, uid_t uid, const char *key_pin, const char *key_touch);
 static int passkey_set_methods(const char *name, uid_t uid, const char *text);
 static int passkey_options_write(const char *name, uid_t uid, int change, int key_pin, int key_touch, unsigned methods);
@@ -116,6 +147,7 @@ main(
 	size_t length;
 	unsigned method;
 	int proves;
+	int kept;
 	int found;
 	int same;
 	int off;
@@ -170,12 +202,27 @@ main(
 			passkey_tries_clear(account.pw_uid);
 		return status;
 	}
-	passkey_wipe(copy, sizeof(copy));
+
+	/* A line for another system's account is passkey-tpm's alone, with no account here. */
+	if (request.operation == PASSKEY_OP_MAKE_LINE) {
+		passkey_wipe(buffer, sizeof(buffer));
+		status = passkey_secure_pin(request.operation, 0U, copy, length);
+		passkey_wipe(copy, sizeof(copy));
+		return status;
+	}
+
+	/* The key of a Secure PIN and the chip's state give passkey-tpm the request, so its copy is kept for them. */
+	kept = 0;
+	if (request.operation == PASSKEY_OP_ENROLL_TPM || request.operation == PASSKEY_OP_CHIP_STATE)
+		kept = 1;
+	if (!kept)
+		passkey_wipe(copy, sizeof(copy));
 
 	/* The account. */
 	found = passkey_account(request.fields[1], &account, strings, sizeof(strings));
 	if (!found) {
 		passkey_wipe(buffer, sizeof(buffer));
+		passkey_wipe(copy, sizeof(copy));
 		return passkey_fail("no-such-user");
 	}
 
@@ -188,6 +235,13 @@ main(
 		status = passkey_styles(request.fields[1], account.pw_uid, 1);
 		break;
 	case PASSKEY_OP_AUTH:
+		/* The recovery code is none of the sign-in methods, so the account's choice of them does not turn it off. */
+		same = strcmp(request.fields[2], "recovery");
+		if (same == 0) {
+			status = passkey_auth_recovery(request.fields[1], account.pw_uid, request.fields[3]);
+			break;
+		}
+
 		/* A method the account turned off is refused before its secret is looked at (WS200). */
 		secret = request.fields[3];
 		method = PASSKEY_METHOD_PASSWORD;
@@ -261,6 +315,12 @@ main(
 		/* sessiond confirmed the person: no old password is asked for. */
 		status = passkey_set_pin(request.fields[1], account.pw_uid, request.fields[2], request.fields[3]);
 		break;
+	case PASSKEY_OP_ENROLL_TPM:
+	case PASSKEY_OP_CHIP_STATE:
+		/* passkey-tpm's work on the request as it came; the parsed copy, with its PIN, is not needed. */
+		passkey_wipe(buffer, sizeof(buffer));
+		status = passkey_secure_pin(request.operation, account.pw_uid, copy, length);
+		break;
 	default:
 		status = passkey_fail("bad-request");
 		break;
@@ -268,6 +328,7 @@ main(
 
 	/* Nothing secret stays. */
 	passkey_wipe(buffer, sizeof(buffer));
+	passkey_wipe(copy, sizeof(copy));
 	passkey_wipe(strings, sizeof(strings));
 	return status;
 }
@@ -381,11 +442,11 @@ passkey_account(
 }
 
 /*
- * Tells what an account's shadow line allows: a person's account (user ID
- * 1000 and up) that is neither locked nor expired has a password, or none
- * when its field is just *passkey.
+ * Tells what an account's shadow line stands for.  A system account (user
+ * ID below 1000), one without a line and an expired one are answered as a
+ * locked one.
  */
-static enum passkey_shadow
+static enum account_kind
 passkey_shadow_kind(
 	const char *name,
 	uid_t uid)
@@ -393,31 +454,27 @@ passkey_shadow_kind(
 	struct spwd shadow;
 	struct spwd *found;
 	char buffer[LOGIN_VERIFY_BUFFER];
-	enum passkey_shadow kind;
+	enum account_kind kind;
 	int expired;
-	int passwordless;
 	int error;
 
 	/* A person's account. */
 	if (uid < PASSKEY_UID_FIRST)
-		return PASSKEY_SHADOW_REFUSED;
+		return ACCOUNT_KIND_LOCKED;
 
 	/* Its shadow line. */
 	found = NULL;
 	error = getspnam_r(name, &shadow, buffer, sizeof(buffer), &found);
-	if (error != 0 || found == NULL)
-		return PASSKEY_SHADOW_REFUSED;
+	if (error != 0 || found == NULL) {
+		passkey_wipe(buffer, sizeof(buffer));
+		return ACCOUNT_KIND_LOCKED;
+	}
 
-	/* Locked or expired, or without a password, or with one. */
-	kind = PASSKEY_SHADOW_PASSWORD;
-	if (shadow.sp_pwdp[0] == '!' || shadow.sp_pwdp[0] == '*' || shadow.sp_pwdp[0] == '\0')
-		kind = PASSKEY_SHADOW_REFUSED;
-	passwordless = strcmp(shadow.sp_pwdp, PASSKEY_SHADOW_NONE);
-	if (passwordless == 0)
-		kind = PASSKEY_SHADOW_PASSKEY;
+	/* What its password field stands for; an expired account is as a locked one. */
+	kind = account_password_kind(shadow.sp_pwdp, strlen(shadow.sp_pwdp));
 	expired = login_expired(&shadow);
 	if (expired != 0)
-		kind = PASSKEY_SHADOW_REFUSED;
+		kind = ACCOUNT_KIND_LOCKED;
 	passkey_wipe(buffer, sizeof(buffer));
 
 	/* Succeeded: what the line allows. */
@@ -426,21 +483,38 @@ passkey_shadow_kind(
 
 /*
  * Tells whether an account may use a PIN or a key: a person's (user ID 1000
- * and up), its password neither locked nor expired.
+ * and up), not expired, with a password or with *passkey in its place.
  */
 static int
 passkey_usable(
 	const char *name,
 	uid_t uid)
 {
-	enum passkey_shadow kind;
+	enum account_kind kind;
 
-	/* Only an account with a password, as before there were others. */
+	/* A password, or *passkey in its place; not locked, and not without a password at all. */
 	kind = passkey_shadow_kind(name, uid);
-	if (kind != PASSKEY_SHADOW_PASSWORD)
+	if (kind != ACCOUNT_KIND_HASH && kind != ACCOUNT_KIND_PASSKEY)
 		return 0;
 
 	/* It may. */
+	return 1;
+}
+
+/* Tells whether the account's PIN waits instead of staying off: it has no password to turn it on again with. */
+static int
+passkey_waits(
+	const char *name,
+	uid_t uid)
+{
+	enum account_kind kind;
+
+	/* *passkey in its password's place. */
+	kind = passkey_shadow_kind(name, uid);
+	if (kind != ACCOUNT_KIND_PASSKEY)
+		return 0;
+
+	/* It waits. */
 	return 1;
 }
 
@@ -475,6 +549,33 @@ passkey_file(
 	return 0;
 }
 
+/*
+ * Tells what PIN an account has: a pin line's hash, or else a tpm line's
+ * Secure PIN.  The pin line alone counts when both are there.
+ */
+static int
+passkey_pin_kind(
+	const char *text,
+	size_t length,
+	const char *name,
+	uid_t uid)
+{
+	int lines;
+
+	/* A hashed PIN. */
+	lines = passkey_record_count(text, length, name, uid, "pin");
+	if (lines > 0)
+		return PASSKEY_PIN_HASH;
+
+	/* A Secure PIN. */
+	lines = passkey_record_count(text, length, name, uid, "tpm");
+	if (lines > 0)
+		return PASSKEY_PIN_SECURE;
+
+	/* None. */
+	return PASSKEY_PIN_NONE;
+}
+
 /* Checks a PIN against the account's line. */
 static int
 passkey_auth_pin(
@@ -487,11 +588,15 @@ passkey_auth_pin(
 	const char *hash;
 	char *made;
 	size_t length;
+	unsigned before;
+	int waits;
 	int descriptor;
 	int good;
 	int same;
 	int error;
 	int usable;
+	int pin_kind;
+	int status;
 
 	/* Six digits, a usable account, a private file with the account's PIN. */
 	if (!passkey_is_pin(pin)) {
@@ -504,6 +609,17 @@ passkey_auth_pin(
 		return passkey_fail("locked-account");
 	}
 	error = passkey_file(text, sizeof(text), &length, 1);
+	pin_kind = PASSKEY_PIN_NONE;
+	if (error == 0)
+		pin_kind = passkey_pin_kind(text, length, name, uid);
+
+	/* A Secure PIN is the security chip's to check, through passkey-tpm. */
+	if (pin_kind == PASSKEY_PIN_SECURE) {
+		status = passkey_auth_tpm(name, uid, pin);
+		return status;
+	}
+
+	/* Its hash's line. */
 	if (error == 0)
 		error = passkey_record_find(text, length, name, uid, "pin", 0U, line, sizeof(line));
 	if (error != 0) {
@@ -520,7 +636,8 @@ passkey_auth_pin(
 	hash += 5;
 
 	/* The try counted before the PIN is looked at; a PIN that is off, or uncountable, is not looked at. */
-	error = passkey_tries_begin(uid, &descriptor);
+	waits = passkey_waits(name, uid);
+	error = passkey_tries_begin(uid, waits, &descriptor, &before);
 	if (error != 0) {
 		passkey_wipe(pin, strlen(pin));
 		return passkey_fail("pin-off");
@@ -545,6 +662,412 @@ passkey_auth_pin(
 	return passkey_ok(uid, NULL);
 }
 
+/*
+ * Checks a Secure PIN with passkey-tpm, and wipes it.  The try is counted
+ * before the chip is asked; a PIN the chip did not judge gives the try back,
+ * and every other answer but the account's ok counts it as wrong.
+ */
+static int
+passkey_auth_tpm(
+	const char *name,
+	uid_t uid,
+	char *pin)
+{
+	char request[PASSKEY_REQUEST_MAX];
+	char answer[PASSKEY_REQUEST_MAX];
+	char expected[32];
+	unsigned before;
+	int waits;
+	int descriptor;
+	int written;
+	int proven;
+	int unjudged;
+	int differs;
+	int status;
+	int error;
+
+	/* Without the program nothing is judged, and nothing is counted. */
+	error = access(PASSKEY_TPM_PATH, X_OK);
+	if (error != 0) {
+		passkey_wipe(pin, strlen(pin));
+		return passkey_fail("chip-gone");
+	}
+
+	/* The try counted before the chip is asked; a PIN that is off, or uncountable, is not asked about. */
+	waits = passkey_waits(name, uid);
+	error = passkey_tries_begin(uid, waits, &descriptor, &before);
+	if (error != 0) {
+		passkey_wipe(pin, strlen(pin));
+		return passkey_fail("pin-off");
+	}
+
+	/* passkey-tpm's request; the PIN goes on only in it. */
+	written = snprintf(request, sizeof(request), "auth\n%s\npin\n%s\n", name, pin);
+	passkey_wipe(pin, strlen(pin));
+	error = passkey_tpm(request, (size_t)written, answer, sizeof(answer));
+	passkey_wipe(request, sizeof(request));
+
+	/* The account is proved by an ok with its own user ID; a program gone meanwhile judged nothing. */
+	proven = 0;
+	unjudged = 0;
+	if (error == 0) {
+		(void)snprintf(expected, sizeof(expected), "ok uid=%u\n", (unsigned)uid);
+		differs = strcmp(answer, expected);
+		if (differs == 0)
+			proven = 1;
+		unjudged = passkey_not_judged(answer);
+	} else if (error == ENOENT) {
+		unjudged = 1;
+	}
+
+	/* The count settled before the answer is out. */
+	if (unjudged) {
+		passkey_tries_undo(descriptor, before);
+	} else {
+		passkey_tries_end(descriptor, proven);
+	}
+
+	/* The program's answer as it came, but for another's ok; none is an internal error. */
+	differs = strncmp(answer, "ok ", 3U);
+	if (error == ENOENT) {
+		status = passkey_fail("chip-gone");
+	} else if (error != 0) {
+		status = passkey_fail("internal");
+	} else if (differs == 0 && !proven) {
+		status = passkey_fail("internal");
+	} else {
+		status = passkey_tpm_told(answer);
+	}
+
+	/* Nothing of the answer stays. */
+	passkey_wipe(answer, sizeof(answer));
+	return status;
+}
+
+/*
+ * Tells whether passkey-tpm's answer says that the chip did not judge the
+ * PIN.  A word not listed counts, so that a new one never leaves the tries
+ * unbounded.
+ */
+static int
+passkey_not_judged(
+	const char *answer)
+{
+	/* The failures that come before the chip is asked to sign. */
+	static const char *const unjudged[] = {
+		"fail chip-gone\n",
+		"fail chip-changed\n",
+		"fail chip-locked\n",
+		"fail chip-owned\n",
+		"fail device\n",
+		"fail busy\n"
+	};
+	size_t index;
+	int differs;
+
+	/* Each of them. */
+	for (index = 0U; index < sizeof(unjudged) / sizeof(unjudged[0]); index++) {
+		differs = strcmp(answer, unjudged[index]);
+		if (differs == 0)
+			return 1;
+	}
+
+	/* The answer is a judged one. */
+	return 0;
+}
+
+/*
+ * Hands enroll-tpm, chip-state or make-line to passkey-tpm and gives its
+ * answer.  A new key proved by the chip starts the account's tries again.
+ */
+static int
+passkey_secure_pin(
+	int operation,
+	uid_t uid,
+	const char *request,
+	size_t length)
+{
+	char answer[PASSKEY_REQUEST_MAX];
+	int differs;
+	int status;
+	int error;
+
+	/* passkey-tpm's work. */
+	error = passkey_tpm(request, length, answer, sizeof(answer));
+
+	/* A system without the program has no chip to tell of, or to make a key in. */
+	if (error == ENOENT && operation == PASSKEY_OP_CHIP_STATE) {
+		status = passkey_ok(uid, "chip=none key=none owner-auth=0 lockout-auth=0 weak=0 tries=0 max=0 interval=0");
+		return status;
+	}
+
+	/* For the others, the same is a failure. */
+	if (error == ENOENT)
+		return passkey_fail("chip-none");
+
+	/* No answer. */
+	if (error != 0) {
+		passkey_wipe(answer, sizeof(answer));
+		return passkey_fail("internal");
+	}
+
+	/* The account's tries start again for its new key, before the answer is out. */
+	differs = strncmp(answer, "ok ", 3U);
+	if (operation == PASSKEY_OP_ENROLL_TPM && differs == 0)
+		passkey_tries_clear(uid);
+
+	/* The answer as it came. */
+	status = passkey_tpm_told(answer);
+	passkey_wipe(answer, sizeof(answer));
+	return status;
+}
+
+/*
+ * Runs passkey-tpm with the request on its standard input and takes its
+ * answer, one line beginning "ok " or "fail ", into answer (size bytes, at
+ * least 2).  Returns 0, ENOENT when there is no program, EIO for no answer,
+ * more than one line or one too long, or an errno value.  While it runs,
+ * passkey ignores SIGTERM, SIGHUP and SIGPIPE: sessiond's end of the work is
+ * passkey-tpm's to take, and its answer is still counted.
+ */
+static int
+passkey_tpm(
+	const char *request,
+	size_t length,
+	char *answer,
+	size_t size)
+{
+	char *argv[2];
+	char excess[256];
+	const char *newline;
+	int input[2];
+	int output[2];
+	pid_t child;
+	pid_t waited;
+	ssize_t count;
+	size_t sent;
+	size_t used;
+	size_t room;
+	size_t text_length;
+	int over;
+	int not_ok;
+	int not_fail;
+	int error;
+
+	/* No answer until the program gives one. */
+	answer[0] = '\0';
+
+	/* The program; without it nothing is asked of the chip. */
+	error = access(PASSKEY_TPM_PATH, X_OK);
+	if (error != 0)
+		return ENOENT;
+
+	/* Its standard input and output. */
+	error = pipe(input);
+	if (error != 0)
+		return errno;
+	error = pipe(output);
+	if (error != 0) {
+		error = errno;
+		(void)close(input[0]);
+		(void)close(input[1]);
+		return error;
+	}
+
+	/* The program, on the two pipes. */
+	(void)fflush(stdout);
+	child = fork();
+	if (child < 0) {
+		error = errno;
+		(void)close(input[0]);
+		(void)close(input[1]);
+		(void)close(output[0]);
+		(void)close(output[1]);
+		return error;
+	}
+
+	/* In the child, passkey-tpm in passkey's place. */
+	if (child == 0) {
+		(void)dup2(input[0], 0);
+		(void)dup2(output[1], 1);
+		(void)close(input[0]);
+		(void)close(input[1]);
+		(void)close(output[0]);
+		(void)close(output[1]);
+		argv[0] = "passkey-tpm";
+		argv[1] = NULL;
+		(void)execv(PASSKEY_TPM_PATH, argv);
+		_exit(PASSKEY_EXIT_INTERNAL);
+	}
+
+	/* The child's ends are its own; the signals are ignored only now, so that it starts with the default ones. */
+	(void)close(input[0]);
+	(void)close(output[1]);
+	(void)signal(SIGTERM, SIG_IGN);
+	(void)signal(SIGHUP, SIG_IGN);
+	(void)signal(SIGPIPE, SIG_IGN);
+
+	/* The whole request, then the end of its input. */
+	sent = 0U;
+	while (sent < length) {
+		count = write(input[1], request + sent, length - sent);
+		if (count < 0 && errno == EINTR)
+			continue;
+		if (count <= 0)
+			break;
+		sent += (size_t)count;
+	}
+
+	/* The end of the request. */
+	(void)close(input[1]);
+
+	/* The answer to its end; what does not fit is read and thrown away, so that the program is not left writing. */
+	used = 0U;
+	over = 0;
+	for (;;) {
+		room = size - 1U - used;
+		if (room == 0U) {
+			count = read(output[0], excess, sizeof(excess));
+			if (count > 0)
+				over = 1;
+		} else {
+			count = read(output[0], answer + used, room);
+			if (count > 0)
+				used += (size_t)count;
+		}
+
+		/* The end, or a failure to read. */
+		if (count < 0 && errno == EINTR)
+			continue;
+		if (count <= 0)
+			break;
+	}
+
+	/* The answer read. */
+	answer[used] = '\0';
+	(void)close(output[0]);
+	passkey_wipe(excess, sizeof(excess));
+
+	/* The program's end; how it ended does not matter, its answer does. */
+	do {
+		waited = waitpid(child, NULL, 0);
+	} while (waited < 0 && errno == EINTR);
+
+	/* One whole line, with no NUL in it. */
+	text_length = strlen(answer);
+	newline = strchr(answer, '\n');
+	if (over || text_length != used || newline == NULL || newline != answer + used - 1U)
+		return EIO;
+
+	/* A success or a failure. */
+	not_ok = strncmp(answer, "ok ", 3U);
+	not_fail = strncmp(answer, "fail ", 5U);
+	if (not_ok != 0 && not_fail != 0)
+		return EIO;
+
+	/* Succeeded: the answer. */
+	return 0;
+}
+
+/* Gives passkey-tpm's line of answer as this one's, with the status it stands for. */
+static int
+passkey_tpm_told(
+	const char *answer)
+{
+	int differs;
+
+	/* The line, out at once. */
+	(void)fputs(answer, stdout);
+	(void)fflush(stdout);
+
+	/* A failure's status. */
+	differs = strncmp(answer, "ok ", 3U);
+	if (differs != 0)
+		return PASSKEY_EXIT_FAIL;
+
+	/* Succeeded: an ok. */
+	return PASSKEY_EXIT_OK;
+}
+
+/*
+ * Checks a recovery code against the account's line, and wipes it.  Only an
+ * account without a password signs in with one; the line stays, and signs in
+ * again until a password is set.
+ */
+static int
+passkey_auth_recovery(
+	const char *name,
+	uid_t uid,
+	char *code)
+{
+	static char text[PASSKEY_FILE_MAX];
+	char line[PASSKEY_REQUEST_MAX];
+	char typed[PASSKEY_RECOVERY_SIZE];
+	enum account_kind kind;
+	const char *hash;
+	char *made;
+	size_t length;
+	int good;
+	int same;
+	int error;
+
+	/* An account with a password signs in with it, whatever line was left behind. */
+	kind = passkey_shadow_kind(name, uid);
+	if (kind == ACCOUNT_KIND_HASH) {
+		passkey_wipe(code, strlen(code));
+		return passkey_fail("not-enrolled");
+	}
+
+	/* A locked, empty or expired account, or one of the system's, signs in with nothing. */
+	if (kind != ACCOUNT_KIND_PASSKEY) {
+		passkey_wipe(code, strlen(code));
+		return passkey_fail("locked-account");
+	}
+
+	/* The code as it is hashed, however it was typed; the typed text is not needed after it. */
+	error = passkey_recovery_normalize(code, typed);
+	passkey_wipe(code, strlen(code));
+	if (error != 0)
+		return passkey_fail("bad-secret");
+
+	/* A private file with the account's recovery line. */
+	error = passkey_file(text, sizeof(text), &length, 1);
+	if (error == 0)
+		error = passkey_record_find(text, length, name, uid, "recovery", 0U, line, sizeof(line));
+	if (error != 0) {
+		passkey_wipe(typed, sizeof(typed));
+		return passkey_fail(error == EPERM ? "internal" : "not-enrolled");
+	}
+
+	/* The hash after "name:uid:recovery:". */
+	hash = strstr(line, ":recovery:");
+	if (hash == NULL) {
+		passkey_wipe(typed, sizeof(typed));
+		return passkey_fail("not-enrolled");
+	}
+	hash += strlen(":recovery:");
+
+	/* The code hashed as the account's was. */
+	made = crypt(typed, hash);
+	passkey_wipe(typed, sizeof(typed));
+	good = 0;
+	if (made != NULL) {
+		same = strcmp(made, hash);
+		if (same == 0)
+			good = 1;
+	}
+
+	/* A wrong code is only refused; nothing is counted. */
+	if (!good)
+		return passkey_fail("bad-secret");
+
+	/* The account is proved, so its PIN's tries start again, before the answer is out. */
+	passkey_tries_clear(uid);
+
+	/* Succeeded. */
+	return passkey_ok(uid, NULL);
+}
+
 /* Answers the account's styles (styles), or its PIN and keys without secrets (enrolled). */
 static int
 passkey_styles(
@@ -556,23 +1079,34 @@ passkey_styles(
 	struct passkey_options options;
 	char extra[PASSKEY_REQUEST_MAX];
 	char styles[PASSKEY_METHODS_MAX];
+	enum account_kind kind;
+	const char *secure;
 	size_t length;
 	unsigned methods;
 	unsigned effective;
-	int pins;
+	int pin_kind;
 	int keys;
 	int usable;
+	int has_password;
 	int error;
 
 	/* What the file holds for the account (none when it cannot be read as it must be). */
-	pins = 0;
+	pin_kind = PASSKEY_PIN_NONE;
 	keys = 0;
 	error = passkey_file(text, sizeof(text), &length, 1);
 	if (error == 0) {
-		pins = passkey_record_count(text, length, name, uid, "pin");
+		pin_kind = passkey_pin_kind(text, length, name, uid);
 		keys = passkey_record_count(text, length, name, uid, "fido2");
 	}
-	usable = passkey_usable(name, uid);
+
+	/* Whether its PIN and keys may be used, and whether it has a password: the shadow line read once. */
+	kind = passkey_shadow_kind(name, uid);
+	usable = 0;
+	if (kind == ACCOUNT_KIND_HASH || kind == ACCOUNT_KIND_PASSKEY)
+		usable = 1;
+	has_password = 1;
+	if (kind == ACCOUNT_KIND_PASSKEY)
+		has_password = 0;
 
 	/* The account's options, and its sign-in methods (WS200). */
 	passkey_options_default(&options);
@@ -582,9 +1116,14 @@ passkey_styles(
 
 	/* styles: those of the methods set up and turned on, the PIN and the keys only when usable. */
 	if (!enrolled) {
-		effective = passkey_methods_effective(methods, usable && pins > 0, usable && keys > 0);
+		effective = passkey_methods_effective(methods, has_password, usable && pin_kind != PASSKEY_PIN_NONE, usable && keys > 0);
 		passkey_methods_text(effective, styles, sizeof(styles));
-		snprintf(extra, sizeof(extra), "styles=%s", styles);
+
+		/* A Secure PIN is told before styles=, which a reader takes to the line's end. */
+		secure = "";
+		if (pin_kind == PASSKEY_PIN_SECURE)
+			secure = "secure-pin=1 ";
+		snprintf(extra, sizeof(extra), "%sstyles=%s", secure, styles);
 		return passkey_ok(uid, extra);
 	}
 
@@ -593,7 +1132,7 @@ passkey_styles(
 	 * (ws199-p001), the methods turned on as bits (WS200), then each key's
 	 * reference and label (ws172-p003).
 	 */
-	snprintf(extra, sizeof(extra), "pin=%d fido2=%d key-pin=%d key-touch=%d methods=%u", pins > 0, keys, options.key_pin, options.key_touch,
+	snprintf(extra, sizeof(extra), "pin=%d fido2=%d key-pin=%d key-touch=%d methods=%u", pin_kind, keys, options.key_pin, options.key_touch,
 	    methods);
 	if (error == 0)
 		passkey_keys_listed(text, length, name, uid, extra, sizeof(extra));
@@ -661,20 +1200,21 @@ passkey_change_pin(
 	uid_t uid,
 	const char *pin)
 {
-	static char text[PASSKEY_FILE_MAX];
-	static char output[PASSKEY_FILE_MAX + PASSKEY_REQUEST_MAX];
+	const char *const *kinds;
+	const char *added;
 	char hash[ACCOUNT_HASH_MAX];
 	char line[PASSKEY_REQUEST_MAX];
 	sigset_t held;
 	sigset_t previous;
-	size_t length;
-	size_t written;
+	unsigned count;
 	int usable;
-	int version;
 	int error;
 
-	/* A new PIN only for a usable account, hashed like a password. */
+	/* Removing drops both kinds of PIN; a new PIN, only for a usable account and hashed like a password, drops the recovery code too. */
 	line[0] = '\0';
+	added = NULL;
+	kinds = passkey_removed_pin_kinds;
+	count = PASSKEY_REMOVED_PIN_KINDS;
 	if (pin != NULL) {
 		usable = passkey_usable(name, uid);
 		if (!usable)
@@ -683,6 +1223,9 @@ passkey_change_pin(
 		if (error != 0)
 			return passkey_fail("internal");
 		snprintf(line, sizeof(line), "%s:%u:pin:%s", name, (unsigned)uid, hash);
+		added = line;
+		kinds = passkey_new_pin_kinds;
+		count = PASSKEY_NEW_PIN_KINDS;
 	}
 
 	/* The signals that would stop the change are held while the file changes. */
@@ -694,18 +1237,12 @@ passkey_change_pin(
 		return passkey_fail("busy");
 	}
 
-	/* The file read again under the lock, a version this passkey may write, the new text. */
-	error = passkey_file(text, sizeof(text), &length, 0);
-	version = passkey_record_version(text, length);
-	if (error == 0 && version > PASSKEY_VERSION)
-		error = EROFS;
-	if (error == 0)
-		error = passkey_record_replace(text, length, name, "pin", pin != NULL ? line : NULL, output, sizeof(output), &written);
-	if (error == 0)
-		error = account_file_write(PASSKEY_FILE, 0600, output, written);
+	/* The account's PIN lines gone and the new one there, in one write. */
+	error = passkey_lines_write(name, kinds, count, added);
 	account_files_unlock();
 	(void)sigprocmask(SIG_SETMASK, &previous, NULL);
 	passkey_wipe(hash, sizeof(hash));
+	passkey_wipe(line, sizeof(line));
 	if (error != 0)
 		return passkey_fail("internal");
 
@@ -731,22 +1268,14 @@ passkey_set_pin(
 	const char *pin,
 	const char *password)
 {
-	static char text[PASSKEY_FILE_MAX];
-	static char first[PASSKEY_FILE_MAX + PASSKEY_REQUEST_MAX];
-	static char second[PASSKEY_FILE_MAX + PASSKEY_REQUEST_MAX];
 	char pin_hash[ACCOUNT_HASH_MAX];
 	char password_hash[ACCOUNT_HASH_MAX];
 	char line[PASSKEY_REQUEST_MAX];
-	enum passkey_shadow kind;
+	enum account_kind kind;
 	sigset_t held;
 	sigset_t previous;
-	size_t length;
-	size_t without_chip;
-	size_t without_recovery;
-	size_t written;
 	int changes;
 	int good;
-	int version;
 	int error;
 
 	/* The new PIN's form. */
@@ -756,14 +1285,14 @@ passkey_set_pin(
 
 	/* An account that may have a PIN. */
 	kind = passkey_shadow_kind(name, uid);
-	if (kind == PASSKEY_SHADOW_REFUSED)
+	if (kind != ACCOUNT_KIND_HASH && kind != ACCOUNT_KIND_PASSKEY)
 		return passkey_fail("locked-account");
 
 	/* An empty password changes none, which an account without one cannot have. */
 	changes = 0;
 	if (password[0] != '\0')
 		changes = 1;
-	if (kind == PASSKEY_SHADOW_PASSKEY && !changes)
+	if (kind == ACCOUNT_KIND_PASSKEY && !changes)
 		return passkey_fail("bad-request");
 
 	/* A new password keeps the rules of one a user chooses. */
@@ -796,22 +1325,11 @@ passkey_set_pin(
 	if (changes)
 		error = account_shadow_set(name, password_hash);
 
-	/* The file read under the lock, a version this passkey may write, then without the old PINs and code, with the new PIN, written once. */
+	/* Under the lock: the old PINs and code gone and the new PIN there, written once. */
 	if (error == 0)
 		error = account_files_lock();
 	if (error == 0) {
-		error = passkey_file(text, sizeof(text), &length, 0);
-		version = passkey_record_version(text, length);
-		if (error == 0 && version > PASSKEY_VERSION)
-			error = EROFS;
-		if (error == 0)
-			error = passkey_record_replace(text, length, name, "tpm", NULL, first, sizeof(first), &without_chip);
-		if (error == 0)
-			error = passkey_record_replace(first, without_chip, name, "recovery", NULL, second, sizeof(second), &without_recovery);
-		if (error == 0)
-			error = passkey_record_replace(second, without_recovery, name, "pin", line, first, sizeof(first), &written);
-		if (error == 0)
-			error = account_file_write(PASSKEY_FILE, 0600, first, written);
+		error = passkey_lines_write(name, passkey_new_pin_kinds, PASSKEY_NEW_PIN_KINDS, line);
 		account_files_unlock();
 	}
 
@@ -820,9 +1338,6 @@ passkey_set_pin(
 	passkey_wipe(pin_hash, sizeof(pin_hash));
 	passkey_wipe(password_hash, sizeof(password_hash));
 	passkey_wipe(line, sizeof(line));
-	passkey_wipe(text, sizeof(text));
-	passkey_wipe(first, sizeof(first));
-	passkey_wipe(second, sizeof(second));
 
 	/* A lock another holds, or a file that could not be written. */
 	if (error == EBUSY)
@@ -835,6 +1350,76 @@ passkey_set_pin(
 
 	/* Succeeded. */
 	return passkey_ok(uid, NULL);
+}
+
+/* Under the lock: drops the account's lines of each kind, adds line unless NULL, and writes the file once. */
+static int
+passkey_lines_write(
+	const char *name,
+	const char *const *kinds,
+	unsigned count,
+	const char *line)
+{
+	static char text[PASSKEY_FILE_MAX];
+	static char first[PASSKEY_FILE_MAX + PASSKEY_REQUEST_MAX];
+	static char second[PASSKEY_FILE_MAX + PASSKEY_REQUEST_MAX];
+	const char *source;
+	const char *added;
+	char *target;
+	size_t capacity;
+	size_t length;
+	size_t written;
+	unsigned index;
+	int version;
+	int error;
+
+	/* The file read again under the lock, in a version this passkey may write. */
+	error = passkey_file(text, sizeof(text), &length, 0);
+	version = passkey_record_version(text, length);
+	if (error == 0 && version > PASSKEY_VERSION)
+		error = EROFS;
+
+	/* Each kind goes, from one buffer into the other; the line goes in with the last, bounded by what can be read again. */
+	source = text;
+	target = first;
+	for (index = 0U; error == 0 && index < count; index++) {
+		added = NULL;
+		capacity = sizeof(first);
+		if (index + 1U == count) {
+			added = line;
+			capacity = PASSKEY_TEXT_MAX;
+		}
+
+		/* The text without the kind's lines. */
+		error = passkey_record_replace(source, length, name, kinds[index], added, target, capacity, &written);
+		if (error != 0)
+			break;
+
+		/* It is the next turn's source. */
+		source = target;
+		length = written;
+		if (target == first) {
+			target = second;
+		} else {
+			target = first;
+		}
+	}
+
+	/* The whole change, written once. */
+	if (error == 0)
+		error = account_file_write(PASSKEY_FILE, 0600, source, length);
+
+	/* The copies held every hash of the file. */
+	passkey_wipe(text, sizeof(text));
+	passkey_wipe(first, sizeof(first));
+	passkey_wipe(second, sizeof(second));
+
+	/* A file that could not be read, was of a later version, or was too large to write. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the file holds the change. */
+	return 0;
 }
 
 /*
@@ -976,7 +1561,7 @@ passkey_options_write(
 	if (defaults)
 		added = NULL;
 	if (error == 0)
-		error = passkey_record_replace(text, length, name, "options", added, output, sizeof(output), &written);
+		error = passkey_record_replace(text, length, name, "options", added, output, PASSKEY_TEXT_MAX, &written);
 	if (error == 0)
 		error = account_file_write(PASSKEY_FILE, 0600, output, written);
 	account_files_unlock();
@@ -1005,11 +1590,13 @@ passkey_method_off(
 {
 	static char text[PASSKEY_FILE_MAX];
 	struct passkey_options options;
+	enum account_kind kind;
 	size_t length;
 	unsigned methods;
 	unsigned effective;
-	int pins;
+	int pin_kind;
 	int keys;
+	int has_password;
 	int error;
 
 	/* The file, its options and what the account has. */
@@ -1019,9 +1606,13 @@ passkey_method_off(
 	passkey_options_default(&options);
 	(void)passkey_options_read(text, length, name, uid, &options);
 	methods = passkey_options_methods(&options);
-	pins = passkey_record_count(text, length, name, uid, "pin");
+	pin_kind = passkey_pin_kind(text, length, name, uid);
 	keys = passkey_record_count(text, length, name, uid, "fido2");
-	effective = passkey_methods_effective(methods, pins > 0, keys > 0);
+	kind = passkey_shadow_kind(name, uid);
+	has_password = 1;
+	if (kind == ACCOUNT_KIND_PASSKEY)
+		has_password = 0;
+	effective = passkey_methods_effective(methods, has_password, pin_kind != PASSKEY_PIN_NONE, keys > 0);
 
 	/* Among the methods, or taken in their stead. */
 	if ((methods & method) != 0U)

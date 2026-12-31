@@ -1086,6 +1086,11 @@ struct css_engine {
 	/* The memo of the names looked up in those lists (cascade_custom_cached; NULL before the first), and their stations' indexes. */
 	struct cascade_custom_memo *custom_memo;
 	struct cascade_custom_stations *custom_stations;
+	/* The nodes css_custom_listed lists of the list it was asked of last (NULL: none yet), and how many there are and fit. */
+	const struct css_custom *listed_list;
+	const struct css_custom **listed;
+	size_t listed_count;
+	size_t listed_room;
 	/* The memo of the lists the custom properties start from (cascade_customs_start; NULL before the first). */
 	struct cascade_start_memo *start_memo;
 	/* Told of an element whose style came out different from the one kept (or that had none kept): the layout must be made again for it. */
@@ -1652,6 +1657,7 @@ static int cascade_customs_equal(const struct css_custom *left, const struct css
 static int cascade_customs_make(struct css_engine *engine, struct css_style *style, const struct cascade_match *matches, size_t count, const struct css_custom *inherited, struct wb_arena *drafts, struct wb_vector *owned, struct wb_vector *made, struct wb_vector *tokens);
 static int cascade_tokens_same(const struct css_token *left, const struct css_token *right, size_t count);
 static uint32_t cascade_custom_hash(const struct css_custom *node);
+static int cascade_custom_list(struct css_engine *home, const struct css_custom *list);
 static int cascade_custom_intern(struct css_engine *engine, const struct css_custom *draft, const struct css_custom **kept);
 static void cascade_custom_metrics(struct css_engine *engine, const struct css_style *style, struct css_custom_metrics *metrics);
 static int cascade_tokens_alike(const struct css_token *left, size_t left_count, const struct css_token *right, size_t right_count);
@@ -2724,6 +2730,7 @@ css_engine_destroy(
 	wb_vector_release(&engine->home->kept_names);
 	free(engine->home->custom_slots);
 	free(engine->home->custom_memo);
+	free(engine->home->listed);
 	cascade_custom_stations_free(engine->home->custom_stations);
 	free(engine->home->start_memo);
 	if (engine->lanes_mutex != NULL) {
@@ -16288,6 +16295,7 @@ cascade_custom_intern(
 	node->invalid = draft->invalid;
 	node->next = draft->next;
 	node->count = draft->count;
+	node->home = engine->home;
 	node->length = 1;
 	if (draft->next != NULL)
 		node->length += draft->next->length;
@@ -18160,6 +18168,97 @@ css_custom_value(
 
 	/* Succeeded: the value is written. */
 	*found = 1;
+	return 0;
+}
+
+/*
+ * Reports how many custom properties with a value a style has, and gives the
+ * name of the one at a place of the style's list (NULL past the last).  The
+ * engine keeps what it listed last, as a script that reads the names of a
+ * style asks for one after the other.
+ */
+size_t
+css_custom_listed(
+	const struct css_style *style,
+	size_t place,
+	struct vm_string **name)
+{
+	struct css_engine *home;
+	int error;
+
+	/* A style with no custom property lists none. */
+	*name = NULL;
+	if (style->custom == NULL || style->custom->home == NULL)
+		return 0;
+
+	/* Lists the nodes, unless this list was the last one asked of. */
+	home = style->custom->home;
+	if (home->listed_list != style->custom) {
+		error = cascade_custom_list(home, style->custom);
+		if (error != 0)
+			return 0;
+	}
+
+	/* Succeeded: the name at the place, and how many there are. */
+	if (place < home->listed_count)
+		*name = home->listed[place]->name;
+	return home->listed_count;
+}
+
+/*
+ * Lists for css_custom_listed the nodes of one of the engine's lists that give
+ * their names a value: the first of a name counts, an ancestor's follows the
+ * element's own, and one without a value is left out.  Returns 0 or ENOMEM.
+ */
+static int
+cascade_custom_list(
+	struct css_engine *home,
+	const struct css_custom *list)
+{
+	const struct css_custom **seen;
+	const struct css_custom **listed;
+	const struct css_custom *node;
+	size_t slots;
+	size_t slot;
+	int same;
+
+	/* Room for every node of the list; the list kept before is no more. */
+	home->listed_list = NULL;
+	home->listed_count = 0;
+	if (list->length > home->listed_room) {
+		listed = realloc(home->listed, list->length * sizeof(*listed));
+		if (listed == NULL)
+			return ENOMEM;
+		home->listed = listed;
+		home->listed_room = list->length;
+	}
+
+	/* A table of the names met, at most half full. */
+	for (slots = 2U; slots < list->length * 2U; slots *= 2U)
+		continue;
+	seen = calloc(slots, sizeof(*seen));
+	if (seen == NULL)
+		return ENOMEM;
+
+	/* Each node, unless one before it has its name. */
+	for (node = list; node != NULL; node = node->next) {
+		slot = vm_string_hash(node->name) & (slots - 1U);
+		while (seen[slot] != NULL) {
+			same = seen[slot]->name == node->name || vm_string_equal(seen[slot]->name, node->name);
+			if (same)
+				break;
+			slot = (slot + 1U) & (slots - 1U);
+		}
+		if (seen[slot] != NULL)
+			continue;
+		seen[slot] = node;
+		if (!node->invalid)
+			home->listed[home->listed_count++] = node;
+	}
+	free(seen);
+
+	/* Succeeded: the list stands until another is asked of. */
+	home->listed_list = list;
 	return 0;
 }
 

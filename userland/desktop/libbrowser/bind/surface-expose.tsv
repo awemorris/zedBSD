@@ -1135,7 +1135,7 @@ M	BaseAudioContext	createIIRFilter	script:web-audio
 M	BaseAudioContext	createOscillator	script:web-audio
 M	BaseAudioContext	createPanner	script:web-audio
 M	BaseAudioContext	createPeriodicWave	script:web-audio
-M	BaseAudioContext	createScriptProcessor	absent
+M	BaseAudioContext	createScriptProcessor	script:web-audio
 M	BaseAudioContext	createStereoPanner	script:web-audio
 M	BaseAudioContext	createWaveShaper	script:web-audio
 M	BaseAudioContext	decodeAudioData	script:web-audio
@@ -1147,7 +1147,7 @@ M	AudioContext	baseLatency	script:web-audio
 M	AudioContext	outputLatency	script:web-audio
 M	AudioContext	onerror	script:web-audio
 M	AudioContext	close	script:web-audio
-M	AudioContext	createMediaElementSource	absent
+M	AudioContext	createMediaElementSource	script:web-audio
 M	AudioContext	createMediaStreamDestination	absent
 M	AudioContext	createMediaStreamSource	absent
 M	AudioContext	getOutputTimestamp	script:web-audio
@@ -1157,6 +1157,11 @@ M	AudioContext	playbackStats	absent
 M	AudioContext	sinkId	absent
 M	AudioContext	onsinkchange	absent
 M	AudioContext	setSinkId	absent
+X	AudioProcessingEvent	lazy	event:Event	wrap
+R	AudioProcessingEvent	bind:BIND_EVENT
+M	AudioProcessingEvent	playbackTime	native:bind_surface_event_get
+M	AudioProcessingEvent	inputBuffer	native:bind_surface_event_get
+M	AudioProcessingEvent	outputBuffer	native:bind_surface_event_get
 X	OfflineAudioCompletionEvent	lazy	event:Event	wrap
 R	OfflineAudioCompletionEvent	bind:BIND_EVENT
 M	OfflineAudioCompletionEvent	renderedBuffer	native:bind_surface_event_get
@@ -1288,6 +1293,13 @@ M	PannerNode	coneOuterAngle	script:web-audio
 M	PannerNode	coneOuterGain	script:web-audio
 M	PannerNode	setOrientation	script:web-audio
 M	PannerNode	setPosition	script:web-audio
+X	MediaElementAudioSourceNode	lazy	script:web-audio	wrap
+R	MediaElementAudioSourceNode	surface:AudioNode
+M	MediaElementAudioSourceNode	mediaElement	script:web-audio
+X	ScriptProcessorNode	lazy	illegal	wrap
+R	ScriptProcessorNode	surface:AudioNode
+M	ScriptProcessorNode	onaudioprocess	script:web-audio
+M	ScriptProcessorNode	bufferSize	script:web-audio
 X	StereoPannerNode	lazy	script:web-audio	wrap
 R	StereoPannerNode	surface:AudioNode
 M	StereoPannerNode	pan	script:web-audio
@@ -1318,15 +1330,37 @@ X	WebGLObject	lazy	illegal	wrap
 R	WebGLObject	object
 X	WebGLBuffer	lazy	illegal	wrap
 R	WebGLBuffer	surface:WebGLObject
+X	WebGLShader	lazy	illegal	wrap
+R	WebGLShader	surface:WebGLObject
+X	WebGLProgram	lazy	illegal	wrap
+R	WebGLProgram	surface:WebGLObject
+X	WebGLTexture	lazy	illegal	wrap
+R	WebGLTexture	surface:WebGLObject
+X	WebGLFramebuffer	lazy	illegal	wrap
+R	WebGLFramebuffer	surface:WebGLObject
+X	WebGLRenderbuffer	lazy	illegal	wrap
+R	WebGLRenderbuffer	surface:WebGLObject
+X	WebGLUniformLocation	lazy	illegal	wrap
+R	WebGLUniformLocation	object
+X	WebGLActiveInfo	lazy	illegal	wrap
+R	WebGLActiveInfo	object
+M	WebGLActiveInfo	size	native:bind_webgl_get
+M	WebGLActiveInfo	type	native:bind_webgl_get
+M	WebGLActiveInfo	name	native:bind_webgl_get
+X	WebGLShaderPrecisionFormat	lazy	illegal	wrap
+R	WebGLShaderPrecisionFormat	object
+M	WebGLShaderPrecisionFormat	rangeMin	native:bind_webgl_get
+M	WebGLShaderPrecisionFormat	rangeMax	native:bind_webgl_get
+M	WebGLShaderPrecisionFormat	precision	native:bind_webgl_get
 M	WebGLRenderingContext	canvas	native:bind_webgl_get
 M	WebGLRenderingContext	drawingBufferWidth	native:bind_webgl_get
 M	WebGLRenderingContext	drawingBufferHeight	native:bind_webgl_get
 M	WebGLRenderingContext	drawingBufferColorSpace	absent
 M	WebGLRenderingContext	unpackColorSpace	absent
-M	WebGLRenderingContext	activeTexture	absent
-M	WebGLRenderingContext	attachShader	absent
-M	WebGLRenderingContext	bindAttribLocation	absent
-M	WebGLRenderingContext	bindRenderbuffer	absent
+M	WebGLRenderingContext	activeTexture	native:bind_webgl_call
+M	WebGLRenderingContext	attachShader	native:bind_webgl_call
+M	WebGLRenderingContext	bindAttribLocation	native:bind_webgl_call
+M	WebGLRenderingContext	bindRenderbuffer	native:bind_webgl_call
 M	WebGLRenderingContext	blendColor	native:bind_webgl_call
 M	WebGLRenderingContext	blendEquation	native:bind_webgl_call
 M	WebGLRenderingContext	blendEquationSeparate	native:bind_webgl_call
@@ -1334,92 +1368,92 @@ M	WebGLRenderingContext	blendFunc	native:bind_webgl_call
 M	WebGLRenderingContext	blendFuncSeparate	native:bind_webgl_call
 M	WebGLRenderingContext	bufferData	native:bind_webgl_call
 M	WebGLRenderingContext	bufferSubData	native:bind_webgl_call
-M	WebGLRenderingContext	checkFramebufferStatus	absent
-M	WebGLRenderingContext	compileShader	absent
-M	WebGLRenderingContext	compressedTexImage2D	absent
-M	WebGLRenderingContext	compressedTexSubImage2D	absent
-M	WebGLRenderingContext	copyTexImage2D	absent
-M	WebGLRenderingContext	copyTexSubImage2D	absent
+M	WebGLRenderingContext	checkFramebufferStatus	native:bind_webgl_call
+M	WebGLRenderingContext	compileShader	native:bind_webgl_call
+M	WebGLRenderingContext	compressedTexImage2D	native:bind_webgl_call
+M	WebGLRenderingContext	compressedTexSubImage2D	native:bind_webgl_call
+M	WebGLRenderingContext	copyTexImage2D	native:bind_webgl_call
+M	WebGLRenderingContext	copyTexSubImage2D	native:bind_webgl_call
 M	WebGLRenderingContext	createBuffer	native:bind_webgl_call
-M	WebGLRenderingContext	createFramebuffer	absent
-M	WebGLRenderingContext	createProgram	absent
-M	WebGLRenderingContext	createRenderbuffer	absent
-M	WebGLRenderingContext	createShader	absent
-M	WebGLRenderingContext	createTexture	absent
+M	WebGLRenderingContext	createFramebuffer	native:bind_webgl_call
+M	WebGLRenderingContext	createProgram	native:bind_webgl_call
+M	WebGLRenderingContext	createRenderbuffer	native:bind_webgl_call
+M	WebGLRenderingContext	createShader	native:bind_webgl_call
+M	WebGLRenderingContext	createTexture	native:bind_webgl_call
 M	WebGLRenderingContext	cullFace	native:bind_webgl_call
 M	WebGLRenderingContext	deleteBuffer	native:bind_webgl_call
-M	WebGLRenderingContext	deleteFramebuffer	absent
-M	WebGLRenderingContext	deleteProgram	absent
-M	WebGLRenderingContext	deleteRenderbuffer	absent
-M	WebGLRenderingContext	deleteShader	absent
-M	WebGLRenderingContext	deleteTexture	absent
+M	WebGLRenderingContext	deleteFramebuffer	native:bind_webgl_call
+M	WebGLRenderingContext	deleteProgram	native:bind_webgl_call
+M	WebGLRenderingContext	deleteRenderbuffer	native:bind_webgl_call
+M	WebGLRenderingContext	deleteShader	native:bind_webgl_call
+M	WebGLRenderingContext	deleteTexture	native:bind_webgl_call
 M	WebGLRenderingContext	depthFunc	native:bind_webgl_call
 M	WebGLRenderingContext	depthMask	native:bind_webgl_call
 M	WebGLRenderingContext	depthRange	native:bind_webgl_call
-M	WebGLRenderingContext	detachShader	absent
+M	WebGLRenderingContext	detachShader	native:bind_webgl_call
 M	WebGLRenderingContext	disable	native:bind_webgl_call
 M	WebGLRenderingContext	enable	native:bind_webgl_call
 M	WebGLRenderingContext	finish	native:bind_webgl_call
 M	WebGLRenderingContext	flush	native:bind_webgl_call
-M	WebGLRenderingContext	framebufferRenderbuffer	absent
-M	WebGLRenderingContext	framebufferTexture2D	absent
+M	WebGLRenderingContext	framebufferRenderbuffer	native:bind_webgl_call
+M	WebGLRenderingContext	framebufferTexture2D	native:bind_webgl_call
 M	WebGLRenderingContext	frontFace	native:bind_webgl_call
-M	WebGLRenderingContext	generateMipmap	absent
-M	WebGLRenderingContext	getActiveAttrib	absent
-M	WebGLRenderingContext	getActiveUniform	absent
-M	WebGLRenderingContext	getAttachedShaders	absent
-M	WebGLRenderingContext	getAttribLocation	absent
+M	WebGLRenderingContext	generateMipmap	native:bind_webgl_call
+M	WebGLRenderingContext	getActiveAttrib	native:bind_webgl_call
+M	WebGLRenderingContext	getActiveUniform	native:bind_webgl_call
+M	WebGLRenderingContext	getAttachedShaders	native:bind_webgl_call
+M	WebGLRenderingContext	getAttribLocation	native:bind_webgl_call
 M	WebGLRenderingContext	getBufferParameter	native:bind_webgl_call
 M	WebGLRenderingContext	getContextAttributes	native:bind_webgl_call
 M	WebGLRenderingContext	getError	native:bind_webgl_call
 M	WebGLRenderingContext	getExtension	native:bind_webgl_call
-M	WebGLRenderingContext	getFramebufferAttachmentParameter	absent
+M	WebGLRenderingContext	getFramebufferAttachmentParameter	native:bind_webgl_call
 M	WebGLRenderingContext	getParameter	native:bind_webgl_call
-M	WebGLRenderingContext	getProgramInfoLog	absent
-M	WebGLRenderingContext	getProgramParameter	absent
-M	WebGLRenderingContext	getRenderbufferParameter	absent
-M	WebGLRenderingContext	getShaderInfoLog	absent
-M	WebGLRenderingContext	getShaderParameter	absent
-M	WebGLRenderingContext	getShaderPrecisionFormat	absent
-M	WebGLRenderingContext	getShaderSource	absent
+M	WebGLRenderingContext	getProgramInfoLog	native:bind_webgl_call
+M	WebGLRenderingContext	getProgramParameter	native:bind_webgl_call
+M	WebGLRenderingContext	getRenderbufferParameter	native:bind_webgl_call
+M	WebGLRenderingContext	getShaderInfoLog	native:bind_webgl_call
+M	WebGLRenderingContext	getShaderParameter	native:bind_webgl_call
+M	WebGLRenderingContext	getShaderPrecisionFormat	native:bind_webgl_call
+M	WebGLRenderingContext	getShaderSource	native:bind_webgl_call
 M	WebGLRenderingContext	getSupportedExtensions	native:bind_webgl_call
-M	WebGLRenderingContext	getTexParameter	absent
-M	WebGLRenderingContext	getUniform	absent
-M	WebGLRenderingContext	getUniformLocation	absent
+M	WebGLRenderingContext	getTexParameter	native:bind_webgl_call
+M	WebGLRenderingContext	getUniform	native:bind_webgl_call
+M	WebGLRenderingContext	getUniformLocation	native:bind_webgl_call
 M	WebGLRenderingContext	getVertexAttrib	native:bind_webgl_call
 M	WebGLRenderingContext	getVertexAttribOffset	native:bind_webgl_call
 M	WebGLRenderingContext	hint	native:bind_webgl_call
 M	WebGLRenderingContext	isBuffer	native:bind_webgl_call
 M	WebGLRenderingContext	isContextLost	native:bind_webgl_call
 M	WebGLRenderingContext	isEnabled	native:bind_webgl_call
-M	WebGLRenderingContext	isFramebuffer	absent
-M	WebGLRenderingContext	isProgram	absent
-M	WebGLRenderingContext	isRenderbuffer	absent
-M	WebGLRenderingContext	isShader	absent
-M	WebGLRenderingContext	isTexture	absent
+M	WebGLRenderingContext	isFramebuffer	native:bind_webgl_call
+M	WebGLRenderingContext	isProgram	native:bind_webgl_call
+M	WebGLRenderingContext	isRenderbuffer	native:bind_webgl_call
+M	WebGLRenderingContext	isShader	native:bind_webgl_call
+M	WebGLRenderingContext	isTexture	native:bind_webgl_call
 M	WebGLRenderingContext	lineWidth	native:bind_webgl_call
-M	WebGLRenderingContext	linkProgram	absent
+M	WebGLRenderingContext	linkProgram	native:bind_webgl_call
 M	WebGLRenderingContext	pixelStorei	native:bind_webgl_call
 M	WebGLRenderingContext	polygonOffset	native:bind_webgl_call
-M	WebGLRenderingContext	readPixels	absent
-M	WebGLRenderingContext	renderbufferStorage	absent
+M	WebGLRenderingContext	readPixels	native:bind_webgl_call
+M	WebGLRenderingContext	renderbufferStorage	native:bind_webgl_call
 M	WebGLRenderingContext	sampleCoverage	native:bind_webgl_call
-M	WebGLRenderingContext	shaderSource	absent
+M	WebGLRenderingContext	shaderSource	native:bind_webgl_call
 M	WebGLRenderingContext	stencilFunc	native:bind_webgl_call
 M	WebGLRenderingContext	stencilFuncSeparate	native:bind_webgl_call
 M	WebGLRenderingContext	stencilMask	native:bind_webgl_call
 M	WebGLRenderingContext	stencilMaskSeparate	native:bind_webgl_call
 M	WebGLRenderingContext	stencilOp	native:bind_webgl_call
 M	WebGLRenderingContext	stencilOpSeparate	native:bind_webgl_call
-M	WebGLRenderingContext	texImage2D	absent
-M	WebGLRenderingContext	texParameterf	absent
-M	WebGLRenderingContext	texParameteri	absent
-M	WebGLRenderingContext	texSubImage2D	absent
-M	WebGLRenderingContext	useProgram	absent
-M	WebGLRenderingContext	validateProgram	absent
+M	WebGLRenderingContext	texImage2D	native:bind_webgl_call
+M	WebGLRenderingContext	texParameterf	native:bind_webgl_call
+M	WebGLRenderingContext	texParameteri	native:bind_webgl_call
+M	WebGLRenderingContext	texSubImage2D	native:bind_webgl_call
+M	WebGLRenderingContext	useProgram	native:bind_webgl_call
+M	WebGLRenderingContext	validateProgram	native:bind_webgl_call
 M	WebGLRenderingContext	bindBuffer	native:bind_webgl_call
-M	WebGLRenderingContext	bindFramebuffer	absent
-M	WebGLRenderingContext	bindTexture	absent
+M	WebGLRenderingContext	bindFramebuffer	native:bind_webgl_call
+M	WebGLRenderingContext	bindTexture	native:bind_webgl_call
 M	WebGLRenderingContext	clear	native:bind_webgl_call
 M	WebGLRenderingContext	clearColor	native:bind_webgl_call
 M	WebGLRenderingContext	clearDepth	native:bind_webgl_call
@@ -1430,25 +1464,25 @@ M	WebGLRenderingContext	drawArrays	native:bind_webgl_call
 M	WebGLRenderingContext	drawElements	native:bind_webgl_call
 M	WebGLRenderingContext	enableVertexAttribArray	native:bind_webgl_call
 M	WebGLRenderingContext	scissor	native:bind_webgl_call
-M	WebGLRenderingContext	uniform1f	absent
-M	WebGLRenderingContext	uniform1fv	absent
-M	WebGLRenderingContext	uniform1i	absent
-M	WebGLRenderingContext	uniform1iv	absent
-M	WebGLRenderingContext	uniform2f	absent
-M	WebGLRenderingContext	uniform2fv	absent
-M	WebGLRenderingContext	uniform2i	absent
-M	WebGLRenderingContext	uniform2iv	absent
-M	WebGLRenderingContext	uniform3f	absent
-M	WebGLRenderingContext	uniform3fv	absent
-M	WebGLRenderingContext	uniform3i	absent
-M	WebGLRenderingContext	uniform3iv	absent
-M	WebGLRenderingContext	uniform4f	absent
-M	WebGLRenderingContext	uniform4fv	absent
-M	WebGLRenderingContext	uniform4i	absent
-M	WebGLRenderingContext	uniform4iv	absent
-M	WebGLRenderingContext	uniformMatrix2fv	absent
-M	WebGLRenderingContext	uniformMatrix3fv	absent
-M	WebGLRenderingContext	uniformMatrix4fv	absent
+M	WebGLRenderingContext	uniform1f	native:bind_webgl_call
+M	WebGLRenderingContext	uniform1fv	native:bind_webgl_call
+M	WebGLRenderingContext	uniform1i	native:bind_webgl_call
+M	WebGLRenderingContext	uniform1iv	native:bind_webgl_call
+M	WebGLRenderingContext	uniform2f	native:bind_webgl_call
+M	WebGLRenderingContext	uniform2fv	native:bind_webgl_call
+M	WebGLRenderingContext	uniform2i	native:bind_webgl_call
+M	WebGLRenderingContext	uniform2iv	native:bind_webgl_call
+M	WebGLRenderingContext	uniform3f	native:bind_webgl_call
+M	WebGLRenderingContext	uniform3fv	native:bind_webgl_call
+M	WebGLRenderingContext	uniform3i	native:bind_webgl_call
+M	WebGLRenderingContext	uniform3iv	native:bind_webgl_call
+M	WebGLRenderingContext	uniform4f	native:bind_webgl_call
+M	WebGLRenderingContext	uniform4fv	native:bind_webgl_call
+M	WebGLRenderingContext	uniform4i	native:bind_webgl_call
+M	WebGLRenderingContext	uniform4iv	native:bind_webgl_call
+M	WebGLRenderingContext	uniformMatrix2fv	native:bind_webgl_call
+M	WebGLRenderingContext	uniformMatrix3fv	native:bind_webgl_call
+M	WebGLRenderingContext	uniformMatrix4fv	native:bind_webgl_call
 M	WebGLRenderingContext	vertexAttrib1f	native:bind_webgl_call
 M	WebGLRenderingContext	vertexAttrib1fv	native:bind_webgl_call
 M	WebGLRenderingContext	vertexAttrib2f	native:bind_webgl_call

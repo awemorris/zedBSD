@@ -148,8 +148,10 @@ draw_rows(
 	/* Only the text area is drawn in (the rows scroll under its edges). */
 	te_canvas_clip(canvas, text->x, text->y, text->width, text->height);
 
-	/* From the first row in view until below the area. */
-	first = (size_t)(app->scroll_y / (double)app->row_height);
+	/* From the first row in view until below the area; the first of all while the text is pulled down past its top. */
+	first = 0U;
+	if (app->scroll_y > 0.0)
+		first = (size_t)(app->scroll_y / (double)app->row_height);
 	for (row = first; row < app->layout.total; row++) {
 		top = text->y + (int)((double)row * (double)app->row_height - app->scroll_y);
 		if (top >= text->y + text->height)
@@ -473,8 +475,10 @@ draw_numbers(
 	te_canvas_clip(canvas, 0, text->y, text->x, text->height);
 	cursor_line = te_buffer_line_of(&app->buffer, app->cursor);
 
-	/* Each row in view that starts a line. */
-	first = (size_t)(app->scroll_y / (double)app->row_height);
+	/* Each row in view that starts a line, from the first of all while the text is pulled down past its top. */
+	first = 0U;
+	if (app->scroll_y > 0.0)
+		first = (size_t)(app->scroll_y / (double)app->row_height);
 	for (row = first; row < app->layout.total; row++) {
 		top = text->y + (int)((double)row * (double)app->row_height - app->scroll_y);
 		if (top >= text->y + text->height)

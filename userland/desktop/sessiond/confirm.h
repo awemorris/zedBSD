@@ -7,8 +7,8 @@
 
 /*
  * The changes sessiond keeps for the person at the screen
- * (docs/architecture/security.md, "Changing the sign-in from the desktop"):
- * the session's compositor asks for a change of the PIN, sessiond decides
+ * (docs/architecture/security.md, "Changing the PIN from the desktop"):
+ * the session's compositor asks for a change of the PIN or the Secure PIN, sessiond decides
  * whether the person has to confirm who they are, has passkey check it, and
  * has passkey make the change.  No program of the session, its compositor
  * included, can say that the person was confirmed: it can only pass on what
@@ -68,8 +68,9 @@ enum sessiond_confirm_state {
  * socket and owner are the session's for as long as it runs.  id numbers
  * the change under way and is never given again; styles are the ways the
  * last ASK or AGAIN offered, style the one passkey checks (or checked, for
- * the record; 0 when nothing was asked), account whether the new password is
- * asked for too, canceled whether the change was given up while passkey made
+ * the record; 0 when nothing was asked), has_password whether the account has
+ * one (known once passkey has told the styles), account whether the new
+ * password is asked for too, canceled whether the change was given up while passkey made
  * it, and deadline_ms when the change is given up.  pending is the line
  * whose secrets are still to come, kept in lines until the last of them.
  */
@@ -82,6 +83,7 @@ struct sessiond_confirm {
 	enum sessiond_change_origin origin;
 	unsigned styles;
 	unsigned style;
+	int has_password;
 	int account;
 	int canceled;
 	long long deadline_ms;

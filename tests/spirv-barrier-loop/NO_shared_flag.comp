@@ -1,0 +1,31 @@
+#version 450
+// An inner loop left by a flag read from the workgroup's memory.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) buffer O { uint o[]; };
+shared uint s[64];
+shared uint t;
+
+void sync()
+{
+	memoryBarrierShared();
+	barrier();
+}
+
+void main()
+{
+	uint l = gl_LocalInvocationIndex;
+	s[l] = l;
+	for (uint a = 0u; a < 2u; a++)
+	{
+		for (uint c = 0u; c < 9u; c++)
+		{
+			sync();
+			uint f = t;
+			sync();
+			if (f == 0u)
+				break;
+		}
+	}
+	o[l] = s[l];
+}

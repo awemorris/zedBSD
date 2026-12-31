@@ -160,6 +160,8 @@ struct vm_raw_host {
  * The memory, the globals, the functions and the tables belong to the host,
  * whose class traces the functions and the tables; the loop reads the memory
  * and its size again after every call of the host and of another function.
+ * The memory and the places of the globals are set before a function of the
+ * instance runs and never change, so the machine code keeps their addresses.
  */
 struct vm_raw_instance {
 #if VM_HEAP_NEW
@@ -215,5 +217,16 @@ int vm_raw_call(struct vm_realm *realm, vm_value function, uint64_t shape, struc
 
 /* Runs the instructions from run->pc on while the frame is WebAssembly's (interpreter.c's loop calls it). */
 int vm_raw_run(struct interpreter *run);
+
+/*
+ * Runs the one instruction at run->pc as vm_raw_run would: 0 with the run at
+ * the next one (in another frame after a call or a return), or what
+ * vm_raw_run would have returned.  The machine code calls it for every
+ * instruction, and every case of one, that it does not write itself.
+ */
+int vm_raw_one(struct interpreter *run);
+
+/* The length in words of the instruction at an offset: 0, or EINVAL for one that is unknown or not whole. */
+int vm_raw_length(const struct vm_code *code, uint32_t offset, uint32_t *length);
 
 #endif

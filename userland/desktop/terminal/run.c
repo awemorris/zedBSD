@@ -450,6 +450,7 @@ static void run_tabs_show(const struct terminal_run_options *options);
 static void run_title_copy(char *to, size_t size, const char *from);
 static void run_pointer(void);
 static void run_pointer_press(const struct terminal_pointer_event *event);
+static void run_pointer_hold(const struct terminal_pointer_event *event);
 static void run_primary_paste(void);
 static void run_pointer_motion(const struct terminal_pointer_event *event);
 static void run_pointer_release(const struct terminal_pointer_event *event);
@@ -2846,6 +2847,8 @@ run_pointer(void)
 			run_primary_paste();
 		else if (event->kind == TERMINAL_POINTER_PRESS)
 			run_pointer_press(event);
+		else if (event->kind == TERMINAL_POINTER_HOLD)
+			run_pointer_hold(event);
 		else if (event->kind == TERMINAL_POINTER_MOTION)
 			run_pointer_motion(event);
 		else if (event->kind == TERMINAL_POINTER_LET_GO)
@@ -2984,6 +2987,20 @@ run_pointer_press(
 		run_selected_log("word");
 	else
 		run_selected_log("line");
+}
+
+/*
+ * The second press of a finger's long press: a double click held.  The click
+ * before it came at one time, as a touch pad's tap does, but no tap-and-drag is
+ * meant: the drag after it grows by whole words.
+ */
+static void
+run_pointer_hold(
+	const struct terminal_pointer_event *event)
+{
+	/* The word under the finger, and its first move decides nothing. */
+	run_pointer_press(event);
+	run_tap_drag = 0;
 }
 
 /*
@@ -3603,7 +3620,7 @@ run_touch_round(void)
 			kinds[0] = TERMINAL_POINTER_PRESS;
 			if (!inside) {
 				kinds[1] = TERMINAL_POINTER_RELEASE;
-				kinds[2] = TERMINAL_POINTER_PRESS;
+				kinds[2] = TERMINAL_POINTER_HOLD;
 				kind_count = 3U;
 			}
 

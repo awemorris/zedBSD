@@ -33,16 +33,7 @@
 #define MESSAGING_SD			0x1aU
 #define MESSAGING_EMMC			0x1dU
 
-/* The block device one mount reads. */
-struct partition_device {
-	EFI_BLOCK_IO_PROTOCOL *block;
-	UINT32 media_id;
-	UINT32 block_size;
-};
-
 static void partition_examine(EFI_BOOT_SERVICES *boot, EFI_HANDLE handle, const struct zbl_uefi_partition_path *disk, struct zbl_ufs_work *work, struct zbl_uefi_partitions *partitions);
-static int partition_media_usable(const EFI_BLOCK_IO_PROTOCOL *block);
-static enum zbl_ufs_result partition_mount(EFI_BLOCK_IO_PROTOCOL *block, struct partition_device *reader, struct zbl_ufs_work *work, struct zbl_ufs_volume *volume);
 static int partition_read(void *context, uint64_t block, uint32_t count, void *buffer);
 static void partition_insert(struct zbl_uefi_partitions *partitions, uint16_t number, EFI_BLOCK_IO_PROTOCOL *block, const uint8_t *signature);
 
@@ -93,7 +84,7 @@ zbl_uefi_partitions_list(
 	struct zbl_ufs_work *work,
 	struct zbl_boot_list *list)
 {
-	struct partition_device reader;
+	struct zbl_uefi_partition_device reader;
 	struct zbl_ufs_volume volume;
 	enum zbl_ufs_result result;
 	unsigned index;
@@ -103,7 +94,7 @@ zbl_uefi_partitions_list(
 	whole = 1;
 	for (index = 0U; index < partitions->count; index++) {
 		/* A partition that no longer mounts leaves the list not whole. */
-		result = partition_mount(partitions->blocks[index], &reader, work, &volume);
+		result = zbl_uefi_partition_mount(partitions->blocks[index], &reader, work, &volume);
 		if (result != ZBL_UFS_OK) {
 			whole = 0;
 			continue;
@@ -217,6 +208,64 @@ zbl_uefi_partuuid_text(
 	text[at] = '\0';
 }
 
+/*
+ * Reports whether a block device holds a partition the UFS reader can take.
+ */
+int
+zbl_uefi_partition_usable(
+	const EFI_BLOCK_IO_PROTOCOL *block)
+{
+	const EFI_BLOCK_IO_MEDIA *media;
+
+	/* A device without a medium or a read service holds nothing. */
+	if (block == 0 || block->Media == 0 || block->ReadBlocks == 0)
+		return 0;
+	media = block->Media;
+	if (!media->MediaPresent || !media->LogicalPartition)
+		return 0;
+
+	/* The reader takes blocks of 512 or 4096 bytes, and the work storage is page aligned. */
+	if (media->BlockSize != 512U && media->BlockSize != 4096U)
+		return 0;
+	if (media->IoAlign > 4096U)
+		return 0;
+
+	/* The block count must be countable. */
+	if (media->LastBlock == UINT64_MAX)
+		return 0;
+
+	/* The device is usable. */
+	return 1;
+}
+
+/*
+ * Mounts the UFS volume on a usable block device; the reader must outlive the
+ * volume.
+ */
+enum zbl_ufs_result
+zbl_uefi_partition_mount(
+	EFI_BLOCK_IO_PROTOCOL *block,
+	struct zbl_uefi_partition_device *reader,
+	struct zbl_ufs_work *work,
+	struct zbl_ufs_volume *volume)
+{
+	struct zbl_ufs_device device;
+	enum zbl_ufs_result mounted;
+
+	/* The reads go to the medium present now. */
+	reader->block = block;
+	reader->media_id = block->Media->MediaId;
+	reader->block_size = block->Media->BlockSize;
+	device.context = reader;
+	device.block_size = block->Media->BlockSize;
+	device.block_count = block->Media->LastBlock + 1U;
+	device.read = partition_read;
+
+	/* Checks the volume. */
+	mounted = zbl_ufs_mount(volume, &device, work);
+	return mounted;
+}
+
 /* Adds a block device's partition when it is a zedBSD partition of the boot disk. */
 static void
 partition_examine(
@@ -227,7 +276,7 @@ partition_examine(
 	struct zbl_uefi_partitions *partitions)
 {
 	struct zbl_uefi_partition_path path;
-	struct partition_device reader;
+	struct zbl_uefi_partition_device reader;
 	struct zbl_ufs_volume volume;
 	EFI_DEVICE_PATH_PROTOCOL *device_path;
 	EFI_BLOCK_IO_PROTOCOL *block;
@@ -258,12 +307,12 @@ partition_examine(
 	status = boot->HandleProtocol(handle, &EFI_BLOCK_IO_PROTOCOL_GUID, (void **)&block);
 	if (EFI_ERROR(status))
 		return;
-	usable = partition_media_usable(block);
+	usable = zbl_uefi_partition_usable(block);
 	if (!usable)
 		return;
 
 	/* Another file system is passed over; a partition that cannot be read is told. */
-	mounted = partition_mount(block, &reader, work, &volume);
+	mounted = zbl_uefi_partition_mount(block, &reader, work, &volume);
 	if (mounted == ZBL_UFS_IO)
 		partitions->incomplete = 1;
 	if (mounted != ZBL_UFS_OK)
@@ -276,59 +325,6 @@ partition_examine(
 			 path.bytes + path.partition_offset + PARTITION_SIGNATURE_OFFSET);
 }
 
-/* Reports whether a block device holds a partition the UFS reader can take. */
-static int
-partition_media_usable(
-	const EFI_BLOCK_IO_PROTOCOL *block)
-{
-	const EFI_BLOCK_IO_MEDIA *media;
-
-	/* A device without a medium or a read service holds nothing. */
-	if (block == 0 || block->Media == 0 || block->ReadBlocks == 0)
-		return 0;
-	media = block->Media;
-	if (!media->MediaPresent || !media->LogicalPartition)
-		return 0;
-
-	/* The reader takes blocks of 512 or 4096 bytes, and the work storage is page aligned. */
-	if (media->BlockSize != 512U && media->BlockSize != 4096U)
-		return 0;
-	if (media->IoAlign > 4096U)
-		return 0;
-
-	/* The block count must be countable. */
-	if (media->LastBlock == UINT64_MAX)
-		return 0;
-
-	/* The device is usable. */
-	return 1;
-}
-
-/* Mounts the UFS volume on a usable block device. */
-static enum zbl_ufs_result
-partition_mount(
-	EFI_BLOCK_IO_PROTOCOL *block,
-	struct partition_device *reader,
-	struct zbl_ufs_work *work,
-	struct zbl_ufs_volume *volume)
-{
-	struct zbl_ufs_device device;
-	enum zbl_ufs_result mounted;
-
-	/* The reads go to the medium present now. */
-	reader->block = block;
-	reader->media_id = block->Media->MediaId;
-	reader->block_size = block->Media->BlockSize;
-	device.context = reader;
-	device.block_size = block->Media->BlockSize;
-	device.block_count = block->Media->LastBlock + 1U;
-	device.read = partition_read;
-
-	/* Checks the volume. */
-	mounted = zbl_ufs_mount(volume, &device, work);
-	return mounted;
-}
-
 /* Reads blocks of a partition for the UFS reader. */
 static int
 partition_read(
@@ -337,7 +333,7 @@ partition_read(
 	uint32_t count,
 	void *buffer)
 {
-	struct partition_device *reader;
+	struct zbl_uefi_partition_device *reader;
 	EFI_STATUS status;
 
 	/* Reads with the medium the partition was opened on. */

@@ -410,6 +410,7 @@ page_suggest_row_at(
 	layout_unit at_x;
 	layout_unit at_y;
 	long index;
+	long end;
 
 	picker = &page->picker;
 	if (picker->owner == NULL || !picker->placed || picker->row <= 0)
@@ -418,10 +419,13 @@ page_suggest_row_at(
 	at_y = (layout_unit)y * LAYOUT_UNIT;
 	if (at_x < picker->x + picker->border || at_x >= picker->x + picker->width - picker->border - picker->thumb)
 		return -1;
-	if (at_y < picker->y + picker->border)
+	if (at_y < picker->y + picker->border || at_y >= picker->y + picker->height - picker->border)
 		return -1;
-	index = picker->first + (long)((at_y - picker->y - picker->border) / picker->row);
-	if (index >= picker->first + picker->shown || index >= (long)picker->suggest->count)
+	index = picker->first + (long)((at_y - picker->y - picker->border + picker->offset) / picker->row);
+	end = picker->first + picker->shown;
+	if (picker->offset > 0)
+		end++;
+	if (index >= end || index >= (long)picker->suggest->count)
 		return -1;
 	return index;
 }
@@ -672,6 +676,8 @@ page_suggest_layout(
 		picker->first = total - shown;
 	if (picker->first < 0)
 		picker->first = 0;
+	if (picker->first >= total - shown || picker->offset >= row)
+		picker->offset = 0;
 	*width = wide;
 	*height = tall;
 	return 0;
@@ -688,11 +694,16 @@ page_suggest_view(
 	struct paint_picker_row *view;
 	long number;
 	long index;
+	long count;
 
+	/* A list between rows shows a part of one more. */
 	picker = &page->picker;
 	suggest = picker->suggest;
+	count = picker->shown;
+	if (picker->offset > 0)
+		count++;
 	picker->view_count = 0;
-	for (number = 0; number < picker->shown && picker->first + number < picker->total && number < PAGE_PICKER_SHOWN_MAX; number++) {
+	for (number = 0; number < count && picker->first + number < picker->total && number < PAGE_PICKER_VIEW_MAX; number++) {
 		index = picker->first + number;
 		entry = &suggest->rows[index];
 		view = &picker->view[number];
@@ -1174,10 +1185,7 @@ suggest_reveal(
 	if (!picker->placed || picker->suggest == NULL || picker->suggest->active < 0)
 		return;
 	index = picker->suggest->active;
-	if (index < picker->first)
-		picker->first = index;
-	if (index >= picker->first + picker->shown)
-		picker->first = index - picker->shown + 1;
+	page_picker_reveal_row(picker, index);
 }
 
 /* The units of a text that are drawn: the first PAGE_SUGGEST_TEXT_MAX, without half a pair at the end. */

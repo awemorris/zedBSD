@@ -15,6 +15,7 @@
 
 #include "vm/internal.h"
 #include "vm/interpreter-run.h"
+#include "vm/jit/jit.h"
 #include "vm/raw.h"
 #include "vm/raw-float.h"
 
@@ -41,6 +42,11 @@ struct vm_raw_memory vm_raw_no_memory = { NULL, 0U };
 #define RAW_REFERENCES		32U
 #define RAW_REFERENCE_RESULTS	48U
 
+/* The copies of raw_loop: the plain loop, the loop of a heap that compiles these units, and one instruction. */
+#define RAW_LOOP_PLAIN		0
+#define RAW_LOOP_COUNTED	1
+#define RAW_LOOP_SINGLE		2
+
 /*
  * The shapes of the loop's cases, which use the loop's own locals: an
  * operation of two registers with the i32s or the i64s in left and right, a
@@ -49,6 +55,10 @@ struct vm_raw_memory vm_raw_no_memory = { NULL, 0U };
  * traps when the bytes are not all in the memory, the same operation and
  * comparison with the right value in the third word, and a branch on a
  * comparison of two registers.
+ *
+ * A branch backwards, a loop's, counts against the unit's budget when
+ * counted is set, and leaves for the outer loop when the machine code is to
+ * go on from the target (raw_back).
  */
 #define RAW_I32_BINARY(operation, expression) \
 	case operation: \
@@ -99,6 +109,11 @@ struct vm_raw_memory vm_raw_no_memory = { NULL, 0U };
 			status = raw_look(run, agent, pc); \
 			if (status != 0) \
 				return status; \
+			if (counted) { \
+				moved = raw_back(run, target); \
+				if (moved) \
+					break; \
+			} \
 		} \
 		pc = target; \
 		continue
@@ -157,6 +172,9 @@ struct vm_raw_memory vm_raw_no_memory = { NULL, 0U };
 		pc += 3U; \
 		continue
 
+static PORTABLE_ALWAYS_INLINE int raw_loop(struct interpreter *run, const int mode);
+static PORTABLE_NOINLINE int raw_dispatch(struct interpreter *run, int *status);
+static __inline int raw_back(struct interpreter *run, uint32_t target);
 static __inline uint32_t raw_count_ones(uint64_t value);
 static __inline uint32_t raw_count_leading(uint64_t value, uint32_t width);
 static __inline uint32_t raw_count_trailing(uint64_t value, uint32_t width);
@@ -178,7 +196,6 @@ static __inline int raw_look(struct interpreter *run, struct vm_agent *agent, ui
 static int raw_trap(struct interpreter *run, const struct vm_raw_instance *instance, uint32_t pc, enum vm_raw_trap reason);
 static PORTABLE_NOINLINE int raw_ready(struct interpreter *run, struct vm_raw_instance *instance, uint32_t index, uint64_t shape, vm_value *callee);
 static int raw_return(struct interpreter *run, const uint64_t *numbers, const uint64_t *references);
-static int raw_length(const struct vm_code *code, uint32_t offset, uint32_t *length);
 static int raw_check_shape(const struct vm_code *code);
 static int raw_check_operands(const struct vm_code *code, const struct vm_raw_instance *instance, uint32_t offset, const uint8_t *starts);
 static int raw_check_register(const struct vm_code *code, char kind, uint32_t number);
@@ -346,7 +363,7 @@ vm_raw_check(
 	last = 0;
 	error = 0;
 	while (offset < code->word_count) {
-		error = raw_length(code, offset, &length);
+		error = vm_raw_length(code, offset, &length);
 		if (error != 0)
 			break;
 		starts[offset] = 1;
@@ -361,7 +378,7 @@ vm_raw_check(
 			error = raw_check_operands(code, instance, offset, starts);
 			if (error != 0)
 				break;
-			(void)raw_length(code, offset, &length);
+			(void)vm_raw_length(code, offset, &length);
 			offset += length;
 		}
 	}
@@ -399,6 +416,50 @@ int
 vm_raw_run(
 	struct interpreter *run)
 {
+	struct vm_heap *heap;
+	int status;
+
+	/* A heap that does not compile these units runs the plain loop, with nothing counted. */
+	heap = run->realm->heap;
+	if (heap->jit.wasm == 0U) {
+		status = raw_loop(run, RAW_LOOP_PLAIN);
+		return status;
+	}
+
+	/* The loop that counts the units' budgets and offers their frames to the machine code. */
+	status = raw_loop(run, RAW_LOOP_COUNTED);
+	return status;
+}
+
+/*
+ * Runs the one instruction at run->pc as vm_raw_run would: 0 with the run at
+ * the next one (in another frame after a call or a return), or what
+ * vm_raw_run would have returned.  The machine code calls it for every
+ * instruction, and every case of one, that it does not write itself, so a
+ * meaning of an instruction is in one place only.
+ */
+int
+vm_raw_one(
+	struct interpreter *run)
+{
+	int status;
+
+	/* The loop, for one instruction. */
+	status = raw_loop(run, RAW_LOOP_SINGLE);
+	return status;
+}
+
+/*
+ * The loop of vm_raw_run and of vm_raw_one.  It is inlined with a constant
+ * mode, so that the plain loop, the loop of a heap that compiles units and
+ * the loop of one instruction are each compiled by themselves, and the plain
+ * one pays nothing for the others.
+ */
+static PORTABLE_ALWAYS_INLINE int
+raw_loop(
+	struct interpreter *run,
+	const int mode)
+{
 	struct vm_realm *realm;
 	struct vm_agent *agent;
 	struct vm_raw_instance *instance;
@@ -430,6 +491,9 @@ vm_raw_run(
 	uint64_t length;
 	const struct vm_raw_table *table;
 	uint32_t type;
+	uint32_t ran;
+	int counted;
+	int moved;
 	int reason;
 	int status;
 
@@ -437,8 +501,27 @@ vm_raw_run(
 	realm = run->realm;
 	agent = realm->heap->agent;
 
+	/* Whether the loops count against their units' budgets (an instruction run for the machine code does not). */
+	ran = 0;
+	counted = 0;
+	if (mode == RAW_LOOP_COUNTED)
+		counted = 1;
+
 	/* Frame after frame: the running frame read into the locals, then its instructions. */
 	for (;;) {
+		/* The one instruction ran, and the frame it moved to is the caller's to go on with. */
+		if (mode == RAW_LOOP_SINGLE && ran != 0U)
+			return 0;
+
+		/* A frame whose unit has a state of the compilers is offered to its machine code first. */
+		if (mode == RAW_LOOP_COUNTED && run->code->jit != NULL) {
+			status = 0;
+			moved = raw_dispatch(run, &status);
+			if (status != 0)
+				return status;
+			if (moved)
+				continue;
+		}
 		words = run->code->words;
 		registers = &realm->stack[run->base + FRAME_HEADER];
 		function = vm_function_of(realm->stack[run->base + FRAME_FUNCTION]);
@@ -449,6 +532,13 @@ vm_raw_run(
 
 		/* Instruction after instruction until the frame changes; a case that goes on in the frame continues. */
 		for (;;) {
+			/* The one instruction ran and stays in its frame. */
+			if (mode == RAW_LOOP_SINGLE && ran != 0U) {
+				run->pc = pc;
+				return 0;
+			}
+			ran = 1;
+
 			word = words[pc];
 			a = word >> 16;
 			switch (word & 0xFFFFU) {
@@ -464,6 +554,11 @@ vm_raw_run(
 					status = raw_look(run, agent, pc);
 					if (status != 0)
 						return status;
+					if (counted) {
+						moved = raw_back(run, target);
+						if (moved)
+							break;
+					}
 				}
 				pc = target;
 				continue;
@@ -479,6 +574,11 @@ vm_raw_run(
 					status = raw_look(run, agent, pc);
 					if (status != 0)
 						return status;
+					if (counted) {
+						moved = raw_back(run, target);
+						if (moved)
+							break;
+					}
 				}
 				pc = target;
 				continue;
@@ -503,6 +603,11 @@ vm_raw_run(
 					status = raw_look(run, agent, pc);
 					if (status != 0)
 						return status;
+					if (counted) {
+						moved = raw_back(run, target);
+						if (moved)
+							break;
+					}
 				}
 				pc = target;
 				continue;
@@ -910,7 +1015,7 @@ vm_raw_run(
 				continue;
 			}
 
-			/* A call pushed a frame or a return popped one. */
+			/* A call pushed a frame, a return popped one, or the machine code is to go on. */
 			break;
 		}
 	}
@@ -939,6 +1044,7 @@ vm_raw_push(
 	const vm_value *references)
 {
 	struct vm_realm *realm;
+	struct vm_heap *heap;
 	const struct vm_code *code;
 	const vm_value undefined = VM_VALUE_UNDEFINED;
 	const uint32_t result_register = 0;
@@ -995,6 +1101,14 @@ vm_raw_push(
 	run->code = (struct vm_code *)code;
 	run->pc = 0;
 
+	/* The entry takes its weight from the unit's budget, with the frame whole; a budget run out goes to the compilers. */
+	heap = realm->heap;
+	if (heap->jit.wasm != 0U) {
+		run->code->jit_budget -= heap->jit.call_weight;
+		if (run->code->jit_budget < 0)
+			(void)vm_jit_raw_hot(run, VM_JIT_HOT_CALL, 0);
+	}
+
 	/* A function's entry looks for a task asked to end, with the frame whole. */
 	status = raw_look(run, realm->heap->agent, 0);
 	if (status != 0)
@@ -1002,6 +1116,65 @@ vm_raw_push(
 
 	/* Succeeded: the frame is pushed. */
 	return 0;
+}
+
+/*
+ * Offers the run's frame to its machine code and runs the instruction the
+ * code leaves to the step.  Gives 1 when the run moved, so that the frame is
+ * to be read again, with *status what ends the run (0 for none), and 0 when
+ * the interpreter runs the frame.
+ */
+static PORTABLE_NOINLINE int
+raw_dispatch(
+	struct interpreter *run,
+	int *status)
+{
+	int reported;
+	int ran;
+
+	/* No machine code to run: the interpreter's. */
+	reported = 0;
+	ran = vm_jit_run(run, &reported);
+	if (!ran) {
+		*status = 0;
+		return 0;
+	}
+
+	/* An instruction the code leaves to the step is run by itself. */
+	if (reported == INTERPRETER_STEP) {
+		*status = vm_raw_one(run);
+		return 1;
+	}
+
+	/* What the code reported. */
+	*status = reported;
+	return 1;
+}
+
+/*
+ * Counts a branch backwards against the running unit's budget.  Gives 1 when
+ * the run is to go on in the machine code from the target.
+ */
+static __inline int
+raw_back(
+	struct interpreter *run,
+	uint32_t target)
+{
+	int result;
+
+	/* The budget lasts. */
+	run->code->jit_budget--;
+	if (run->code->jit_budget >= 0)
+		return 0;
+
+	/* The compilers look at the unit, with the run at the head. */
+	run->pc = target;
+	result = vm_jit_raw_hot(run, VM_JIT_HOT_LOOP, target);
+	if (result != VM_JIT_HOT_REDISPATCH)
+		return 0;
+
+	/* Succeeded: the head goes on in the machine code. */
+	return 1;
 }
 
 /* How many bits of a value are one. */
@@ -1593,9 +1766,9 @@ raw_return(
 	return 0;
 }
 
-/* Tells how many words the instruction at offset has: EINVAL for one unknown or cut off by the end. */
-static int
-raw_length(
+/* The length in words of the instruction at offset: 0, or EINVAL for one that is unknown or not whole. */
+int
+vm_raw_length(
 	const struct vm_code *code,
 	uint32_t offset,
 	uint32_t *length)

@@ -15,7 +15,7 @@
 #ifndef KERN_BOOTLOADER_BOOT_MENU_INTERNAL_H
 #define KERN_BOOTLOADER_BOOT_MENU_INTERNAL_H
 
-#include "bootloader/common/boot-menu.h"
+#include "bootloader/common/boot-menu-ok.h"
 
 /* The warnings that stop a boot or a save, in the order they are reported. */
 #define MENU_PROBLEM_NONE 0
@@ -77,6 +77,7 @@ void menu_row_name(struct zbl_menu_row *row, const char *name);
 void menu_row_detail(struct zbl_menu_row *row, const char *detail);
 void menu_partition_name(const struct zbl_menu *menu, unsigned partition, struct menu_text *text);
 void menu_item_detail(const struct zbl_menu *menu, const struct zbl_boot_item *item, struct menu_text *text);
+void menu_date(const struct zbl_menu *menu, struct menu_text *text, int64_t modified);
 
 /* Putting texts together, in boot-menu.c. */
 void menu_text_start(struct menu_text *text, char *bytes, size_t capacity);
@@ -102,6 +103,7 @@ int menu_kernel_is(const struct menu_kernel *kernel, const struct zbl_boot_item 
 int menu_name_is(const char *name, size_t length, const char *item);
 void menu_choose_system_partition(struct zbl_menu *menu, unsigned partition);
 void menu_choose_system_image(struct zbl_menu *menu, const char *image);
+void menu_choose_system_other(struct zbl_menu *menu, const char *value);
 void menu_choose_kernel(struct zbl_menu *menu, const struct zbl_boot_item *item);
 void menu_choose_data(struct zbl_menu *menu, const struct zbl_boot_item *item);
 
@@ -140,9 +142,48 @@ int menu_failed_before_offered(const struct zbl_menu *menu);
 
 /* The command line, in boot-menu-cli.c. */
 void menu_cli_init(struct zbl_menu *menu);
-void menu_cli_fill(struct zbl_menu *menu);
-void menu_cli_row(const struct zbl_menu *menu, unsigned code, struct zbl_menu_row *row);
-enum zbl_menu_action menu_cli_enter(struct zbl_menu *menu, unsigned code);
 int menu_cli_key(struct zbl_menu *menu, const struct zbl_menu_key *key, enum zbl_menu_action *action);
+void menu_cli_refused(struct zbl_menu *menu, const char *text);
+enum zbl_menu_action menu_cli_failed(struct zbl_menu *menu, const char *reason);
+
+/* The names of the disks' table and the words of its lists, in boot-menu-disks.c. */
+int menu_disks_ready(const struct zbl_menu *menu);
+int menu_disks_path(struct zbl_ok_text word);
+struct zbl_ok_text menu_disks_short(const struct zbl_menu *menu, struct zbl_ok_text word, char *room, size_t size);
+int menu_disks_device(struct zbl_menu *menu, struct zbl_ok_text value, struct menu_text *why);
+int menu_disks_other(const struct menu_system *system);
+int menu_disks_name(const struct zbl_menu *menu, const struct menu_system *system, struct menu_text *text);
+unsigned menu_disks_marked(const struct zbl_menu *menu);
+int menu_disks_partitions(struct zbl_menu *menu, struct zbl_ok_text argument, struct menu_text *why);
+int menu_disks_directory(struct zbl_menu *menu, struct zbl_ok_text argument, struct menu_text *why);
+void menu_disks_row(const struct zbl_menu *menu, const struct zbl_menu_directory_item *item, struct menu_text *text);
+int menu_disks_end(const struct zbl_menu *menu, enum zbl_menu_directory_end end, struct menu_text *text);
+int menu_disks_letter(const struct zbl_menu *menu, char letter, struct menu_text *text);
+
+/* What a word given before the options of boot names. */
+enum menu_env_word {
+	MENU_ENV_WORD_DEVICE = 0,
+	MENU_ENV_WORD_FILE,
+	MENU_ENV_WORD_BOTH
+};
+
+/*
+ * The settings by their names on the command line, in boot-menu-env.c.
+ *
+ * Those that choose return 0 and write why when they cannot; a refusal of a
+ * line changed by hand is already shown, and why stays empty then.
+ */
+int menu_env_disks_wanted(const struct zbl_menu *menu, struct zbl_ok_text word);
+int menu_env_disk_shaped(struct zbl_ok_text word);
+enum menu_env_word menu_env_boot_word(const struct zbl_menu *menu, struct zbl_ok_text word, struct zbl_ok_text *device, struct zbl_ok_text *file);
+int menu_env_device(struct zbl_menu *menu, struct zbl_ok_text value, struct menu_text *why);
+int menu_env_file(struct zbl_menu *menu, struct zbl_ok_text value, struct menu_text *why);
+int menu_env_data(struct zbl_menu *menu, struct zbl_ok_text value, struct menu_text *why);
+int menu_env_option(struct zbl_menu *menu, const char *token, size_t length, struct menu_text *why);
+int menu_env_set(struct zbl_menu *menu, struct zbl_ok_text name, struct zbl_ok_text value, struct menu_text *why);
+int menu_env_default(struct zbl_menu *menu, struct zbl_ok_text name, struct menu_text *why);
+int menu_env_get(struct zbl_menu *menu, struct zbl_ok_text name, struct menu_text *value);
+int menu_env_row(struct zbl_menu *menu, unsigned index, char *row, size_t size);
+int menu_env_file_row(struct zbl_menu *menu, const char *part, unsigned index, char *row, size_t size);
 
 #endif
