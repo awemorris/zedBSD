@@ -65,7 +65,9 @@ static int surface_worklet_shown;
 /* The names of the audio worklet, which wait for their own environment variable as well. */
 static const char *const surface_worklet_names[] = {
 	"Worklet",
-	"AudioWorklet"
+	"AudioWorklet",
+	"AudioWorkletNode",
+	"AudioParamMap"
 };
 
 /*

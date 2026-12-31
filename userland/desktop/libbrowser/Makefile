@@ -23,7 +23,7 @@ LIBBROWSER_IMAGE_DATA := \
 	/usr/share/licenses/browser/Public-Suffix-List-MPL-2.0=userland/base/licenses/browser/Public-Suffix-List-MPL-2.0 \
 	/usr/share/licenses/browser/+LICENSE=userland/base/licenses/browser/+LICENSE
 
-$(eval $(call USERLAND_PACKAGE,libbrowser,libbrowser,x86_64,n,library,$(LIBBROWSER_SOURCES) $(LIBBROWSER_WEBGL_SOURCES),y,desktop,desktop/libbrowser,desktop/libegl desktop/libglesv2 desktop/libwoff desktop/libbrotli desktop/libtruetype desktop/libvulkan desktop/libmedia desktop/libjpeg desktop/libpng base/libz desktop/libgif desktop/libwebp base/libssl base/libcrypto,,shared-library,$(LIBBROWSER_IMAGE_DATA),include/libc/browser/browser.h include/libc/browser/storage.h,usr/lib))
+$(eval $(call USERLAND_PACKAGE,libbrowser,libbrowser,x86_64,n,library,$(LIBBROWSER_SOURCES) $(LIBBROWSER_WEBGL_SOURCES),y,desktop,desktop/libbrowser,desktop/libegl desktop/libglesv2 desktop/libwoff desktop/libbrotli base/libzstd desktop/libtruetype desktop/libvulkan desktop/libmedia desktop/libjpeg desktop/libpng base/libz desktop/libgif desktop/libwebp base/libssl base/libcrypto,,shared-library,$(LIBBROWSER_IMAGE_DATA),include/libc/browser/browser.h include/libc/browser/storage.h,usr/lib))
 
 ifndef TOPLEVEL_BUILD
 # The heap the engine's objects were built with (LIBBROWSER_HEAP): all of them are built again for the other one, for their structures differ.

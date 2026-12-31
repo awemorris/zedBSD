@@ -196,6 +196,11 @@ static void test_cut_twice(struct fm_app *app);
 static void clipboard_put(unsigned mode, const char *source);
 static int clipboard_holds(unsigned mode, const char *source);
 static void test_release_looking(struct kl_text *text);
+static void test_release_asking(struct kl_text *text);
+static void test_drop_changes(struct fm_app *app);
+static void change_drop(struct fm_app *app, const char *source, const char *here);
+static void test_drop_again(struct fm_app *app);
+static void test_taken_late(struct fm_app *app);
 static void *gate_open_soon(void *argument);
 static int wait_question(struct fm_app *app);
 static int asked_about(const struct fm_app *app, const char *name);
@@ -303,6 +308,9 @@ main(
 	test_names_merge(&app);
 	test_cut_names(&app);
 	test_cut_twice(&app);
+	test_drop_changes(&app);
+	test_drop_again(&app);
+	test_taken_late(&app);
 	test_noted_once();
 
 	/* The window closes while a folder is being read; then the folder answers. */
@@ -322,6 +330,9 @@ main(
 
 	/* The window closes while the names are being looked at. */
 	test_release_looking(&text);
+
+	/* The window closes while it asks about a name, and while an answer is carried out. */
+	test_release_asking(&text);
 
 	/* The threads of any reading finish, and the fonts go. */
 	usleep(300000U);
@@ -2690,6 +2701,313 @@ test_release_looking(
 	check("close looking: the old item stays", file_size(made) == TEST_OLD);
 	check("close looking: the sources stay", file_size(source) == TEST_BIG && file_size(second) == TEST_BIG);
 	check("close looking: the window's thread makes no call on the folder", gate_window_calls == 0U);
+	fm_mounts_set(NULL, 0U);
+}
+
+/* Drops one source on a folder that has its name, and waits for the question about it. */
+static void
+change_drop(
+	struct fm_app *app,
+	const char *source,
+	const char *here)
+{
+	int came;
+
+	drop_start(app, source, here);
+	came = wait_question(app);
+	check("change: asked about the taken name", came);
+}
+
+/*
+ * The other side changes while the card asks about a taken name: what the
+ * answer then meets is not lost.  What is replaced can be brought back, a
+ * source that went leaves the destination alone, and a name taken in the
+ * meantime is not written over.
+ */
+static void
+test_drop_changes(
+	struct fm_app *app)
+{
+	char folder_source[FM_PATH_MAX];
+	char gone_source[FM_PATH_MAX];
+	char lost_source[FM_PATH_MAX];
+	char lost_aside[FM_PATH_MAX];
+	char tree[FM_PATH_MAX];
+	char tree_inner[FM_PATH_MAX];
+	char first[FM_PATH_MAX];
+	char second[FM_PATH_MAX];
+	char here[FM_PATH_MAX];
+	char made[FM_PATH_MAX];
+	char made_inner[FM_PATH_MAX];
+	char aside[FM_PATH_MAX];
+	char kept[FM_PATH_MAX];
+	char *paths[2];
+	int recorded;
+	int came;
+	int error;
+
+	snprintf(here, sizeof(here), "%s/change-here", test_fast);
+	make_folder(here);
+	gate_open();
+	mount_slow();
+	go_folder(app, test_fast);
+	settle(app);
+
+	/* The file asked about becomes a folder with a file in it: Replace keeps the folder where Undo finds it. */
+	snprintf(folder_source, sizeof(folder_source), "%s/change-a", gate_slow);
+	snprintf(made, sizeof(made), "%s/change-here/change-a", test_fast);
+	snprintf(made_inner, sizeof(made_inner), "%s/change-here/change-a/inner", test_fast);
+	snprintf(aside, sizeof(aside), "%s/change-here/change-a.aside", test_fast);
+	make_lines(folder_source, TEST_BIG);
+	make_lines(made, TEST_OLD);
+	change_drop(app, folder_source, here);
+	error = rename(made, aside);
+	check("change: the file is moved away", error == 0);
+	make_folder(made);
+	make_lines(made_inner, TEST_OLD);
+	recorded = app->undo.undo_count;
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	drop_finish(app);
+	check("folder in the way: the source arrives", file_size(made) == TEST_BIG);
+	check("folder in the way: it can be undone", app->undo.undo_count == recorded + 1);
+	fm_action_undo(app, 0);
+	drop_finish(app);
+	check("folder in the way: undone, the folder and its file are back", file_size(made_inner) == TEST_OLD);
+	check("folder in the way: the source stays", file_size(folder_source) == TEST_BIG);
+
+	/* The item asked about goes: Replace puts the source under its name. */
+	snprintf(gone_source, sizeof(gone_source), "%s/change-b", gate_slow);
+	snprintf(made, sizeof(made), "%s/change-here/change-b", test_fast);
+	snprintf(aside, sizeof(aside), "%s/change-here/change-b.aside", test_fast);
+	make_lines(gone_source, TEST_BIG);
+	make_lines(made, TEST_OLD);
+	change_drop(app, gone_source, here);
+	error = rename(made, aside);
+	check("change: the item is moved away", error == 0);
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	drop_finish(app);
+	check("item gone: the source arrives under its name", file_size(made) == TEST_BIG);
+	check("item gone: what was moved away is untouched", file_size(aside) == TEST_OLD);
+
+	/* The source goes: Replace leaves the destination as it is. */
+	snprintf(lost_source, sizeof(lost_source), "%s/change-c", gate_slow);
+	snprintf(lost_aside, sizeof(lost_aside), "%s/change-c.aside", gate_slow);
+	snprintf(made, sizeof(made), "%s/change-here/change-c", test_fast);
+	make_lines(lost_source, TEST_BIG);
+	make_lines(made, TEST_OLD);
+	change_drop(app, lost_source, here);
+	error = rename(lost_source, lost_aside);
+	check("change: the source is moved away", error == 0);
+	recorded = app->undo.undo_count;
+	app->message[0] = '\0';
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	drop_finish(app);
+	check("source gone: the destination keeps its item", file_size(made) == TEST_OLD);
+	check("source gone: the window says it could not", strstr(app->message, "Couldn't") != NULL);
+	check("source gone: nothing to undo", app->undo.undo_count == recorded);
+
+	/* A folder offered a merge becomes a file: Merge keeps both. */
+	snprintf(tree, sizeof(tree), "%s/change-d", gate_slow);
+	snprintf(tree_inner, sizeof(tree_inner), "%s/change-d/inner", gate_slow);
+	snprintf(made, sizeof(made), "%s/change-here/change-d", test_fast);
+	snprintf(made_inner, sizeof(made_inner), "%s/change-here/change-d/inner", test_fast);
+	snprintf(aside, sizeof(aside), "%s/change-here/change-d.aside", test_fast);
+	snprintf(kept, sizeof(kept), "%s/change-here/change-d 2/inner", test_fast);
+	make_folder(tree);
+	make_lines(tree_inner, TEST_BIG);
+	make_folder(made);
+	make_lines(made_inner, TEST_OLD);
+	change_drop(app, tree, here);
+	error = rename(made, aside);
+	check("change: the folder is moved away", error == 0);
+	make_lines(made, TEST_OLD);
+	fm_action_collision(app, FM_COLLISION_MERGE);
+	drop_finish(app);
+	check("merge onto a file: the file is left alone", file_size(made) == TEST_OLD);
+	check("merge onto a file: the folder arrives under another name", file_size(kept) == TEST_BIG);
+
+	/* A name free when looked at is taken while the card asks about another: it is asked about, not written over. */
+	snprintf(first, sizeof(first), "%s/change-p", gate_slow);
+	snprintf(second, sizeof(second), "%s/change-q", gate_slow);
+	snprintf(made, sizeof(made), "%s/change-here/change-p", test_fast);
+	snprintf(made_inner, sizeof(made_inner), "%s/change-here/change-q", test_fast);
+	make_lines(first, TEST_BIG);
+	make_lines(second, TEST_BIG);
+	make_lines(made, TEST_OLD);
+	paths[0] = first;
+	paths[1] = second;
+	app->drop_operation = FM_TASK_DROP;
+	snprintf(app->drop_folder, sizeof(app->drop_folder), "%s", here);
+	fm_drop_perform(app, paths, 2U);
+	came = wait_question(app);
+	check("taken during the card: the first is asked about", came && asked_about(app, "change-p"));
+	make_lines(made_inner, TEST_OLD);
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	came = wait_question(app);
+	check("taken during the card: the new name is asked about", came && asked_about(app, "change-q"));
+	fm_action_collision(app, FM_COLLISION_SKIP);
+	drop_finish(app);
+	check("taken during the card: the answered one arrives", file_size(made) == TEST_BIG);
+	check("taken during the card: the new item is left alone", file_size(made_inner) == TEST_OLD);
+
+	go_folder(app, test_fast);
+	settle(app);
+	fm_mounts_set(NULL, 0U);
+}
+
+/* The same item dropped again while its folder is silent: whatever order the two take, the item replaced can be brought back. */
+static void
+test_drop_again(
+	struct fm_app *app)
+{
+	char source[FM_PATH_MAX];
+	char here[FM_PATH_MAX];
+	char made[FM_PATH_MAX];
+	int recorded;
+	int turn;
+	int round;
+
+	snprintf(source, sizeof(source), "%s/again", gate_slow);
+	snprintf(here, sizeof(here), "%s/again-here", test_fast);
+	snprintf(made, sizeof(made), "%s/again-here/again", test_fast);
+	make_folder(here);
+	gate_open();
+	make_lines(source, TEST_BIG);
+	make_lines(made, TEST_OLD);
+	mount_slow();
+	go_folder(app, test_fast);
+	settle(app);
+	recorded = app->undo.undo_count;
+
+	gate_close();
+	drop_start(app, source, here);
+	drop_start(app, source, here);
+	gate_open();
+
+	/* Every question that comes is answered with Replace. */
+	for (turn = 0; turn < 1000 && (app->task_count > 0 || app->collision_task != NULL); turn++) {
+		tick(app, 1U);
+		if (app->dialog == FM_DIALOG_COLLISION)
+			fm_action_collision(app, FM_COLLISION_REPLACE);
+		usleep(2000U);
+	}
+	check("again: both end", app->task_count == 0 && app->collision_task == NULL);
+	check("again: the item arrives, and the source stays", file_size(made) == TEST_BIG && file_size(source) == TEST_BIG);
+
+	/* Undone as far as it goes, the item first replaced is back. */
+	for (round = 0; round < 2 && app->undo.undo_count > recorded; round++) {
+		fm_action_undo(app, 0);
+		drop_finish(app);
+	}
+	check("again: undone, the replaced item is back", file_size(made) == TEST_OLD);
+
+	go_folder(app, test_fast);
+	settle(app);
+	fm_mounts_set(NULL, 0U);
+}
+
+/* A name taken after the look, while the operation waits its turn: both are kept. */
+static void
+test_taken_late(
+	struct fm_app *app)
+{
+	char big[FM_PATH_MAX];
+	char late[FM_PATH_MAX];
+	char here[FM_PATH_MAX];
+	char made[FM_PATH_MAX];
+	char kept[FM_PATH_MAX];
+	int turn;
+
+	snprintf(big, sizeof(big), "%s/late-big", gate_slow);
+	snprintf(late, sizeof(late), "%s/late-one", gate_slow);
+	snprintf(here, sizeof(here), "%s/late-here", test_fast);
+	snprintf(made, sizeof(made), "%s/late-here/late-one", test_fast);
+	snprintf(kept, sizeof(kept), "%s/late-here/late-one 2", test_fast);
+	make_folder(here);
+	gate_open();
+	make_lines(big, TEST_BIG);
+	make_lines(late, TEST_BIG);
+	mount_slow();
+	go_folder(app, test_fast);
+	settle(app);
+
+	/* The first copy stands at a read; the second is looked at and waits behind it. */
+	read_hold(1);
+	drop_start(app, big, here);
+	tick(app, 1U);
+	read_wait_held();
+	drop_start(app, late, here);
+	for (turn = 0; turn < 500 && app->collision_task != NULL; turn++) {
+		tick(app, 1U);
+		usleep(2000U);
+	}
+	check("late: looked at and waiting", app->collision_task == NULL && app->task_count == 2 && app->dialog == FM_DIALOG_NONE);
+	make_lines(made, TEST_OLD);
+	read_let_go(0);
+	drop_finish(app);
+	check("late: the item that came meanwhile is left alone", file_size(made) == TEST_OLD);
+	check("late: the source arrives under another name", file_size(kept) == TEST_BIG);
+
+	go_folder(app, test_fast);
+	settle(app);
+	fm_mounts_set(NULL, 0U);
+}
+
+/* Closing the window while it asks about a name, and while the folder an answer merges is read: nothing is moved. */
+static void
+test_release_asking(
+	struct kl_text *text)
+{
+	static struct fm_app app;
+	char source[FM_PATH_MAX];
+	char inner[FM_PATH_MAX];
+	char here[FM_PATH_MAX];
+	char folder[FM_PATH_MAX];
+	char made[FM_PATH_MAX];
+	pthread_t opener;
+	int came;
+
+	snprintf(source, sizeof(source), "%s/asking-dir", gate_slow);
+	snprintf(inner, sizeof(inner), "%s/asking-dir/inner", gate_slow);
+	snprintf(here, sizeof(here), "%s/asking-here", test_fast);
+	snprintf(folder, sizeof(folder), "%s/asking-here/asking-dir", test_fast);
+	snprintf(made, sizeof(made), "%s/asking-here/asking-dir/inner", test_fast);
+	make_folder(here);
+	make_folder(folder);
+	gate_open();
+	make_folder(source);
+	make_lines(inner, TEST_BIG);
+	make_lines(made, TEST_OLD);
+	mount_slow();
+
+	/* While the card asks. */
+	start_app(&app, text, test_fast);
+	settle(&app);
+	drop_start(&app, source, here);
+	came = wait_question(&app);
+	check("close asking: the folder is asked about", came);
+	gate_reset_calls();
+	fm_app_release(&app);
+	check("close asking: the old item stays", file_size(made) == TEST_OLD);
+	check("close asking: the source stays", file_size(inner) == TEST_BIG);
+	check("close asking: the window's thread makes no call on the folder", gate_window_calls == 0U);
+
+	/* While the folder is read for the merge. */
+	start_app(&app, text, test_fast);
+	settle(&app);
+	drop_start(&app, source, here);
+	came = wait_question(&app);
+	check("close merging: the folder is asked about", came);
+	gate_close();
+	fm_action_collision(&app, FM_COLLISION_MERGE);
+	check("close merging: the folder is being read", app.collision_look != NULL);
+	gate_reset_calls();
+	pthread_create(&opener, NULL, gate_open_soon, NULL);
+	fm_app_release(&app);
+	pthread_join(opener, NULL);
+	check("close merging: the old item stays", file_size(made) == TEST_OLD);
+	check("close merging: the source stays", file_size(inner) == TEST_BIG);
+	check("close merging: the window's thread makes no call on the folder", gate_window_calls == 0U);
 	fm_mounts_set(NULL, 0U);
 }
 

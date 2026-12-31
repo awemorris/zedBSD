@@ -57,8 +57,11 @@
 /* The most registers a frame of raw numbers has, which a 16-bit number names. */
 #define VM_RAW_REGISTERS_MAX	65535U
 
-/* The most parameters and results a function has of each kind. */
-#define VM_RAW_VALUES_MAX	1000U
+/*
+ * The most parameters and results a function has of each kind.  A module
+ * allows 1,000 values, and a v128 takes two numbers.
+ */
+#define VM_RAW_VALUES_MAX	2000U
 
 /*
  * What a call takes and gives: parameters and results that are numbers, then
@@ -94,6 +97,9 @@ enum vm_raw_op {
 	VM_RAW_OP_COUNT
 };
 #undef VM_RAW_OPERATION
+
+/* The first operation of the vector group (vm/raw-vector.c), which ends before the host's. */
+#define VM_RAW_VECTOR_FIRST	VM_RAW_V128_MOVE
 
 /* The first operation of the host's group, which every operation after it is of. */
 #define VM_RAW_HOST_FIRST	VM_RAW_MEMORY_GROW
@@ -182,7 +188,7 @@ struct vm_raw_instance {
 	const struct vm_raw_host *host;
 	/* Never NULL: vm_raw_no_memory for none. */
 	struct vm_raw_memory *memory;
-	/* Where each global's 64 bits are; NULL at a global of references. */
+	/* Where each global's 64 bits are; NULL at a global of references.  A global of a v128 is two words in a row. */
 	uint64_t **globals;
 	/* VM_VALUE_EMPTY until the host filled it. */
 	vm_value *functions;

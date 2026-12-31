@@ -275,6 +275,22 @@ wasm_api_throw(
 }
 
 /*
+ * Reports why a value a script gives is no exception's reference: scripts see
+ * none, so every value is refused, a null as a nullable type.
+ */
+const char *
+wasm_api_exception_refusal(
+	vm_value value)
+{
+	/* A null is told apart. */
+	if (value == VM_VALUE_NULL)
+		return "invalid type (ref null exn)";
+
+	/* Succeeded: the reason for any other value. */
+	return "invalid type (ref exn)";
+}
+
+/*
  * Asks the host whether the realm may compile a module from bytes, as a
  * Content-Security-Policy may forbid.  who heads the message of the refusal.
  * It may collect.  Returns 0, VM_THROWN with the CompileError the host threw,

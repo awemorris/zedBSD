@@ -87,6 +87,8 @@ webgl_context_create(
 	made->version = version;
 	made->egl = EGL_NO_CONTEXT;
 	made->flying = -1;
+	made->colours = 1U;
+	made->back_drawn = 1;
 	context_used_mark(made);
 	webgl_arrays_init(made);
 	error = webgl_present_init(made);
@@ -683,7 +685,8 @@ context_device_ask(
 		{ "GL_OES_texture_half_float", WEBGL_DEVICE_HALF },
 		{ "GL_OES_texture_half_float_linear", WEBGL_DEVICE_HALF_LINEAR },
 		{ "GL_EXT_color_buffer_half_float", WEBGL_DEVICE_COLOR_HALF },
-		{ "GL_EXT_float_blend", WEBGL_DEVICE_FLOAT_BLEND }
+		{ "GL_EXT_float_blend", WEBGL_DEVICE_FLOAT_BLEND },
+		{ "GL_ZEDBSD_independent_blend", WEBGL_DEVICE_INDEPENDENT_BLEND }
 	};
 	const char *extensions;
 	size_t index;
@@ -748,6 +751,8 @@ context_limits_ask(
 	struct webgl_context *context)
 {
 	struct webgl_limits *limits;
+	GLint attachments;
+	GLint buffers;
 	GLint64 largest;
 
 	limits = &context->limits;
@@ -784,6 +789,16 @@ context_limits_ask(
 		glGetInteger64v(GL_MAX_ELEMENT_INDEX, &largest);
 	if (largest > 0 && largest < (GLint64)UINT32_MAX)
 		limits->largest_index = (uint32_t)largest;
+
+	/* The colours WEBGL_draw_buffers may give: both of the device's counts, at most the places a framebuffer has. */
+	if (context->three) {
+		attachments = 0;
+		buffers = 0;
+		glGetIntegerv(GL_MAX_COLOR_ATTACHMENTS, &attachments);
+		glGetIntegerv(GL_MAX_DRAW_BUFFERS, &buffers);
+		limits->draw_buffers = context_limit_most(attachments, buffers);
+		limits->draw_buffers = context_limit_most(limits->draw_buffers, (GLint)WEBGL_COLOURS);
+	}
 
 	/* The bindings have a fixed number of places. */
 	limits->vertex_attributes = context_limit_most(limits->vertex_attributes, WEBGL_UNITS);

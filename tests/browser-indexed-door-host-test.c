@@ -784,7 +784,7 @@ inspect_end(
 	struct engine_window *window)
 {
 	engine_rig_gate(rig, 0);
-	CHECK(expect_failed(window, GATE_NUMBER, WB_IDB_FAILURE_UNKNOWN));
+	CHECK(expect_failed(window, GATE_NUMBER, WB_IDB_FAILURE_NONE));
 }
 
 /*
@@ -1152,8 +1152,8 @@ test_databases(void)
 		send_request(&window, WB_IDB_REQUEST_DATABASES, 2, 0, NULL, 0);
 		send_request(&window, WB_IDB_REQUEST_ESTIMATE, 3, 0, NULL, 0);
 		engine_rig_gate(&rig, 0);
-		CHECK(expect_failed(&window, GATE_NUMBER, WB_IDB_FAILURE_UNKNOWN));
-		CHECK(expect_failed(&window, 3, WB_IDB_FAILURE_UNKNOWN));
+		CHECK(expect_failed(&window, GATE_NUMBER, WB_IDB_FAILURE_NONE));
+		CHECK(expect_failed(&window, 3, WB_IDB_FAILURE_NONE));
 		CHECK(expect_databases(&window, 2, 3, three, three_versions));
 
 		record_name(&rig, "b-", "b", manifest);

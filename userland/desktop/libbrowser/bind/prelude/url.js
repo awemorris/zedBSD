@@ -218,17 +218,15 @@
     static canParse(url, base = undefined) { return !!parseURL(SAFE_STRING(url), base === undefined ? undefined : SAFE_STRING(base)); }
     static parse(url, base = undefined) { try { return new URL(url, base); } catch (e) { return null; } }
     static createObjectURL(object) {
-      var url, bytes, record = null;
+      var url, blob, record = null;
       if (arguments.length < 1) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': 1 argument required, but only 0 present.");
-      if (!(g.Blob && object instanceof g.Blob) && !(g.MediaSource && object instanceof g.MediaSource)) {
+      blob = native.shared.blobRecord(object);
+      if (blob === null && !(g.MediaSource && object instanceof g.MediaSource)) {
         throw new TypeError("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.");
       }
       url = 'blob:' + native.origin() + '/' + objectUuid();
-      if (g.Blob && object instanceof g.Blob) {
-        // The record is made before either table is filled, and the bytes are read once.
-        bytes = object._bytes;
-        record = ArrayBuffer.isView(bytes) ? [bytes, SAFE_STRING(object._type)] : null;
-      }
+      // The record is made before either table is filled.
+      if (blob !== null) record = [blob.bytes, blob.type];
       objectUrls.set(url, object);
       if (record !== null) {
         objectUrlBlobs[url] = record;

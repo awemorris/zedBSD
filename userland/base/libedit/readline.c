@@ -99,7 +99,7 @@ struct edit_line {
  */
 struct vi_state {
 	int command;			/* 1 in command mode, 0 in insert mode */
-	int escape;			/* 1 after ESC, 2 after ESC [ */
+	int escape;			/* 1 when the byte before was ESC */
 	unsigned replace_count;		/* characters r replaces; 0 when r is not waiting */
 	unsigned count;			/* the count typed so far; 0 for none */
 	unsigned operator_count;	/* the count typed before the waiting operator */
@@ -269,6 +269,8 @@ static int write_pending(void);
 static enum line_result emacs_key(const struct edit_line *edit, unsigned char byte);
 static enum edit_key control_key(unsigned char byte);
 static enum edit_key escape_key(void);
+static enum edit_key sequence_key(unsigned char introducer);
+static int sequence_byte(unsigned char *byte);
 static int emacs_edit_key(const struct edit_line *edit, enum edit_key key);
 static int replace_line(char **line, size_t *capacity, size_t *length, size_t *point, const char *replacement);
 static int grow(char **line, size_t *capacity, size_t need);
@@ -301,7 +303,7 @@ static void complete_free(char **matches);
 static void write_bell(void);
 static void vi_begin_line(void);
 static enum line_result vi_key(const struct edit_line *edit, unsigned char byte);
-static unsigned char vi_arrow(unsigned char letter);
+static unsigned char vi_arrow(enum edit_key key);
 static enum line_result vi_insert_key(const struct edit_line *edit, unsigned char byte);
 static enum line_result vi_command_key(const struct edit_line *edit, unsigned char byte);
 static enum line_result vi_edit_command(const struct edit_line *edit, unsigned char byte, unsigned count);
@@ -921,26 +923,75 @@ static enum edit_key
 escape_key(
 	void)
 {
+	enum edit_key key;
 	unsigned char byte;
-	ssize_t received;
+	int received;
+
+	/* The byte after the escape tells what follows; another escape (Alt with a key) starts over. */
+	do {
+		received = sequence_byte(&byte);
+		if (!received)
+			return EDIT_NONE;
+	} while (byte == 0x1bU);
 
 	/* Alt+Backspace (ESC DEL or ESC BS) kills the word before the cursor. */
-	received = read(STDIN_FILENO, &byte, 1);
-	if (received != 1)
-		return EDIT_NONE;
 	if (byte == 0x7fU || byte == 0x08U)
 		return EDIT_KILL_WORD;
 
-	/* A sequence the keys send starts with ESC [. */
-	if (byte != '[')
+	/* Any other key is the one its sequence names. */
+	key = sequence_key(byte);
+	return key;
+}
+
+/*
+ * Reads the rest of a key's sequence after its ESC and the byte after that,
+ * and returns the editing key it names, or EDIT_NONE for any other key.
+ *
+ * The sequence is read to its end whether the editor knows it or not, so
+ * none of it is taken for text or for a command.
+ */
+static enum edit_key
+sequence_key(
+	unsigned char introducer)
+{
+	unsigned char byte;
+	unsigned char parameter;
+	unsigned count;
+	int received;
+
+	/* ESC O and one more byte is a function key, F1 to F4 on most terminals. */
+	if (introducer == 'O')
+		(void)sequence_byte(&byte);
+
+	/* Only ESC [ starts a longer sequence, the one the editing keys send. */
+	if (introducer != '[')
 		return EDIT_NONE;
 
-	/* The letter or digit after the bracket names the key. */
-	received = read(STDIN_FILENO, &byte, 1);
-	if (received != 1)
+	/* Reads the parameters, keeping the last byte of them, up to the byte that ends the sequence. */
+	parameter = 0;
+	byte = 0;
+	for (count = 0; ; count++) {
+		received = sequence_byte(&byte);
+		if (!received)
+			return EDIT_NONE;
+
+		/* Any byte outside the range of the parameters ends the sequence. */
+		if (byte < 0x20U || byte > 0x3fU)
+			break;
+
+		/* Delete is told by its only parameter. */
+		parameter = byte;
+	}
+
+	/* Delete is ESC [ 3 ~. */
+	if (count == 1U && parameter == '3' && byte == '~')
+		return EDIT_DELETE;
+
+	/* The editor knows no other key with parameters. */
+	if (count != 0)
 		return EDIT_NONE;
 
-	/* The arrows, Home and End, and the 3 that starts Delete (ESC [ 3 ~). */
+	/* The arrows, Home and End, and the F1 to F5 of the console of Linux, which take one more byte. */
 	switch (byte) {
 	case 'A':
 		return EDIT_UP;
@@ -954,19 +1005,35 @@ escape_key(
 		return EDIT_HOME;
 	case 'F':
 		return EDIT_END;
-	case '3':
+	case '[':
+		(void)sequence_byte(&byte);
 		break;
 	default:
-		return EDIT_NONE;
+		break;
 	}
 
-	/* Delete ends with a tilde. */
-	received = read(STDIN_FILENO, &byte, 1);
-	if (received != 1 || byte != '~')
-		return EDIT_NONE;
+	/* The editor does not know the key. */
+	return EDIT_NONE;
+}
 
-	/* Succeeded: Delete. */
-	return EDIT_DELETE;
+/* Reads the next byte of a key's sequence; returns 0 at the end of the input. */
+static int
+sequence_byte(
+	unsigned char *byte)
+{
+	ssize_t received;
+
+	/* A signal does not cut a sequence short. */
+	do {
+		received = read(STDIN_FILENO, byte, 1);
+	} while (received < 0 && errno == EINTR);
+
+	/* The end of the input, or a failed read. */
+	if (received != 1)
+		return 0;
+
+	/* Succeeded. */
+	return 1;
 }
 
 /* Returns where the word before a position starts for emacs backward-kill-word. */
@@ -2096,6 +2163,7 @@ vi_key(
 	unsigned char byte)
 {
 	enum line_result result;
+	enum edit_key key;
 
 	/* Enter completes the line in either mode. */
 	if (byte == '\r' || byte == '\n')
@@ -2109,22 +2177,16 @@ vi_key(
 	if (byte == 4 && *edit->length == 0)
 		return LINE_END;
 
-	/* ESC [ is the start of an arrow key. */
-	if (vi_state.escape == 1 && byte == '[') {
-		vi_state.escape = 2;
-		return LINE_CONTINUE;
-	}
-
-	/* The arrow key's letter becomes the command that moves the same way. */
-	if (vi_state.escape == 2) {
+	/* ESC [ and ESC O start a key's sequence, and an arrow becomes the command that moves the same way. */
+	if (vi_state.escape && (byte == '[' || byte == 'O')) {
 		vi_state.escape = 0;
-		vi_state.command = 1;
-		byte = vi_arrow(byte);
+		key = sequence_key(byte);
+		byte = vi_arrow(key);
 		if (byte == 0)
 			return LINE_CONTINUE;
 	}
 
-	/* Any other byte ends an escape sequence. */
+	/* Any other byte after an ESC stands for itself. */
 	vi_state.escape = 0;
 
 	/* Insert mode takes text, command mode takes commands. */
@@ -2145,20 +2207,20 @@ vi_key(
 	return result;
 }
 
-/* Translates the letter of an arrow key to a vi command, or to 0. */
+/* Translates an arrow key to a vi command, and any other key to 0. */
 static unsigned char
 vi_arrow(
-	unsigned char letter)
+	enum edit_key key)
 {
 	/* Up and down walk the history; right and left move the cursor. */
-	switch (letter) {
-	case 'A':
+	switch (key) {
+	case EDIT_UP:
 		return 'k';
-	case 'B':
+	case EDIT_DOWN:
 		return 'j';
-	case 'C':
+	case EDIT_RIGHT:
 		return 'l';
-	case 'D':
+	case EDIT_LEFT:
 		return 'h';
 	default:
 		break;

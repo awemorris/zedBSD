@@ -49,6 +49,8 @@
   "userland/desktop/libpdf/cjk-table.inc": "libpdf",
   "userland/desktop/libbrotli/dictionary.c": "libbrotli",
   "userland/desktop/libbrotli/brotli.c": "libbrotli",
+  "userland/base/libzstd/block.c": "libzstd",
+  "userland/base/libzstd/literals.c": "libzstd",
   "userland/desktop/website/psl-table.c": "keiland",
   "userland/base/noct/": "zedbsd",
   "userland/desktop/ime/dict/": "zedbsd",

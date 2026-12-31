@@ -17,6 +17,7 @@ browser=${BROWSER:-$root/build/browser-linux/bin/browser}
 if [ -n "${1:-}" ]; then
 	work=$1
 	mkdir -p "$work" || exit 1
+	work=$(cd -- "$work" && pwd) || exit 1
 else
 	mkdir -p "$root/build/tmp" || exit 1
 	work=$(mktemp -d "$root/build/tmp/browser-clone-types.XXXXXX") || exit 1
@@ -539,15 +540,22 @@ function runPorts(xwin, done) {
     document.body.append(child);
   }
   var steps = [onePage, sameOriginFrame, ownWindow, frameWindow, moved, waiting, own, replaced];
+  var current = null, watch = null;
+  // A step whose message never arrives is reported, not waited for.  The time is long enough for a heap that collects all the
+  // time (VM_GC_MOVE=64 VM_GC_BODIES=1), under which a step takes seconds; the timer goes with the last step.
+  function stopped() {
+    fail('steps', 'stopped-in-' + current.name);
+    steps = null;
+    done(failures);
+  }
   (function next() {
-    var step = steps.shift();
-    if (!step) { done(failures); return; }
-    step(next);
+    if (steps === null) return;
+    clearTimeout(watch);
+    current = steps.shift();
+    if (!current) { done(failures); return; }
+    watch = setTimeout(stopped, 20000);
+    current(next);
   })();
-  // A step whose message never arrives is reported, not waited for.
-  setTimeout(function () {
-    if (steps.length !== 0) { fail('steps', 'stopped-before-' + steps[0].name); steps = []; done(failures); }
-  }, 3000);
 }
 
 var frame = document.createElement('iframe');
@@ -717,7 +725,7 @@ thread.start()
 env = os.environ.copy()
 env["BROWSER_WORKER"] = "1"
 proc = subprocess.run(
-    ["timeout", "60", browser, "--run", "--async", "--threads", "--settle-ms=5000",
+    ["timeout", "90", browser, "--run", "--async", "--threads", "--settle-ms=60000",
      f"http://127.0.0.1:{port}/index.html"],
     env=env, capture_output=True, text=True
 )

@@ -115,7 +115,7 @@ enum {
 /* The commands, by their first word. */
 static const char *const run_commands[] = {
 	"file", "reset", "module", "alias", "register", "invalid", "instance", "inline",
-	"unlinkable", "uninstantiable", "return", "trap", "exhaust", "run"
+	"unlinkable", "uninstantiable", "return", "trap", "exhaust", "exception", "run"
 };
 
 enum {
@@ -132,6 +132,7 @@ enum {
 	RUN_RETURN,
 	RUN_TRAP,
 	RUN_EXHAUST,
+	RUN_EXCEPTION,
 	RUN_RUN,
 	RUN_COMMAND_COUNT
 };
@@ -481,17 +482,26 @@ read_module(
 	return status;
 }
 
-/* The name of the error thrown, which is cleared. */
+/* The name of the error thrown, or "exception" for an exception of a tag; the thrown value is cleared. */
 static void
 thrown_name(
 	char *name,
 	size_t room)
 {
+	struct wasm_exception *exception;
 	struct wb_buffer buffer;
 	vm_value result;
 	vm_key key;
 	int is_string;
 	int status;
+
+	/* An exception of a tag has no name of its own. */
+	exception = wasm_exception_of_object(run_realm->exception);
+	if (exception != NULL) {
+		snprintf(name, room, "exception");
+		run_realm->exception = VM_VALUE_UNDEFINED;
+		return;
+	}
 
 	/* The exception's name property. */
 	snprintf(name, room, "?");
@@ -1387,6 +1397,8 @@ command(
 	wanted = "RangeError";
 	if (which == RUN_TRAP)
 		wanted = "RuntimeError";
+	if (which == RUN_EXCEPTION)
+		wanted = "exception";
 	same = strcmp(error, wanted);
 	passed = state == RUN_FAILED && same == 0;
 	if (state == RUN_OK)

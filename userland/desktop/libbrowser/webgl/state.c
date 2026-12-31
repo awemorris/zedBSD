@@ -40,6 +40,7 @@ static GLfloat state_clamp(GLfloat value);
 static GLboolean state_boolean(GLboolean value);
 static int state_nonzero(GLint value);
 static void state_restore_bindings(struct webgl_context *context);
+static void state_back_give(const struct webgl_context *context, GLenum buffer);
 
 /*
  * Gives a context's state the values a new OpenGL ES context has; the
@@ -204,6 +205,10 @@ webgl_state_layer_begin(
 	webgl_error_gather(context);
 	if (context->three)
 		glDisable(GL_RASTERIZER_DISCARD);
+
+	/* The layer draws into the drawing buffer whatever the page's draw buffer of it is. */
+	if (!context->back_drawn)
+		state_back_give(context, GL_COLOR_ATTACHMENT0);
 }
 
 /*
@@ -214,6 +219,9 @@ void
 webgl_state_layer_end(
 	struct webgl_context *context)
 {
+	/* The page's draw buffer of the drawing buffer, which a new one does not have yet. */
+	if (!context->back_drawn)
+		state_back_give(context, GL_NONE);
 	webgl_state_restore(context);
 	(void)webgl_gl_failed();
 }
@@ -1118,6 +1126,16 @@ state_capability(
 		glEnable(capability);
 	else
 		glDisable(capability);
+}
+
+/* Gives the drawing buffer's framebuffer object its draw buffer, COLOR_ATTACHMENT0 or NONE, and leaves it bound. */
+static void
+state_back_give(
+	const struct webgl_context *context,
+	GLenum buffer)
+{
+	glBindFramebuffer(GL_FRAMEBUFFER, context->drawbuffer.framebuffer);
+	glDrawBuffers(1, &buffer);
 }
 
 /* Binds what the page has bound: its program, its array buffer, the first unit's 2D texture, its renderbuffer and its framebuffer or the drawing buffer. */

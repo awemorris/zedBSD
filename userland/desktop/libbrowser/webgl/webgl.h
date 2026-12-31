@@ -68,6 +68,7 @@ enum webgl_extension {
 	WEBGL_EXT_COLOR_HALF_FLOAT,
 	WEBGL_EXT_FLOAT_BLEND,
 	WEBGL_EXT_DEPTH_TEXTURE,
+	WEBGL_EXT_DRAW_BUFFERS,
 	WEBGL_EXTENSIONS
 };
 
@@ -509,6 +510,8 @@ GLenum webgl_check_framebuffer_status(struct webgl_context *context, GLenum targ
 void webgl_framebuffer_texture_2d(struct webgl_context *context, GLenum target, GLenum attachment, GLenum face, struct webgl_object *texture, GLint level);
 void webgl_framebuffer_renderbuffer(struct webgl_context *context, GLenum target, GLenum attachment, GLenum renderbuffer_target, struct webgl_object *renderbuffer);
 void webgl_get_framebuffer_attachment_parameter(struct webgl_context *context, GLenum target, GLenum attachment, GLenum parameter, struct webgl_value *value);
+/* drawBuffersWEBGL: function is the WebGL name the page called, count how many list has. */
+void webgl_draw_buffers(struct webgl_context *context, const char *function, const GLenum *list, GLsizei count);
 struct webgl_object *webgl_create_renderbuffer(struct webgl_context *context);
 void webgl_delete_renderbuffer(struct webgl_context *context, struct webgl_object *renderbuffer);
 int webgl_is_renderbuffer(struct webgl_context *context, const struct webgl_object *renderbuffer);

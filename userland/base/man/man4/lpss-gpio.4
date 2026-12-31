@@ -20,19 +20,23 @@ where the controller allows, an interrupt.
 There is no general GPIO interface for programs; the only user is
 .BR i2c-hid (4).
 .PP
-The driver has no table of pads of its own.
+On the chipsets of the Tiger Lake LP register layout (the ACPI identifiers
+INTC1055 and INT34C5) the driver has no table of pads of its own.
 The firmware's namespace (see
 .BR acpi (4))
 holds a table of the pad groups of the chipset, with the offset of each
 group's configuration registers, and the base address of the chipset's
 sideband space; the address of a pad's configuration register is worked out
 from them.
+The firmware of Meteor Lake-P (INTC105E and INTC1083) has no such table, so
+for it the driver has a table of the groups of its own: each community of
+pads is one of the memory ranges that the controller's resources list, and
+the community itself says where its pads' configuration registers start.
 The address is checked against the memory ranges that the controller's
 resources list before it is mapped, and a pad that lies outside them is refused.
 .PP
 The interrupt of a pad is supported for the controllers whose ACPI identifier is
-INTC1055 or INT34C5, which have the register layout of the Tiger Lake LP
-family.
+INTC1055, INT34C5, INTC105E or INTC1083.
 A controller of another family is refused an interrupt, and the user has to
 look at the level of its pad instead.
 When the interrupt is used, the driver takes the interrupt line of the
@@ -45,8 +49,14 @@ A line that fires 200 times in a row with no pad to explain it is given up, and
 the users watch their pads again.
 .SH DIAGNOSTICS
 .TP
-.BI "intel-gpio: pin " n " interrupts through irq " irq
-A pad was given an interrupt.
+.BI "intel-gpio: pin " n " interrupts through irq " irq " (DW0 " value )
+A pad was given an interrupt; the value is its configuration register.
+.TP
+.BI "intel-gpio: pin " n ": no group table (" error )
+The pad groups of the controller could not be read, so the pad is not found.
+.TP
+.BI "intel-gpio: pin " n " is in no group of " controller
+No group of the controller holds the pin.
 .TP
 .BI "intel-gpio: pin " n "'s configuration " address " is outside " controller
 The address worked out for the pad is not in the controller's memory.
@@ -57,12 +67,15 @@ The interrupt line could not be taken.
 .BI "intel-gpio: irq " irq " fired for no pad " n " times in a row; given up"
 The line is not used any more.
 .TP
-.BI "intel-gpio: " name " cannot be read (" error "); only the driver's pads are watched"
-The firmware's table of groups or the base of the sideband space is not
-available.
+.BI "intel-gpio: the pad groups cannot be read (" error "); only the driver's pads are watched"
+The interrupts of the other pads cannot be turned off.
+.TP
+.B "intel-gpio: no memory for the pad groups; only the driver's pads are watched"
+The same, for want of memory.
 .SH BUGS
 The driver finds only the pads that an ACPI resource names.
-The interrupt works only on the Tiger Lake LP register layout.
+The interrupt works only on the Tiger Lake LP and Meteor Lake-P register
+layouts.
 .SH SEE ALSO
 .BR i2c-hid (4),
 .BR lpss-i2c (4),

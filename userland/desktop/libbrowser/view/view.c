@@ -9277,8 +9277,8 @@ view_make_page(
 
 /*
  * Tells whether a view with a window is to keep the display list over the
- * scrolls that only move the boxes staying with the viewport:
- * BROWSER_PAINT_FOLLOW=on, read once; any other value, and none, is off.
+ * scrolls that only move the boxes staying with the viewport: it is, unless
+ * BROWSER_PAINT_FOLLOW=off (read once) asks for a painting at each of them.
  */
 static int
 view_paint_follow_asked(
@@ -9292,10 +9292,10 @@ view_paint_follow_asked(
 	made = portable_atomic_load(&asked, PORTABLE_RELAXED);
 	if (made >= 0)
 		return made;
-	made = 0;
+	made = 1;
 	value = getenv("BROWSER_PAINT_FOLLOW");
-	if (value != NULL && strcmp(value, "on") == 0)
-		made = 1;
+	if (value != NULL && strcmp(value, "off") == 0)
+		made = 0;
 	portable_atomic_store(&asked, made, PORTABLE_RELAXED);
 	return made;
 }

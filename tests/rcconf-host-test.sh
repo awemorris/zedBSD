@@ -14,4 +14,4 @@ timeout 300 cc -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
 	tests/rcconf-host-test.c userland/base/service/rcconf.c userland/base/service/service-config.c \
 	-o "$work/test" >"$work/build.log" 2>&1 ||
 	{ cat "$work/build.log"; echo "rcconf-host-test: FAIL (does not build)"; exit 1; }
-timeout 60 "$work/test" "$work/rc.conf"
+timeout 60 "$work/test" "$work" userland/base/etc/rc.conf userland/base/etc/defaults/rc.conf
