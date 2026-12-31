@@ -101,9 +101,6 @@ static uint64_t scene_next_lineage = 1U;
 /* The deepest frames committed apart inside one another a drawing resolves. */
 #define SCENE_FRAME_DEPTH	8
 
-/* The most runs painted again a scene holds (past it, the page is painted whole, which holds none). */
-#define SCENE_REGIONS_MAX	64U
-
 /* The items a run of a list takes before it ends where the clips and groups are as at its start, and the groups deep inside one another it follows. */
 #define SCENE_SPAN_ITEMS	64U
 #define SCENE_SPAN_DEPTH	16
@@ -1484,7 +1481,7 @@ scene_item_repainted(
  * Has a scene hold the runs painted again that its items point into: those of
  * old that no run of painted covers whole (all of them when painted is NULL),
  * then painted's (repainted tells where they start).  Reports 0, EAGAIN past
- * SCENE_REGIONS_MAX, or ENOMEM.
+ * PAINT_REGIONS_MAX, or ENOMEM.
  */
 static int
 scene_regions_take(
@@ -1525,7 +1522,7 @@ scene_regions_take(
 		if (region->backdrops)
 			scene->backdrops = 1;
 	}
-	if (scene->regions.count > SCENE_REGIONS_MAX)
+	if (scene->regions.count > PAINT_REGIONS_MAX)
 		return EAGAIN;
 
 	/* Succeeded: the scene holds them. */
