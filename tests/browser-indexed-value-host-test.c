@@ -4829,6 +4829,103 @@ test_view_keys(void)
 	wb_buffer_release(&buf);
 }
 
+/*
+ * multiEntry drops its repeats while it is still gathering, and the first of two
+ * equal keys is kept however far apart in the array they stand.
+ */
+static void
+test_multi_entry_repeats(void)
+{
+	static unsigned char body[100000];
+	struct wb_buffer buf;
+	struct wb_buffer want;
+	struct wb_idb_key_list keys;
+	double minus_zero;
+	size_t i;
+	int zeros_first;
+	int st;
+	int err;
+
+	/*
+	 * [-0, [-0], [buffer], [the buffer] 15 times, 0, [0], [the buffer] 24
+	 * times], and the same with the two zeros changing places.  The arrays
+	 * round the one buffer make enough repeated bytes for them to be dropped
+	 * several times on the way, both before and after the later zeros.
+	 */
+	minus_zero = double_from_bits(UINT64_C(0x8000000000000000));
+	memset(body, 1, sizeof(body));
+	for (zeros_first = 0; zeros_first < 2; zeros_first++) {
+		wb_buffer_init(&buf);
+		(void)put_begin(&buf);
+		(void)put_ascii(&buf, "a");
+		(void)put_number(&buf, 44.0);
+		(void)put_ascii(&buf, "d");
+		(void)put_number(&buf, zeros_first != 0 ? 0.0 : minus_zero);
+		(void)put_ascii(&buf, "a");
+		(void)put_number(&buf, 1.0);
+		(void)put_ascii(&buf, "d");
+		(void)put_number(&buf, zeros_first != 0 ? 0.0 : minus_zero);
+		(void)put_ascii(&buf, "a");
+		(void)put_number(&buf, 1.0);
+		(void)put_ascii(&buf, "X");
+		(void)put_bytes(&buf, body, sizeof(body));
+		for (i = 0; i < 39U; i++) {
+			/* The later zeros stand among the wrappers. */
+			if (i == 15U) {
+				(void)put_ascii(&buf, "d");
+				(void)put_number(&buf, zeros_first != 0 ? minus_zero : 0.0);
+				(void)put_ascii(&buf, "a");
+				(void)put_number(&buf, 1.0);
+				(void)put_ascii(&buf, "d");
+				(void)put_number(&buf, zeros_first != 0 ? minus_zero : 0.0);
+			}
+
+			(void)put_ascii(&buf, "a");
+			(void)put_number(&buf, 1.0);
+			(void)put_ascii(&buf, "r");
+			(void)put_number(&buf, 3.0);
+		}
+
+		/* The key of [buffer]: an array holding binary of ones, each written as itself plus one. */
+		wb_buffer_init(&want);
+		(void)wb_buffer_append_byte(&want, 0x50U);
+		(void)wb_buffer_append_byte(&want, 0x40U);
+		for (i = 0; i < sizeof(body); i++)
+			(void)wb_buffer_append_byte(&want, 0x02U);
+		(void)wb_buffer_append_byte(&want, 0x00U);
+		(void)wb_buffer_append_byte(&want, 0x00U);
+
+		wb_idb_key_list_init(&keys);
+		st = -1;
+		err = eval_path_ascii(&buf, "", 1, NULL, &keys, &st);
+		check(err == 0 && st == WB_IDB_KEY_FOUND && keys.count == 3U, "multiEntry repeats leave three keys");
+		if (err == 0 && keys.count == 3U) {
+			check(row_bytes_are(keys.items[0].key.data, keys.items[0].key.length, "108000000000000000") &&
+			      row_bytes_are(keys.items[1].key.data, keys.items[1].key.length, "5010800000000000000000"),
+			      "multiEntry repeats leave the zero and the array of zero");
+			check(keys.items[2].key.length == want.length &&
+			      memcmp(keys.items[2].key.data, want.data, want.length) == 0,
+			      "multiEntry repeats leave the array of the buffer once");
+		}
+
+		if (err == 0 && keys.count == 3U && zeros_first == 0) {
+			check(keys.items[0].minus_zero &&
+			      row_bytes_are(keys.items[0].original.data, keys.items[0].original.length, "107fffffffffffffff") &&
+			      keys.items[1].minus_zero &&
+			      row_bytes_are(keys.items[1].original.data, keys.items[1].original.length, "50107fffffffffffffff00"),
+			      "multiEntry keeps a -0 the array held first");
+		} else if (err == 0 && keys.count == 3U) {
+			check(!keys.items[0].minus_zero && keys.items[0].original.data == NULL &&
+			      !keys.items[1].minus_zero && keys.items[1].original.data == NULL,
+			      "multiEntry keeps a 0 the array held first");
+		}
+
+		wb_idb_key_list_release(&keys);
+		wb_buffer_release(&want);
+		wb_buffer_release(&buf);
+	}
+}
+
 /* Injected keys holding -0 keep it, alone, as an array and over multiEntry. */
 static void
 test_injected_minus_zero(void)
@@ -5085,6 +5182,7 @@ test_table(void)
 	test_view_keys();
 	test_key_rows();
 	test_distinct_elements();
+	test_multi_entry_repeats();
 	test_injected_minus_zero();
 	test_key_size_edge();
 	test_value_ceilings();
@@ -5616,6 +5714,76 @@ test_multi_entry_cost(void)
 	check_multi_cost(&buf, 0U, "multiEntry over 4,000 references to an array that is no key");
 	wb_buffer_release(&buf);
 }
+
+/*
+ * One large buffer inside each of 1,000 separate arrays makes 1,000 equal keys.
+ * What is held at any one time must stay near what the one distinct key needs:
+ * within 64 times the value plus 64 KiB.
+ */
+static void
+test_multi_entry_held(void)
+{
+	static unsigned char body[500000];
+	struct wb_buffer buf;
+	struct wb_idb_value val;
+	struct wb_idb_key_list keys;
+	struct wb_idb_path_string path;
+	struct wb_idb_key_path kpath;
+	size_t before;
+	size_t peak;
+	size_t total;
+	size_t cap;
+	size_t i;
+	int st;
+	int err;
+
+	/* [[buffer], [the same buffer] 999 times]. */
+	memset(body, 0, sizeof(body));
+	wb_buffer_init(&buf);
+	(void)put_begin(&buf);
+	(void)put_ascii(&buf, "a");
+	(void)put_number(&buf, 1000.0);
+	(void)put_ascii(&buf, "a");
+	(void)put_number(&buf, 1.0);
+	(void)put_ascii(&buf, "X");
+	(void)put_bytes(&buf, body, sizeof(body));
+	for (i = 1; i < 1000U; i++) {
+		(void)put_ascii(&buf, "a");
+		(void)put_number(&buf, 1.0);
+		(void)put_ascii(&buf, "r");
+		(void)put_number(&buf, 2.0);
+	}
+
+	/* Evaluates the root with multiEntry while the allocator counts. */
+	path.units = NULL;
+	path.length = 0;
+	kpath.items = &path;
+	kpath.count = 1U;
+	kpath.is_sequence = 0;
+	kpath.multi_entry = 1;
+	err = wb_idb_value_open(buf.data, buf.length, &val);
+	check(err == 0, "open 1,000 wrappers of one buffer");
+	if (err != 0) {
+		wb_buffer_release(&buf);
+		return;
+	}
+
+	wb_idb_key_list_init(&keys);
+	before = alloc_live_bytes;
+	alloc_reset(0U);
+	err = wb_idb_value_keys(&val, &kpath, NULL, &keys, &st);
+	peak = alloc_peak_bytes - before;
+	total = alloc_total_bytes;
+	alloc_pause();
+	cap = buf.length * 64U + 65536U;
+	printf("info: 1,000 wrappers of one buffer: input=%zu, held at most=%zu, cap=%zu, allocated in all=%zu\n",
+	       buf.length, peak, cap, total);
+	check(err == 0 && st == WB_IDB_KEY_FOUND && keys.count == 1U, "1,000 wrappers of one buffer give one key");
+	check(peak <= cap, "1,000 wrappers of one buffer hold within the cap");
+	wb_idb_key_list_release(&keys);
+	wb_idb_value_close(&val);
+	wb_buffer_release(&buf);
+}
 #endif
 
 int
@@ -5647,6 +5815,7 @@ main(
 	test_grammar_fuzz();
 	test_depth_and_oom(&golden);
 	test_multi_entry_cost();
+	test_multi_entry_held();
 #else
 	test_key_order();
 	test_key_roundtrip();

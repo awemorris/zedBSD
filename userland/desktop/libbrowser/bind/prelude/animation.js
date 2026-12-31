@@ -102,14 +102,85 @@
       if (text === null) throw new SAFE_TYPE_ERROR('The easing is not valid');
       return text;
     }
+    // ---- keyframe offsets with a timeline range name (https://drafts.csswg.org/scroll-animations-1/#named-range-keyframes):
+    // the list keeps one as a record of the name and the fraction of that part, marked here; the others are numbers.
+    var rangedOffsets = new SAFE_WEAK_SET();
+    function timelinesOn() { return typeof native.timelinesEnabled === 'function' && native.timelinesEnabled(); }
+    function rangedRecord(name, fraction) {
+      var record = { __proto__: null, r: name, p: fraction };
+      KE_ADD(rangedOffsets, record);
+      return record;
+    }
+    // The percentage a numeric value stands for, a sum's too; null for another.
+    function percentOf(value) {
+      var percent = native.timelinePercent(value), values, total, part, i;
+      if (percent !== null) return percent;
+      if (typeof g.CSSMathNegate === 'function' && value instanceof g.CSSMathNegate) {
+        part = percentOf(value.value);
+        return part === null ? null : -part;
+      }
+      if (typeof g.CSSMathSum !== 'function' || !(value instanceof g.CSSMathSum)) return null;
+      values = value.values;
+      total = 0;
+      for (i = 0; i < values.length; i++) {
+        part = percentOf(values[i]);
+        if (part === null) return null;
+        total += part;
+      }
+      return total;
+    }
+    // The offset a script gave a keyframe as the list keeps it: a number from 0 to 1 (also from a percentage or a text), or
+    // a range name's record from {rangeName, offset} or "name percentage".  Anything else throws.
+    function offsetIn(v) {
+      var number = NaN, name, value, percent = null, text, parts, i;
+      if (v === undefined || v === null || KE_HAS(rangedOffsets, v)) return v;
+      if (typeof v === 'number') number = v;
+      else if (v instanceof g.CSSNumericValue) {
+        percent = percentOf(v);
+        if (percent !== null) number = percent / 100;
+      } else if (typeof v === 'object') {
+        name = '' + v.rangeName;
+        value = v.offset;
+        if (value instanceof g.CSSNumericValue) percent = percentOf(value);
+        for (i = 2; i < RANGE_NAMES.length; i++) if (RANGE_NAMES[i] === name && percent !== null) return rangedRecord(name, percent / 100);
+        throw new SAFE_TYPE_ERROR('not a keyframe offset');
+      } else {
+        text = ('' + v).trim();
+        if (numRe().exec(text) !== null) number = +text;
+        else {
+          parts = native.parseRange(text);
+          if (parts !== null && parts[0] !== 0 && parts[2] > 0) percent = percentOf(numericOf(STRING_SLICE(text, parts[1], parts[2])));
+          if (percent !== null && parts[0] > 1) return rangedRecord(RANGE_NAMES[parts[0]], percent / 100);
+          if (percent !== null) number = percent / 100;
+        }
+      }
+      if (!(number >= 0 && number <= 1)) throw new SAFE_TYPE_ERROR('not a keyframe offset');
+      return number;
+    }
+    // Whether a list of keyframes has one with a range name.
+    function hasRanged(frames) {
+      var i;
+      for (i = 0; i < frames.length; i++) if (frames[i] && KE_HAS(rangedOffsets, frames[i].offset)) return true;
+      return false;
+    }
+    // Puts entries {offset} in the order of their offsets, those of one offset as they were.
+    function sortByOffset(list) {
+      var i, j, item;
+      for (i = 1; i < list.length; i++) {
+        item = list[i];
+        for (j = i; j > 0 && list[j - 1].offset > item.offset; j--) list[j] = list[j - 1];
+        list[j] = item;
+      }
+    }
     // A copy of the keyframes a script gave (a list, or one object of value lists by property); none is an empty list.
     function keyframesFrom(frames) {
-      var out, i, list;
+      var out, i, list, ranges = timelinesOn();
       if (frames === null || frames === undefined) return [];
       if (IS_ARRAY(frames)) {
         out = [];
         for (i = 0; i < frames.length; i++) {
           out[out.length] = OBJECT_ASSIGN({}, frames[i]);
+          if (ranges && out[i].offset !== undefined) out[i].offset = offsetIn(out[i].offset);
           if (out[i].easing !== undefined) out[i].easing = keyframeEasing(out[i].easing);
         }
         return out;
@@ -139,7 +210,13 @@
         }
       }
       list = memberList(source.offset);
-      for (i = 0; i < out.length && i < list.length; i++) if (list[i] !== null) out[i].offset = +list[i];
+      // Every offset given is checked, those without a keyframe too.
+      if (timelinesOn()) {
+        for (i = 0; i < list.length; i++) list[i] = offsetIn(list[i]);
+        for (i = 0; i < out.length && i < list.length; i++) if (list[i] !== null) out[i].offset = list[i];
+      } else {
+        for (i = 0; i < out.length && i < list.length; i++) if (list[i] !== null) out[i].offset = +list[i];
+      }
       list = memberList(source.easing);
       for (i = 0; i < list.length; i++) list[i] = keyframeEasing(list[i]);
       for (i = 0; list.length > 0 && i < out.length; i++) out[i].easing = list[i % list.length];
@@ -199,6 +276,8 @@
         if (!source && target !== null && !isElement(target)) throw new SAFE_TYPE_ERROR('The target is not an Element');
         hidden(this, '_target', source ? source._target : target);
         hidden(this, '_keyframes', keyframesFrom(source ? source._keyframes : keyframes));
+        // Whether a keyframe has a range name, whose offset moves with the timeline.
+        hidden(this, '_named', hasRanged(this._keyframes));
         hidden(this, '_timing', source ? copyTiming(source._timing) : timingFrom(options, NO_TIMING));
         hidden(this, '_composite', source ? source._composite : o.composite === undefined ? 'replace' : String(o.composite));
         hidden(this, '_pseudo', source ? source._pseudo : o.pseudoElement === undefined || o.pseudoElement === null ? null : String(o.pseudoElement));
@@ -217,14 +296,22 @@
       get composite() { return this._composite; }
       set composite(v) { this._composite = String(v); if (this._anim) nativeSync(this._anim); }
       get iterationComposite() { return 'replace'; }
-      setKeyframes(keyframes) { this._keyframes = keyframesFrom(keyframes); if (this._anim) nativeSync(this._anim); }
+      setKeyframes(keyframes) {
+        this._keyframes = keyframesFrom(keyframes);
+        this._named = hasRanged(this._keyframes);
+        if (this._anim) nativeSync(this._anim);
+      }
       // The keyframes as computed ones: in order, each with its offset (null if not given), computed offset, easing and composite.
       getKeyframes() {
-        var frames = this._keyframes, offsets = computedOffsets(frames);
+        var frames = this._keyframes, offsets = computedOffsets(frames), anim = this._anim;
         return frames.map(function (f, i) {
-          var k = { offset: f.offset === undefined ? null : f.offset, easing: f.easing || 'linear', composite: f.composite || 'auto' };
+          var o = f.offset, k = { offset: o === undefined ? null : o, easing: f.easing || 'linear', composite: f.composite || 'auto' };
           Object.keys(f).forEach(function (p) { if (!OBJECT_HAS_OWN(k, p)) k[p] = String(f[p]); });
           k.computedOffset = offsets[i];
+          if (KE_HAS(rangedOffsets, o)) {
+            k.offset = { rangeName: o.r, offset: native.timelineUnit('percent', o.p * 100) };
+            k.computedOffset = anim ? rangedOffset(anim, o) : null;
+          }
           return k;
         });
       }
@@ -568,6 +655,29 @@
         if (offset === null) return end ? 100 : 0;
       }
       return (from + offset - low) / (high - low) * 100;
+    }
+    // The computed offset of a range name's keyframe, a part of the animation's range on its timeline (below 0 and past 1
+    // outside it); null on the document's timeline, an inactive one or a range of no length.
+    function rangedOffset(anim, record) {
+      var s, at;
+      if (!isProgress(anim)) return null;
+      s = rangeSample(anim._timeline);
+      if (s === null) return null;
+      rangeRefresh(anim);
+      at = rangeAt(anim._timeline, s, { __proto__: null, name: record.r, text: '', percent: record.p * 100, px: null }, false);
+      return anim._re > anim._rs ? (at * 1000 - anim._rs) / (anim._re - anim._rs) : null;
+    }
+    // The computed offsets of an animation's keyframes with those of the range names placed (null where they cannot be).
+    function resolvedOffsets(anim) {
+      var frames = anim._keyframes, offsets = computedOffsets(frames), i;
+      for (i = 0; i < frames.length; i++) if (frames[i] && KE_HAS(rangedOffsets, frames[i].offset)) offsets[i] = rangedOffset(anim, frames[i].offset);
+      return offsets;
+    }
+    // Those of the range names as one text, which changes when one moves.
+    function offsetsKey(anim) {
+      var frames = anim._keyframes, offsets = resolvedOffsets(anim), key = '', i;
+      for (i = 0; i < frames.length; i++) if (frames[i] && KE_HAS(rangedOffsets, frames[i].offset)) key += offsets[i] + ',';
+      return key;
     }
     // Takes an animation's range on its timeline, in thousandths of a percent of it; a start time aligned with the range
     // follows one that moved.  The sample it was taken on is kept, so that it is not computed again at every read.
@@ -966,6 +1076,8 @@
         hidden(this, '_re', PROGRESS_END);
         hidden(this, '_rangeSample', null);
         hidden(this, '_retimed', false);
+        // The computed offsets of the range names that the styles were given.
+        hidden(this, '_offsetsKey', '');
         hidden(this, '_parked', null);
         hidden(this, '_sent', null);
         hidden(this, '_sentEdge', false);
@@ -1492,12 +1604,20 @@
     }
     // The block of an @keyframes rule for an animation's keyframes, for the page's styles: a keyframe at each computed offset with the
     // properties it gives (by their CSS names), its easing and its composite.  A value that would end its declaration is left out.
+    // A keyframe of a range name is written at its computed offset, past the ends too, and left out without one.
     function nativeKeyframes(anim) {
-      var frames = anim._keyframes, list = [], text = '', i, j, f, keys, k, v, offsets = computedOffsets(frames);
-      for (i = 0; i < frames.length; i++) list[list.length] = { offset: offsets[i], f: frames[i] || {} };
+      var frames = anim._keyframes, list = [], text = '', i, j, f, keys, k, v, offsets = resolvedOffsets(anim), named = false;
+      for (i = 0; i < frames.length; i++) {
+        f = frames[i] || {};
+        if (KE_HAS(rangedOffsets, f.offset)) {
+          if (offsets[i] === null) continue;
+          named = true;
+        } else if (!(offsets[i] >= 0 && offsets[i] <= 1)) continue;
+        list[list.length] = { offset: offsets[i], f: f };
+      }
+      if (named) sortByOffset(list);
       for (i = 0; i < list.length; i++) {
         f = list[i].f;
-        if (!(list[i].offset >= 0 && list[i].offset <= 1)) continue;
         text += r4(list[i].offset * 100) + '%{';
         keys = OBJECT_KEYS(f);
         for (j = 0; j < keys.length; j++) {
@@ -1540,6 +1660,7 @@
       native.scriptAnimation(target, anim._nid, nativeKeyframes(anim), d, +t.delay || 0, +t.iterations, NATIVE_DIRECTIONS[t.direction] || 0,
         NATIVE_FILLS[t.fill] || 0, String(t.easing), NATIVE_COMPOSITES[anim._composite] || 0, current,
         anim._hold === null && anim._rate !== 0 && !progress ? 1 : 2, anim._rate);
+      if (anim._effect !== null && anim._effect._named) anim._offsetsKey = offsetsKey(anim);
       anim._shownOn = target;
       written = true;
       // One on a progress timeline is held at its time, which each sample writes anew.
@@ -1553,6 +1674,8 @@
     // changed (the keyframes and timing are not made again).
     function nativeShow(anim) {
       var target = anim._target, current, edge;
+      // A keyframe of a range name moved with the subject or the scroller: the styles take the keyframes again.
+      if (anim._effect !== null && anim._effect._named && offsetsKey(anim) !== anim._offsetsKey) anim._retimed = true;
       if (!sampling || anim._shownOn === null || anim._shownOn !== target || anim._parked !== null || anim._retimed || (current = currentOf(anim)) === null) {
         nativeSync(anim);
         return;
@@ -1709,7 +1832,7 @@
         return r;
       }
       getKeyframes() {
-        var a = this._cssAnim, cs, rule, out = [], i, j, k, rr, style, rawStyle, offs, prop, val, fromVal, toVal, eps, easing, defaultEasing, comp, kf;
+        var a = this._cssAnim, cs, rule, out = [], i, j, k, rr, style, rawStyle, offs, prop, val, fromVal, toVal, eps, easing, defaultEasing, comp, kf, ranged, cssNames;
         if (a._cssKind === 1) {
           prop = camelOf(a._cssProp || '');
           if (a._cssFrom === null && a._serial !== 0 && typeof native.cssTransitionEndpoints === 'function') {
@@ -1740,6 +1863,8 @@
         if (!rule && a._cssPseudo !== null && STRING_INDEX_OF(a._cssPseudo, '::view-transition') === 0 && STRING_INDEX_OF(a._cssName, '-ua-') === 0)
           return viewTransitionFrames(a, defaultEasing);
         if (!rule) return out;
+        ranged = false;
+        cssNames = { __proto__: null };
         for (i = 0; i < rule.cssRules.length; i++) {
           rr = rule.cssRules[i];
           style = rr.style;
@@ -1749,17 +1874,78 @@
           offs = keyframeOffsets(rr.keyText);
           for (k = 0; k < offs.length; k++) {
             kf = { offset: offs[k], easing: easing, composite: comp, computedOffset: offs[k] };
+            if (KE_HAS(rangedOffsets, offs[k])) ranged = true;
             for (j = 0; j < rawStyle.length; j++) {
               prop = rawStyle[j];
               if (prop === 'animation-timing-function' || prop === 'animation-composition') continue;
               kf[camelOf(prop)] = STYLE_VALUE(rawStyle, prop);
+              cssNames[camelOf(prop)] = prop;
             }
             out[out.length] = kf;
           }
         }
+        if (ranged) return cssRangedKeyframes(a, cs, out, cssNames, defaultEasing);
         ARRAY_SORT(out, function (x, y) { return x.computedOffset - y.computedOffset; });
         return out;
       }
+    }
+    // The keyframes of an @keyframes rule with range names, as getKeyframes gives them: those of one offset (and name), easing
+    // and composite are one, at the last one's place; the others go in order of offset, with a neutral keyframe at 0 and 1
+    // for each property no keyframe reaches that end with; then the range names', in the order written.
+    function cssRangedKeyframes(a, cs, frames, cssNames, defaultEasing) {
+      var merged = [], plain = [], named = [], seen = { __proto__: null }, low = { __proto__: null }, high = { __proto__: null };
+      var i, j, f, o, key, keys, first, start, end, at, value, started = false, ended = false;
+      for (i = frames.length - 1; i >= 0; i--) {
+        f = frames[i];
+        o = f.offset;
+        key = (KE_HAS(rangedOffsets, o) ? o.r + ' ' + o.p : '' + o) + '|' + f.easing + '|' + f.composite;
+        first = seen[key];
+        if (first === undefined) {
+          seen[key] = f;
+          merged[merged.length] = f;
+          continue;
+        }
+        keys = OBJECT_KEYS(f);
+        for (j = 0; j < keys.length; j++) if (!OBJECT_HAS_OWN(first, keys[j])) first[keys[j]] = f[keys[j]];
+      }
+      for (i = merged.length - 1; i >= 0; i--) {
+        f = merged[i];
+        o = f.offset;
+        at = o;
+        if (KE_HAS(rangedOffsets, o)) {
+          for (j = 2; RANGE_NAMES[j] !== o.r; j++);
+          at = native.cssKeyframeOffset(a._cssTarget, a._serial, j, o.p * 100);
+          f.offset = { rangeName: o.r, offset: native.timelineUnit('percent', o.p * 100) };
+          f.computedOffset = at;
+          named[named.length] = f;
+        } else plain[plain.length] = f;
+        keys = OBJECT_KEYS(f);
+        for (j = 0; j < keys.length; j++) {
+          key = keys[j];
+          if (cssNames[key] === undefined || at === null) continue;
+          if (low[key] === undefined) low[key] = false;
+          if (at <= 0) low[key] = true;
+          if (at >= 1) high[key] = true;
+        }
+      }
+      start = { offset: 0, computedOffset: 0, easing: defaultEasing, composite: 'replace' };
+      end = { offset: 1, computedOffset: 1, easing: defaultEasing, composite: 'replace' };
+      keys = OBJECT_KEYS(low);
+      native.animationOff(1);
+      try {
+        for (i = 0; i < keys.length; i++) {
+          value = STYLE_VALUE(cs, cssNames[keys[i]]);
+          if (!low[keys[i]]) { start[keys[i]] = value; started = true; }
+          if (!high[keys[i]]) { end[keys[i]] = value; ended = true; }
+        }
+      } finally {
+        native.animationOff(0);
+      }
+      if (started) plain.unshift(start);
+      if (ended) plain.push(end);
+      sortByOffset(plain);
+      for (i = 0; i < named.length; i++) plain.push(named[i]);
+      return plain;
     }
     // The keyframes of a user agent's animation of a view transition pseudo-element, the declarations of each end on a line.
     function viewTransitionFrames(a, easing) {
@@ -2686,28 +2872,43 @@
     function dashOf(name) { return name.replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); }); }
     // The CSS property a keyframe's key names (a custom property's is the key).
     function propertyName(key) { return key === 'cssFloat' ? 'float' : key === 'cssOffset' ? 'offset' : key.charAt(0) === '-' ? key : dashOf(key); }
-    // The keyframes of an animation for a property: [{ offset, value (null for the neutral keyframe) }] in order.
+    // The keyframes of an animation for a property: [{ offset, value (null for the neutral keyframe), src }] in order.  A
+    // range name's keyframe is left out where it has no computed offset.
     function propertyFrames(anim, camel) {
-      var frames = anim._keyframes, list = [], i, n = frames.length, offsets = computedOffsets(frames);
+      var frames = anim._keyframes, list = [], i, n = frames.length, offsets = resolvedOffsets(anim), named = false;
       for (i = 0; i < n; i++) {
         var f = frames[i] || {};
-        list.push({ offset: offsets[i], value: f[camel] === undefined ? null : String(f[camel]) });
+        if (KE_HAS(rangedOffsets, f.offset)) {
+          if (offsets[i] === null) continue;
+          named = true;
+        }
+        list.push({ offset: offsets[i], value: f[camel] === undefined ? null : String(f[camel]), src: f });
       }
+      if (named) sortByOffset(list);
       return list;
     }
-    // The computed offsets of a keyframe list: the ends are 0 and 1 when not given, and the keyframes without one between are spaced evenly.
+    // The computed offsets of a keyframe list: the ends are 0 and 1 when not given, and the keyframes without one between are
+    // spaced evenly.  Those of a range name take no part (null).
     function computedOffsets(frames) {
-      var n = frames.length, offsets = [], i, k, j, from, step;
-      for (i = 0; i < n; i++) offsets.push(frames[i] && frames[i].offset !== undefined && frames[i].offset !== null ? +frames[i].offset : null);
-      if (n > 0 && offsets[0] === null) offsets[0] = n === 1 ? 1 : 0;
-      if (n > 1 && offsets[n - 1] === null) offsets[n - 1] = 1;
+      var offsets = [], plain = [], o, n, i, k, j, from, step;
+      for (i = 0; i < frames.length; i++) {
+        o = frames[i] ? frames[i].offset : undefined;
+        if (KE_HAS(rangedOffsets, o)) offsets.push(null);
+        else {
+          plain.push(i);
+          offsets.push(o === undefined || o === null ? null : +o);
+        }
+      }
+      n = plain.length;
+      if (n > 0 && offsets[plain[0]] === null) offsets[plain[0]] = n === 1 ? 1 : 0;
+      if (n > 1 && offsets[plain[n - 1]] === null) offsets[plain[n - 1]] = 1;
       for (i = 0; i < n; i++) {
-        if (offsets[i] !== null) continue;
+        if (offsets[plain[i]] !== null) continue;
         k = i;
-        while (offsets[k] === null) k++;
-        from = offsets[i - 1];
-        step = (offsets[k] - from) / (k - i + 1);
-        for (j = i; j < k; j++) offsets[j] = from + step * (j - i + 1);
+        while (offsets[plain[k]] === null) k++;
+        from = offsets[plain[i - 1]];
+        step = (offsets[plain[k]] - from) / (k - i + 1);
+        for (j = i; j < k; j++) offsets[plain[j]] = from + step * (j - i + 1);
       }
       return offsets;
     }
@@ -3389,10 +3590,10 @@
     }
     // A script animation's keyframes for one property (propertyFrames' entries, with easing and composite).
     function scriptFrames(anim, camel) {
-      var frames = anim._keyframes, list = propertyFrames(anim, camel), i, out = [], src;
+      var list = propertyFrames(anim, camel), i, out = [], src;
       // propertyFrames keeps every keyframe; the ones without the property are neutral and kept only when an end is needed.
       for (i = 0; i < list.length; i++) {
-        src = frames[i] || {};
+        src = list[i].src;
         if (src[camel] === undefined) continue;
         out.push({ offset: list[i].offset, value: String(src[camel]), easing: src.easing && src.easing !== 'linear' ? src.easing : null, composite: src.composite && src.composite !== 'auto' ? src.composite : null });
       }
@@ -3452,6 +3653,8 @@
     function keyframeOffsets(text) {
       return text.split(',').map(function (s) {
         s = s.trim();
+        var space = STRING_INDEX_OF(s, ' ');
+        if (space > 0) return rangedRecord(STRING_SLICE(s, 0, space), parseFloat(STRING_SLICE(s, space + 1)) / 100);
         return s === 'from' ? 0 : s === 'to' ? 1 : parseFloat(s) / 100;
       });
     }
@@ -3466,7 +3669,9 @@
         easing = style.getPropertyValue('animation-timing-function');
         comp = style.getPropertyValue('animation-composition');
         offs = keyframeOffsets(rr.keyText);
-        for (k = 0; k < offs.length; k++) frames.push({ offset: offs[k], value: v, easing: easing || null, composite: comp || null });
+        // The script's own reading leaves out the range names' keyframes.
+        for (k = 0; k < offs.length; k++)
+          if (!KE_HAS(rangedOffsets, offs[k])) frames.push({ offset: offs[k], value: v, easing: easing || null, composite: comp || null });
       }
       frames.sort(function (a, b) { return a.offset - b.offset; });
       return frames;
