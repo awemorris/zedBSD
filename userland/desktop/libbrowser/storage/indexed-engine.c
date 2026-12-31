@@ -918,49 +918,34 @@ engine_client_left(
 	client->left = 1;
 }
 
-/*
- * Treats every client that is still there as gone, when the engine closes.
- * The list only grows from other threads while the engine is not closing, and
- * loses members only on this one, so a member's next is stable here.
- */
+/* Treats every client that is still there as gone, when the engine closes. */
 static void
 engine_leave_rest(
 	struct wb_idb_engine *engine)
 {
 	struct wb_idb_client *client;
-	struct wb_idb_client *next;
 	struct wb_idb_answer *answers;
-	int stayed;
 
-	wb_mutex_lock(&engine->lock);
-
-	client = engine->clients;
-
-	wb_mutex_unlock(&engine->lock);
-
-	/* Each client that the thread has not seen leave. */
-	for (; client != NULL; client = next) {
+	/* One client a turn, as the list is changed by others under the lock only. */
+	for (;;) {
 		wb_mutex_lock(&engine->lock);
 
-		next = client->next;
-		stayed = 0;
-		answers = NULL;
-
-		/* One that stayed: its ring and answers go as if it had left. */
-		if (client->ended == 0) {
-			answers = engine_detach(client);
-			stayed = 1;
+		for (client = engine->clients; client != NULL; client = client->next) {
+			if (client->ended == 0)
+				break;
 		}
+
+		/* Its ring and answers go as if it had left. */
+		answers = NULL;
+		if (client != NULL)
+			answers = engine_detach(client);
 
 		wb_mutex_unlock(&engine->lock);
 
+		if (client == NULL)
+			return;
 		engine_answers_free(answers);
-
-		/* One whose leave is still on its way is marked when the mail is read. */
-		if (client->left == 0)
-			idb_door_client_left(client);
-		if (stayed != 0)
-			client->left = 1;
+		engine_client_left(client);
 	}
 }
 
