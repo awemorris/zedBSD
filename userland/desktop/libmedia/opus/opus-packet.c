@@ -73,8 +73,10 @@ media_opus_packet_read(
 	unsigned code;
 	int error;
 
-	/* A packet has at least its first byte. */
+	/* An unread packet has no frames. */
 	memset(packet, 0, sizeof(*packet));
+
+	/* A packet has at least its first byte. */
 	if (size == 0U)
 		return EINVAL;
 
@@ -99,10 +101,13 @@ media_opus_packet_read(
 	}
 
 	/* A broken packet has no frames. */
-	if (error != 0)
+	if (error != 0) {
 		packet->count = 0;
+		return error;
+	}
 
-	return error;
+	/* Succeeded: the packet's frames are described. */
+	return 0;
 }
 
 /*
@@ -155,6 +160,8 @@ opus_packet_length(
 	/* The first byte, which alone gives lengths up to 251. */
 	if (*position >= end)
 		return EINVAL;
+
+	/* Takes the first byte. */
 	first = data[*position];
 	(*position)++;
 	if (first < 252U) {
@@ -165,10 +172,13 @@ opus_packet_length(
 	/* A second byte counts fours. */
 	if (*position >= end)
 		return EINVAL;
+
+	/* Takes the second byte. */
 	second = data[*position];
 	(*position)++;
 	*length = (size_t)second * 4U + first;
 
+	/* Succeeded: the length took two bytes. */
 	return 0;
 }
 
@@ -178,11 +188,19 @@ opus_packet_one(
 	size_t size,
 	struct media_opus_packet *packet)
 {
+	int error;
+
 	/* The packet's length is known whether or not the frame is. */
 	packet->samples_total = packet->samples;
 	packet->length[0] = size - 1U;
 
-	return opus_packet_place(packet, 1, 1);
+	/* The frame starts after the first byte. */
+	error = opus_packet_place(packet, 1, 1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the one frame is placed. */
+	return 0;
 }
 
 /* Code 1: two frames of the same length. */
@@ -191,16 +209,26 @@ opus_packet_equal(
 	size_t size,
 	struct media_opus_packet *packet)
 {
+	int error;
+
 	/* The packet's length is known whether or not the frames are. */
 	packet->samples_total = 2U * packet->samples;
 
 	/* The bytes must halve. */
 	if (((size - 1U) % 2U) != 0U)
 		return EINVAL;
+
+	/* Each frame has half of the bytes after the first one. */
 	packet->length[0] = (size - 1U) / 2U;
 	packet->length[1] = packet->length[0];
 
-	return opus_packet_place(packet, 1, 2);
+	/* The frames start after the first byte. */
+	error = opus_packet_place(packet, 1, 2);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: both frames are placed. */
+	return 0;
 }
 
 /* Code 2: two frames, the first one's length written. */
@@ -222,14 +250,21 @@ opus_packet_different(
 	error = opus_packet_length(data, size, &position, &first);
 	if (error != 0)
 		return error;
+
+	/* The first frame must end inside the packet. */
 	if (first > size - position)
 		return EINVAL;
 
 	/* The second frame is what is left. */
 	packet->length[0] = first;
 	packet->length[1] = size - position - first;
+	/* The frames follow the written length. */
+	error = opus_packet_place(packet, position, 2);
+	if (error != 0)
+		return error;
 
-	return opus_packet_place(packet, position, 2);
+	/* Succeeded: both frames are placed. */
+	return 0;
 }
 
 /*
@@ -256,10 +291,14 @@ opus_packet_signaled(
 	/* The frame count byte. */
 	if (size < 2U)
 		return EINVAL;
+
+	/* Takes the count, at least one frame and at most 120 ms of them. */
 	frames = data[1];
 	count = frames & 0x3fU;
 	if (count == 0U || count * packet->samples > OPUS_PACKET_SAMPLES)
 		return EINVAL;
+
+	/* The frames' count gives the packet's length in time. */
 	packet->samples_total = count * packet->samples;
 
 	/* The padding, at the end of the packet. */
@@ -270,20 +309,32 @@ opus_packet_signaled(
 		if (error != 0)
 			return error;
 	}
+
+	/* The frames end where the padding starts. */
 	end = size - padding;
 
 	/* Frames of different lengths: all the lengths but the last are written. */
-	if ((frames & 0x80U) != 0U)
-		return opus_packet_lengths(data, position, end, count, packet);
+	if ((frames & 0x80U) != 0U) {
+		error = opus_packet_lengths(data, position, end, count, packet);
+		return error;
+	}
 
 	/* Frames of one length divide what is left. */
 	if (((end - position) % count) != 0U)
 		return EINVAL;
+
+	/* Each frame has the same share of what is left. */
 	each = (end - position) / count;
 	for (index = 0; index < count; index++)
 		packet->length[index] = each;
 
-	return opus_packet_place(packet, position, count);
+	/* The frames follow the frame count byte and the padding's length. */
+	error = opus_packet_place(packet, position, count);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: every frame is placed. */
+	return 0;
 }
 
 /*
@@ -303,6 +354,8 @@ opus_packet_padding(
 	do {
 		if (*position >= size)
 			return EINVAL;
+
+		/* Takes one byte of the length. */
 		byte = data[*position];
 		(*position)++;
 		if (byte == 255U) {
@@ -316,6 +369,7 @@ opus_packet_padding(
 			return EINVAL;
 	} while (byte == 255U);
 
+	/* Succeeded: the padding's length is known and fits. */
 	return 0;
 }
 
@@ -338,15 +392,25 @@ opus_packet_lengths(
 		error = opus_packet_length(data, end, &position, &packet->length[index]);
 		if (error != 0)
 			return error;
+
+		/* Adds the length to the bytes the written frames take. */
 		sum += packet->length[index];
 	}
 
 	/* They must leave the last frame. */
 	if (sum > end - position)
 		return EINVAL;
+
+	/* The last frame has what the others leave. */
 	packet->length[count - 1U] = end - position - sum;
 
-	return opus_packet_place(packet, position, count);
+	/* The frames follow the written lengths. */
+	error = opus_packet_place(packet, position, count);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: every frame is placed. */
+	return 0;
 }
 
 /*
@@ -361,13 +425,19 @@ opus_packet_place(
 {
 	unsigned index;
 
+	/* Places each frame after the one before it. */
 	for (index = 0; index < count; index++) {
 		if (packet->length[index] > OPUS_FRAME_BYTES)
 			return EINVAL;
+
+		/* The frame starts where the one before it ended. */
 		packet->offset[index] = position;
 		position += packet->length[index];
 	}
+
+	/* The frames are now part of the packet. */
 	packet->count = count;
 
+	/* Succeeded: the count frames are placed. */
 	return 0;
 }

@@ -68,6 +68,13 @@ wgsl_emit(
 	wb_vector_init(&emitter->inputs, sizeof(struct wgsl_io));
 	wb_vector_init(&emitter->outputs, sizeof(struct wgsl_io));
 
+	/* What the overrides make is worked out first; a mistake in it needs no translation. */
+	status = wgsl_override_evaluate(request, &emitter->overridden, why);
+	if (status != 0) {
+		emit_destroy(emitter);
+		return status;
+	}
+
 	/* A step that gives up comes back here. */
 	if (setjmp(emitter->failure) != 0) {
 		status = emit_failed(emitter, why);
@@ -460,7 +467,8 @@ static void
 emit_destroy(
 	struct wgsl_emitter *emitter)
 {
-	/* The vectors, the arena and the emitter itself. */
+	/* The overrides' values, the vectors, the arena and the emitter itself. */
+	wgsl_overridden_release(&emitter->overridden);
 	wb_vector_release(&emitter->inputs);
 	wb_vector_release(&emitter->outputs);
 	glsl_arena_free(&emitter->arena);

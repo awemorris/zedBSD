@@ -204,6 +204,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wgsl/emit-stage.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-expression.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-operator.c \
+	$(LIBBROWSER_DIR)/wgsl/override.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-builtin.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-pack.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-convert.c \
@@ -313,6 +314,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/css/grid-text.c \
 	$(LIBBROWSER_DIR)/css/flex-text.c \
 	$(LIBBROWSER_DIR)/css/anchor.c \
+	$(LIBBROWSER_DIR)/css/math-text.c \
 	$(LIBBROWSER_DIR)/css/gradient.c \
 	$(LIBBROWSER_DIR)/css/color-space.c \
 	$(LIBBROWSER_DIR)/css/atom.c \

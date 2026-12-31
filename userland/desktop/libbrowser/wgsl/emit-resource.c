@@ -93,6 +93,7 @@ resource_workgroup(
 	uint32_t type_id;
 	uint32_t pointer;
 	uint32_t id;
+	uint32_t length;
 	uint64_t bytes;
 
 	/* The variable, of its type in the workgroup's memory, which has no layout to say. */
@@ -106,9 +107,16 @@ resource_workgroup(
 	glsl_words_add(&emitter->module, &emitter->module.globals, SPV_OP_VARIABLE, operands, 3U);
 	emitter->variables[node] = id;
 
-	/* Its size rounded up, added to what the shader takes of the memory. */
+	/* An array an override sizes has no size in its type; the overrides' evaluation has held it below 4 GiB. */
 	store = wgsl_type_at(&emitter->checked->types, found->element);
-	bytes = (uint64_t)store->size + RESOURCE_SHARED_ALIGN - 1U;
+	bytes = store->size;
+	if (store->kind == WGSL_TYPE_ARRAY && store->detail == WGSL_COUNT_OVERRIDE) {
+		length = wgsl_emit_array_length(emitter, found->element);
+		bytes = (uint64_t)length * store->stride;
+	}
+
+	/* Its size rounded up, added to what the shader takes of the memory. */
+	bytes += RESOURCE_SHARED_ALIGN - 1U;
 	bytes -= bytes % RESOURCE_SHARED_ALIGN;
 	emitter->shared += bytes;
 

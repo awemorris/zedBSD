@@ -127,6 +127,7 @@ int mse_buffer_erase(struct mse_buffer *buffer, double start, double end, double
  * the append error (EINVAL from mse_buffer_append; nothing of it is kept).
  */
 void mse_buffer_change_type(struct mse_buffer *buffer);
+
 /*
  * Chooses the container of the bytes appended from now on (a buffer starts
  * with MSE_CONTAINER_MP4).  A container other than the current one replaces

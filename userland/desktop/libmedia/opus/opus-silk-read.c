@@ -117,8 +117,10 @@ media_opus_silk_read(
 	struct opus_silk_header header;
 	struct opus_silk_shape shape;
 
-	/* A 10 ms frame has two subframes; the others are 20 ms frames of four. */
+	/* A layer starts with every value 0. */
 	memset(layer, 0, sizeof(*layer));
+
+	/* A 10 ms frame has two subframes; the others are 20 ms frames of four. */
 	shape.rate = rate;
 	shape.subframes = MEDIA_OPUS_SILK_SUBFRAMES;
 	layer->intervals = milliseconds / 20U;
@@ -131,6 +133,8 @@ media_opus_silk_read(
 	shape.order = MEDIA_OPUS_SILK_ORDER_NARROW;
 	if (rate == 16000U)
 		shape.order = MEDIA_OPUS_SILK_ORDER_WIDE;
+
+	/* Counts the samples of one frame. */
 	shape.samples = (rate / 1000U) * 5U * shape.subframes;
 
 	/* The header bits, the LBRR frames, then the frames of the sound. */
@@ -165,6 +169,8 @@ opus_silk_header_read(
 			flag = media_opus_range_bit(coder, 1);
 			header->activity[channel] |= (unsigned)flag << interval;
 		}
+
+		/* Takes the channel's LBRR bit after its activity bits. */
 		flag = media_opus_range_bit(coder, 1);
 		redundant[channel] = (unsigned)flag;
 	}
@@ -174,11 +180,15 @@ opus_silk_header_read(
 		header->redundant[channel] = redundant[channel];
 		if (redundant[channel] == 0U || intervals == 1U)
 			continue;
+
+		/* Longer frames code a symbol whose bits, plus one, name the intervals. */
 		if (intervals == 2U) {
 			symbol = media_opus_range_symbol(coder, media_opus_silk_lbrr_40, 8);
 		} else {
 			symbol = media_opus_range_symbol(coder, media_opus_silk_lbrr_60, 8);
 		}
+
+		/* Turns the symbol into one bit per interval. */
 		header->redundant[channel] = symbol + 1U;
 	}
 }
@@ -208,6 +218,7 @@ opus_silk_redundant_read(
 	for (channel = 0; channel < channels; channel++)
 		media_opus_silk_history_reset(&spare[channel]);
 
+	/* Reads each interval's LBRR frames, mid before side. */
 	for (interval = 0; interval < layer->intervals; interval++) {
 		bit = 1U << interval;
 		for (channel = 0; channel < channels; channel++) {
@@ -226,9 +237,13 @@ opus_silk_redundant_read(
 			coding.conditional = 0;
 			if (interval > 0U && (header->redundant[channel] & (bit >> 1)) != 0U)
 				coding.conditional = 1;
+
+			/* A frame coded on its own has the LTP scaling symbol. */
 			coding.scaled = 0;
 			if (coding.conditional == 0)
 				coding.scaled = 1;
+
+			/* Reads the frame into a place the regular frames write over. */
 			opus_silk_frame_read(coder, shape, &coding, &spare[channel], &layer->frame[interval][channel]);
 		}
 	}
@@ -257,7 +272,10 @@ opus_silk_regular_read(
 	int side;
 	int side_before;
 
+	/* No side frame came before the first interval. */
 	side_before = 0;
+
+	/* Reads each interval's frames, mid before side. */
 	for (interval = 0; interval < layer->intervals; interval++) {
 		bit = 1U << interval;
 
@@ -287,6 +305,8 @@ opus_silk_regular_read(
 		coding.active = 0;
 		if ((header->activity[0] & bit) != 0U)
 			coding.active = 1;
+
+		/* Reads the mid frame. */
 		opus_silk_frame_read(coder, shape, &coding, &history[0], &layer->frame[interval][0]);
 		if (channels != 2U)
 			continue;
@@ -299,10 +319,16 @@ opus_silk_regular_read(
 			coding.active = 0;
 			if ((header->activity[1] & bit) != 0U)
 				coding.active = 1;
+
+			/* Reads a side frame that has no frame before it as one coded on its own. */
 			if (side_before == 0)
 				coding.conditional = 0;
+
+			/* Reads the side frame. */
 			opus_silk_frame_read(coder, shape, &coding, &history[1], &layer->frame[interval][1]);
 		}
+
+		/* The next interval's side frame follows this one, or its absence. */
 		side_before = side;
 	}
 }
@@ -331,6 +357,8 @@ opus_silk_stereo_read(
 		coarse[which] = media_opus_range_symbol(coder, media_opus_silk_stereo_second, 8);
 		offset[which] = media_opus_range_symbol(coder, media_opus_silk_stereo_third, 8);
 	}
+
+	/* Places each weight in the table from the joint symbol and its low part. */
 	place[0] = coarse[0] + 3U * (first / 5U);
 	place[1] = coarse[1] + 3U * (first % 5U);
 
@@ -375,10 +403,14 @@ opus_silk_frame_read(
 	} else {
 		type = media_opus_range_symbol(coder, media_opus_silk_type_inactive, 8);
 	}
+
+	/* The signal type is the type's high part. */
 	signal = type / 2U;
 	voiced = 0;
 	if (signal == OPUS_SILK_VOICED)
 		voiced = 1;
+
+	/* Keeps whether the frame is voiced for its synthesis. */
 	frame->voiced = voiced;
 
 	/* The gains and the short-term filter. */
@@ -422,6 +454,7 @@ opus_silk_gain_read(
 	unsigned low;
 	unsigned subframe;
 
+	/* Reads each subframe's gain. */
 	for (subframe = 0; subframe < frame->subframes; subframe++) {
 		if (subframe == 0U && conditional == 0) {
 			/* The high three bits by signal type, then the low three. */
@@ -437,11 +470,17 @@ opus_silk_gain_read(
 			least = 2 * delta - 16;
 			if (least > index)
 				index = least;
+
+			/* The index stays in the table of gains from below. */
 			if (index < 0)
 				index = 0;
+
+			/* Keeps the index in the table. */
 			if (index > 63)
 				index = 63;
 		}
+
+		/* Keeps the index for the next change and gives the frame its gain. */
 		history->gain = index;
 		frame->gain[subframe] = media_opus_silk_gain((unsigned)index);
 	}
@@ -477,9 +516,13 @@ opus_silk_lsf_read(
 	wide = 0;
 	if (shape->order == MEDIA_OPUS_SILK_ORDER_WIDE)
 		wide = 1;
+
+	/* Picks the codebook: voiced frames use the second of each width. */
 	kind = 2U * wide;
 	if (voiced != 0)
 		kind++;
+
+	/* Reads the first-stage index. */
 	first = media_opus_range_symbol(coder, media_opus_silk_lsf_first[kind], 8);
 
 	/* The second stage: one index a coefficient, extended at its ends. */
@@ -489,6 +532,8 @@ opus_silk_lsf_read(
 		} else {
 			book = media_opus_silk_lsf_books_nb[first][k];
 		}
+
+		/* Reads the second-stage index, centred on 0. */
 		value = (int)media_opus_range_symbol(coder, media_opus_silk_lsf_second[wide][book], 8) - 4;
 		if (value == -4 || value == 4) {
 			extension = media_opus_range_symbol(coder, media_opus_silk_lsf_extension, 8);
@@ -498,8 +543,12 @@ opus_silk_lsf_read(
 				value += (int)extension;
 			}
 		}
+
+		/* Keeps the coefficient's index. */
 		second[k] = value;
 	}
+
+	/* Makes the LSFs from the two stages. */
 	media_opus_silk_lsf(shape->order, first, second, lsf);
 
 	/* A 20 ms frame may mix the last frame's LSFs into its first half; after a reset it does not. */
@@ -515,12 +564,16 @@ opus_silk_lsf_read(
 	frame->interpolated = 0;
 	if (weight < 4U)
 		frame->interpolated = 1;
+
+	/* A mixed filter for the first half, or the second half's filter. */
 	if (frame->interpolated != 0) {
 		media_opus_silk_interpolate(shape->order, weight, history->lsf, lsf, mixed);
 		media_opus_silk_lpc(shape->order, mixed, frame->lpc[0]);
 	} else {
 		memcpy(frame->lpc[0], frame->lpc[1], sizeof(frame->lpc[0]));
 	}
+
+	/* Keeps the LSFs for the next frame's mixing. */
 	memcpy(history->lsf, lsf, shape->order * sizeof(lsf[0]));
 }
 
@@ -589,11 +642,15 @@ opus_silk_lag_read(
 			absolute = 0;
 		}
 	}
+
+	/* An absolute lag: the high part times the scale, then the low part. */
 	if (absolute != 0) {
 		high = media_opus_range_symbol(coder, media_opus_silk_lag_high, 8);
 		low = media_opus_range_symbol(coder, low_table, 8);
 		lag = (int)high * scale + (int)low + least;
 	}
+
+	/* Keeps the primary lag for the next frame's change. */
 	history->lag = lag;
 
 	/* The contour of this width and length. */
@@ -606,6 +663,8 @@ opus_silk_lag_read(
 	} else {
 		contour_table = media_opus_silk_contour_10;
 	}
+
+	/* Reads the contour and takes its offsets. */
 	contour = media_opus_range_symbol(coder, contour_table, 8);
 	if (shape->rate == 8000U && shape->subframes == MEDIA_OPUS_SILK_SUBFRAMES) {
 		offsets = media_opus_silk_lag_offsets_nb_20[contour];
@@ -622,8 +681,12 @@ opus_silk_lag_read(
 		moved = lag + offsets[subframe];
 		if (moved < least)
 			moved = least;
+
+		/* Limits the lag from above. */
 		if (moved > most)
 			moved = most;
+
+		/* Keeps the subframe's lag. */
 		frame->lag[subframe] = moved;
 	}
 }
@@ -648,6 +711,7 @@ opus_silk_filter_read(
 	unsigned tap;
 	unsigned scale;
 
+	/* Reads the periodicity, which names the codebook. */
 	periodicity = media_opus_range_symbol(coder, media_opus_silk_periodicity, 8);
 	if (periodicity == 0U) {
 		index_table = media_opus_silk_ltp_index_0;
@@ -667,6 +731,8 @@ opus_silk_filter_read(
 		} else {
 			taps = media_opus_silk_ltp_taps_2[entry];
 		}
+
+		/* Copies the filter's taps into the frame. */
 		for (tap = 0; tap < MEDIA_OPUS_SILK_TAPS; tap++)
 			frame->ltp[subframe][tap] = taps[tap];
 	}
@@ -709,12 +775,15 @@ opus_silk_excitation_read(
 	unsigned column;
 	unsigned value;
 
+	/* Counts the shell blocks that cover the frame's samples. */
 	blocks = (shape->samples + OPUS_SILK_BLOCK - 1U) / OPUS_SILK_BLOCK;
 
 	/* The rate level is that of voiced frames or of the others. */
 	kind = 0;
 	if (signal == OPUS_SILK_VOICED)
 		kind = 1;
+
+	/* Reads the rate level. */
 	rate_level = media_opus_range_symbol(coder, media_opus_silk_rate_level[kind], 8);
 
 	/* Every block's pulse count first; each 17 adds one LSB bit. */
@@ -727,8 +796,12 @@ opus_silk_excitation_read(
 			level = OPUS_SILK_ESCAPE_LEVEL;
 			if (bits[block] >= 10U)
 				level = OPUS_SILK_LAST_LEVEL;
+
+			/* Reads the block's pulse count again at the escape's level. */
 			count = media_opus_range_symbol(coder, media_opus_silk_pulse_count[level], 8);
 		}
+
+		/* Keeps the block's pulse count. */
 		pulses[block] = count;
 	}
 
@@ -740,6 +813,8 @@ opus_silk_excitation_read(
 	for (block = 0; block < blocks; block++) {
 		if (bits[block] == 0U)
 			continue;
+
+		/* Takes the block's samples, each with its LSBs. */
 		for (index = block * OPUS_SILK_BLOCK; index < (block + 1U) * OPUS_SILK_BLOCK; index++) {
 			for (bit = 0; bit < bits[block]; bit++) {
 				value = media_opus_range_symbol(coder, media_opus_silk_lsb, 8);
@@ -753,9 +828,13 @@ opus_silk_excitation_read(
 		column = pulses[block];
 		if (column > 6U)
 			column = 6;
+
+		/* Gives each pulse of the block its sign. */
 		for (index = block * OPUS_SILK_BLOCK; index < (block + 1U) * OPUS_SILK_BLOCK; index++) {
 			if (magnitude[index] == 0)
 				continue;
+
+			/* Reads the sign: symbol 0 is negative. */
 			sign = media_opus_range_symbol(coder, media_opus_silk_sign[signal][offset_type][column], 8);
 			if (sign == 0U)
 				magnitude[index] = -magnitude[index];
@@ -785,13 +864,18 @@ opus_silk_excitation_noise(
 	int32_t value;
 	unsigned index;
 
+	/* The noise starts from the frame's seed. */
 	state = seed;
+
+	/* Offsets every sample and takes the noise's sign. */
 	for (index = 0; index < shape->samples; index++) {
 		/* A nonzero sample is moved a little toward 0 and by the offset. */
 		raw = frame->excitation[index];
 		value = raw * 256 + offset;
 		if (raw > 0)
 			value -= 20;
+
+		/* A negative sample is moved up instead. */
 		if (raw < 0)
 			value += 20;
 
@@ -799,6 +883,8 @@ opus_silk_excitation_noise(
 		state = 196314165U * state + 907633515U;
 		if ((state & 0x80000000U) != 0U)
 			value = -value;
+
+		/* Takes the raw sample into the noise and keeps the value. */
 		state += (uint32_t)raw;
 		frame->excitation[index] = value;
 	}
@@ -838,8 +924,12 @@ opus_silk_split(
 		} else {
 			table = media_opus_silk_split_2[pulses - 1U];
 		}
+
+		/* Reads how many of the pulses the left half has. */
 		left = media_opus_range_symbol(coder, table, 8);
 	}
+
+	/* Splits each half in turn. */
 	opus_silk_split(coder, left, size / 2U, magnitude);
 	opus_silk_split(coder, pulses - left, size / 2U, magnitude + size / 2U);
 }
