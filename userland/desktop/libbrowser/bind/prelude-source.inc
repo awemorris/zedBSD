@@ -30936,12 +30936,12 @@ static const char prelude_source_105[] =
 	"    }\n"
 	"  }\n"
 	"  class TextTrackList extends EventTarget {\n"
-	"    constructor(token = undefined) {\n"
+	"    constructor(token = undefined) {\n";
+static const char prelude_source_106[] =
 	"      if (token !== trackToken) throw illegalConstructor('TextTrackList', new.target);\n"
 	"      super();\n"
 	"      WEAK_MAP_SET(numberedStates, this, { items: nodeArray(), n: 0 });\n"
-	"    }\n";
-static const char prelude_source_106[] =
+	"    }\n"
 	"    get length() { return trackStateOf(this, numberedStates).items.length; }\n"
 	"    getTrackById(id) {\n"
 	"      var items = trackStateOf(this, numberedStates).items, i, wanted;\n"
@@ -31299,10 +31299,10 @@ static const char prelude_source_106[] =
 	"    if (text === 'auto') return text;\n"
 	"    throw vttRefusal(name, \"The provided value '\" + text + \"' is not a valid enum value of type AutoKeyword.\");\n"
 	"  }\n"
-	"  vttMember('vertical', 'vertical', vttEnum(['', 'rl', 'lr']));\n"
-	"  vttMember('snapToLines', 'snap', function (value) { return !!value; });\n"
-	"  vttMember('line', 'line', function (value) { return vttAuto('line', value); });\n";
+	"  vttMember('vertical', 'vertical', vttEnum(['', 'rl', 'lr']));\n";
 static const char prelude_source_107[] =
+	"  vttMember('snapToLines', 'snap', function (value) { return !!value; });\n"
+	"  vttMember('line', 'line', function (value) { return vttAuto('line', value); });\n"
 	"  vttMember('position', 'position', function (value) {\n"
 	"    var made = vttAuto('position', value);\n"
 	"    return made === 'auto' ? made : vttPercent('position', made);\n"
@@ -31659,11 +31659,11 @@ static const char prelude_source_107[] =
 	"    }\n"
 	"    function reflect(name) {\n"
 	"      mediaAccessor(P, name,\n"
-	"        function () { return TRACK_GET(receiver(this), name) || ''; },\n"
+	"        function () { return TRACK_GET(receiver(this), name) || ''; },\n";
+static const char prelude_source_108[] =
 	"        function (value) { TRACK_SET(receiver(this), name, `${value}`); });\n"
 	"    }\n"
-	"    for (i = 0; i < names.length; i++) {\n";
-static const char prelude_source_108[] =
+	"    for (i = 0; i < names.length; i++) {\n"
 	"      OBJECT_DEFINE_PROPERTY(C, names[i], { __proto__: null, value: i, writable: false, enumerable: true, configurable: false });\n"
 	"      OBJECT_DEFINE_PROPERTY(P, names[i], { __proto__: null, value: i, writable: false, enumerable: true, configurable: false });\n"
 	"    }\n"
@@ -31965,11 +31965,11 @@ static const char prelude_source_108[] =
 	"        // The append error: the parser was reset, and the stream ends with a decode error.\n"
 	"        this._inSegment = false;\n"
 	"        for (i = 0; i < held.length; i++) mediaPost(held[i]);\n"
-	"        mediaPost(function () {\n"
+	"        mediaPost(function () {\n";
+static const char prelude_source_109[] =
 	"          if (operation.cancelled) return;\n"
 	"          self._updating = false;\n"
-	"          EVENT_TARGET_DISPATCH(self, new mediaEvent('error'));\n";
-static const char prelude_source_109[] =
+	"          EVENT_TARGET_DISPATCH(self, new mediaEvent('error'));\n"
 	"        });\n"
 	"        mediaPost(function () {\n"
 	"          if (operation.cancelled) return;\n"
@@ -32269,11 +32269,11 @@ static const char prelude_source_109[] =
 	"    return out;\n"
 	"  }\n"
 	"\n"
-	"  var waAlphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';\n"
+	"  var waAlphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';\n";
+static const char prelude_source_110[] =
 	"  function waBase64url(bytes) {\n"
 	"    var out = '', i, a, b, c;\n"
-	"    for (i = 0; i < bytes.length; i += 3) {\n";
-static const char prelude_source_110[] =
+	"    for (i = 0; i < bytes.length; i += 3) {\n"
 	"      a = bytes[i]; b = i + 1 < bytes.length ? bytes[i + 1] : 0; c = i + 2 < bytes.length ? bytes[i + 2] : 0;\n"
 	"      out += waAlphabet.charAt(a >> 2) + waAlphabet.charAt(((a & 3) << 4) | (b >> 4));\n"
 	"      if (i + 1 < bytes.length) out += waAlphabet.charAt(((b & 15) << 2) | (c >> 6));\n"
@@ -32580,11 +32580,11 @@ static const char prelude_source_110[] =
 	"        if (r.userHandle !== null) response.userHandle = waBase64url(new Uint8Array(r.userHandle));\n"
 	"      }\n"
 	"      json = {};\n"
-	"      if (this.authenticatorAttachment !== null) json.authenticatorAttachment = this.authenticatorAttachment;\n"
+	"      if (this.authenticatorAttachment !== null) json.authenticatorAttachment = this.authenticatorAttachment;\n";
+static const char prelude_source_111[] =
 	"      json.clientExtensionResults = this.getClientExtensionResults();\n"
 	"      json.id = this.id;\n"
-	"      json.rawId = this.id;\n";
-static const char prelude_source_111[] =
+	"      json.rawId = this.id;\n"
 	"      json.response = response;\n"
 	"      json.type = this.type;\n"
 	"      return json;\n"
