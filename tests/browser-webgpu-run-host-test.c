@@ -148,6 +148,8 @@ static void test_formats(struct webgpu_run *run);
 static void test_image(struct webgpu_run *run, enum webgpu_format format, VkSampleCountFlagBits samples);
 static void test_memory(struct webgpu_run *run);
 static void test_limit(struct webgpu_run *run);
+static void test_limit_waiting(struct webgpu_run *run);
+static void test_limit_page(void);
 static void test_share(void);
 static uint32_t random_next(uint32_t *state);
 static int provoke(void);
@@ -200,11 +202,15 @@ main(
 		test_formats(&run);
 		test_memory(&run);
 		test_limit(&run);
+		test_limit_waiting(&run);
 		webgpu_run_device_close(&run);
 		run_check(run.device == VK_NULL_HANDLE && run.instance == VK_NULL_HANDLE, "a closed run holds nothing");
 		run_check(run.allocations == 0U, "closing frees every allocation");
 		webgpu_run_device_close(&run);
 	}
+
+	/* A page's buffers destroyed and made again, under the limit set above. */
+	test_limit_page();
 
 	/* The GPU of the pages' shared images. */
 	test_share();
@@ -763,6 +769,133 @@ test_share(void)
 		gpu_share_close(share);
 	}
 	vkDestroyInstance(instance, NULL);
+}
+
+/*
+ * Under the limit of 256 MiB: memory that was destroyed but still waits for a
+ * batch is waited for before a piece is refused, with the batch being recorded,
+ * with none, for a place of staging memory and held by a staging buffer alone.
+ */
+static void
+test_limit_waiting(
+	struct webgpu_run *run)
+{
+	VkMemoryRequirements requirements;
+	struct webgpu_memory piece;
+	struct webgpu_memory other;
+	struct webgpu_staging place;
+	VkCommandBuffer command;
+	uint64_t sent;
+	uint32_t index;
+	int error;
+
+	requirements.size = 200U * MIB;
+	requirements.alignment = 256U;
+	requirements.memoryTypeBits = 0U;
+	for (index = 0U; index < run->memory.memoryTypeCount; index++)
+		requirements.memoryTypeBits |= 1U << index;
+
+	/* Retired while the batch records. */
+	error = webgpu_memory_take(run, &requirements, WEBGPU_MEMORY_GPU, &piece);
+	run_check(error == 0, "200 MiB are taken");
+	error = webgpu_run_record(run, &command);
+	run_check(error == 0, "a batch records");
+	webgpu_run_retire(run, WEBGPU_RETIRED_MEMORY, 0U, &piece);
+	error = webgpu_memory_take(run, &requirements, WEBGPU_MEMORY_GPU, &piece);
+	run_check(error == 0, "what waits for the batch being recorded comes back");
+
+	/* Retired when no batch records: it waits for the next one. */
+	error = webgpu_run_send(run);
+	run_check(error == 0, "the batch is sent");
+	webgpu_run_retire(run, WEBGPU_RETIRED_MEMORY, 0U, &piece);
+	error = webgpu_memory_take(run, &requirements, WEBGPU_MEMORY_GPU, &piece);
+	run_check(error == 0, "what waits for the next batch comes back");
+
+	/* A large place of staging memory, which opens a batch of its own to hold it. */
+	error = webgpu_run_record(run, &command);
+	run_check(error == 0, "a batch records again");
+	webgpu_run_retire(run, WEBGPU_RETIRED_MEMORY, 0U, &piece);
+	error = webgpu_run_staging(run, 100U * MIB, 16U, &place);
+	run_check(error == 0 && place.mapped != NULL, "a place finds what was destroyed");
+	run_check(run->open != 0U, "the batch that holds the place records");
+
+	/* Only the staging buffer of that place holds the memory now. */
+	error = webgpu_memory_take(run, &requirements, WEBGPU_MEMORY_GPU, &piece);
+	run_check(error == 0, "what a staging buffer holds comes back");
+
+	/* With nothing that waits, a refusal sends nothing. */
+	error = webgpu_run_record(run, &command);
+	run_check(error == 0, "a batch records once more");
+	sent = run->submitted;
+	error = webgpu_memory_take(run, &requirements, WEBGPU_MEMORY_GPU, &other);
+	run_check(error == ENOMEM, "200 MiB beside 200 MiB in use are refused");
+	run_check(run->submitted == sent && run->open != 0U, "nothing is sent for a refusal that cannot be helped");
+
+	/* All back. */
+	webgpu_memory_give(run, &piece);
+	error = webgpu_run_send(run);
+	run_check(error == 0, "the last batch is sent");
+	error = webgpu_run_drain(run, 30000U);
+	run_check(error == 0, "it ends");
+}
+
+/* A page that makes a buffer of 200 MiB, writes it and destroys it, again and again in one task, is never out of memory. */
+static void
+test_limit_page(
+	void)
+{
+	struct webgpu_command_errors_push push;
+	struct webgpu_command_promise ask;
+	struct webgpu_client_buffer buffers[3];
+	struct webgpu_client *client;
+	struct webgpu_device *device;
+	struct webgpu_run *run;
+	struct webgpu_event event;
+	uint8_t word[4];
+	uint32_t index;
+	int given;
+
+	run = page_open("https://remade.example");
+	if (run == NULL)
+		return;
+	page_adapter(run);
+	device = page_device(run, 1U);
+	client = webgpu_run_client(run);
+
+	memset(&push, 0, sizeof(push));
+	push.device = device;
+	push.filter = WEBGPU_ERROR_MEMORY;
+	webgpu_client_put(client, WEBGPU_OP_ERRORS_PUSH, &push, sizeof(push), NULL, 0);
+	memset(word, 1, sizeof(word));
+	for (index = 0U; index < 3U; index++) {
+		page_buffer(run, &buffers[index], device, 1U, 200U * MIB, WEBGPU_BUFFER_COPY_DST);
+		page_write_copy(run, &buffers[index], device, 0U, word, sizeof(word));
+		webgpu_client_buffer_destroy(client, &buffers[index], NULL);
+	}
+	memset(&ask, 0, sizeof(ask));
+	ask.device = device;
+	ask.promise = webgpu_client_promise(client, WEBGPU_REPLY_SCOPE);
+	webgpu_client_put(client, WEBGPU_OP_ERRORS_POP, &ask, sizeof(ask), NULL, 0);
+	webgpu_client_flush(client);
+
+	for (;;) {
+		given = page_next(run, &event);
+		if (given == 0) {
+			run_check(0, "the error scope answers");
+			break;
+		}
+		free(event.text);
+		free(event.data);
+		if (event.kind == WEBGPU_REPLY_SCOPE && event.token == ask.promise) {
+			run_check(event.error == WEBGPU_ERROR_NONE, "no buffer made after a destroy is out of memory");
+			break;
+		}
+	}
+
+	for (index = 0U; index < 3U; index++)
+		page_release(run, (struct webgpu_object *)buffers[index].handle);
+	page_release(run, (struct webgpu_object *)device);
+	page_end(run);
 }
 
 /* A fixed sequence of numbers (xorshift). */
