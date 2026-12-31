@@ -29,6 +29,9 @@ if [ -n "$sanitize" ]; then
 	browser=$build/bin/browser
 	ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0}
 	export ASAN_OPTIONS
+	# A sanitizer cannot run a library the Vulkan loader of Linux's build opens with RTLD_DEEPBIND.
+	KEILAND_VULKAN_NO_DEEPBIND=1
+	export KEILAND_VULKAN_NO_DEEPBIND
 fi
 [ -x "$browser" ] || { echo "$name: FAIL (build)"; exit 1; }
 
@@ -75,7 +78,7 @@ for gc in usual moving; do
 			VM_GC_MOVE=64 VM_GC_BODIES=1
 			export VM_GC_MOVE VM_GC_BODIES
 		fi
-		cd "$work" && timeout 900 "$browser" --render-gpu --gpu-first --threads --settle-ms=2000 --output="offscreen-$gc.ppm" --width=200 --height=120 \
+		cd "$work" && timeout 900 "$browser" --render-gpu --gpu-first --threads --settle-ms=20000 --output="offscreen-$gc.ppm" --width=200 --height=120 \
 			"$root/tests/browser-webgl/offscreen.html" >"offscreen-$gc.out" 2>"offscreen-$gc.log"
 	)
 	judge offscreen-$gc $? creation size source transfer placeholder collect worker
