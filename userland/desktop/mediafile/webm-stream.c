@@ -100,6 +100,7 @@ struct media_webm_stream {
 	int segment_known;
 	uint64_t segment_left;
 
+	uint64_t cluster_count;	/* the clusters entered, kept across resets */
 	int cluster_known;
 	uint64_t cluster_left;
 	int has_time;
@@ -227,6 +228,21 @@ media_webm_stream_in_segment(
 
 	/* Not within a segment. */
 	return 0;
+}
+
+/*
+ * Tells how many clusters the parser has entered.
+ */
+uint64_t
+media_webm_stream_cluster(
+	const struct media_webm_stream *parser)
+{
+	/* No parser, no cluster. */
+	if (parser == NULL)
+		return 0U;
+
+	/* The count. */
+	return parser->cluster_count;
 }
 
 /*
@@ -692,6 +708,9 @@ webm_open_cluster(
 		parser->cluster_known = 1;
 		parser->cluster_left = size;
 	}
+
+	/* One more cluster, which the frames that follow belong to. */
+	parser->cluster_count++;
 
 	/* No time and no block yet. */
 	parser->has_time = 0;

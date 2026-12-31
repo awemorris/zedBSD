@@ -68,7 +68,7 @@ struct page_timeline_definer {
  */
 struct page_timeline_place {
 	const struct layout_box *box;
-	/* Nonzero when the box is the element's: its own moves are the element's, and rect is not set. */
+	/* Nonzero when the box is the element's, and rect is not set. */
 	int own;
 	struct layout_rect rect;
 };
@@ -154,31 +154,48 @@ int
 page_timelines_settle(
 	struct page *page)
 {
+	int relayout;
+
+	/* Only a page with a clock on a scroll timeline. */
+	if (page->window == NULL)
+		return 0;
+	relayout = page_timelines_settle_clocks(page, 1);
+
+	/* The timelines scripts hold are sampled on this layout too. */
+	if (page->window->script_timelines != 0U && bind_timeline_sample(page->window, 1, page->layout_serial))
+		relayout = 1;
+	return relayout;
+}
+
+/*
+ * Samples the clocks of the page's CSS animations on progress timelines after
+ * a layout (phase 1), or after one a script forced (phase 2: only those not
+ * measured yet, so that a script's question is answered without measuring one
+ * a second time).  Returns 1 when one more layout is wanted.
+ */
+int
+page_timelines_settle_clocks(
+	struct page *page,
+	int phase)
+{
 	struct page_timeline_view view;
 	struct page_snap_view lent;
 	int relayout;
 	int borrowed;
 
-	/* Only a page with a clock on a scroll timeline. */
-	if (page->window == NULL)
+	if (page->motions == NULL || css_motions_timelines(page->motions) == 0U)
+		return 0;
+	memset(&view, 0, sizeof(view));
+	view.page = page;
+	view.window = page->window;
+	view.table = &page->timelines;
+	view.serial = page->layout_serial;
+	borrowed = page_timelines_lend(page, page->document, &view, &lent);
+	if (!borrowed)
 		return 0;
 	relayout = 0;
-	if (page->motions != NULL && css_motions_timelines(page->motions) != 0U) {
-		memset(&view, 0, sizeof(view));
-		view.page = page;
-		view.window = page->window;
-		view.table = &page->timelines;
-		view.serial = page->layout_serial;
-		borrowed = page_timelines_lend(page, page->document, &view, &lent);
-		if (!borrowed)
-			return 0;
-		css_motions_timelines_sample(page->motions, 1, page_timeline_measure, &view, page->layout_serial, &relayout);
-		page_snap_return(page, &lent);
-	}
-
-	/* The timelines scripts hold are sampled on this layout too. */
-	if (page->window->script_timelines != 0U && bind_timeline_sample(page->window, 1, page->layout_serial))
-		relayout = 1;
+	css_motions_timelines_sample(page->motions, phase, page_timeline_measure, &view, page->layout_serial, &relayout);
+	page_snap_return(page, &lent);
 	return relayout;
 }
 
@@ -568,6 +585,9 @@ page_timeline_find(
 	state->port = 0.0;
 	state->scroll_length = 0.0;
 	state->zoom = 1.0;
+	state->subject = NULL;
+	state->named = state->use.kind == CSS_TIMELINE_SCROLL ? 1 : (state->use.kind == CSS_TIMELINE_VIEW ? 2 : 0);
+	state->axis = state->use.axis;
 	if (state->use.kind != CSS_TIMELINE_SCROLL && state->use.kind != CSS_TIMELINE_NAME && state->use.kind != CSS_TIMELINE_VIEW)
 		return;
 	found = page_timeline_place(view, element, &place);
@@ -592,7 +612,10 @@ page_timeline_find(
 		if (named == NULL)
 			return;
 		axis = named->axis;
+		state->named = named->view ? 2 : 1;
+		state->axis = axis;
 		if (named->view) {
+			state->subject = named->element;
 			/* A named view timeline's subject is the element that gives the name. */
 			measured = named->element;
 			insets = named->inset;
@@ -661,13 +684,13 @@ page_timeline_find(
 	if (measured == NULL)
 		return;
 
-	/* A view timeline runs from where its subject enters what is seen to where it leaves, on a scroller that scrolls. */
+	/* A view timeline runs from where its subject enters what is seen to where it leaves, also on a scroller with no overflow. */
 	sign = state->range < 0.0 ? -1.0 : 1.0;
 	state->scroll_length = fabs(state->range);
 	found = page_timeline_edges(view, &subject, measured, insets, zoom, state);
 	length = state->edge[3] - state->edge[0];
 	state->origin = sign * state->edge[0];
-	state->range = found && state->scroll_length > 0.01 && length > 0.01 ? sign * length : 0.0;
+	state->range = found && length > 0.01 ? sign * length : 0.0;
 }
 
 /* Where an element stands: its first box, or for a shape drawn in an svg's picture its svg's.  Returns 0 without either. */
@@ -862,18 +885,16 @@ page_timeline_edges(
 			return 0;
 	}
 
-	/* What moved it from where the layout places it: its own moves, then the transforms and sticky moves up to the scroller. */
+	/*
+	 * What moved it from where the layout places it: the transforms and sticky moves of its box and those above it up to
+	 * the scroller.  A relative offset is part of where it is placed.
+	 */
 	source = NULL;
 	if (!state->document)
 		source = page_timeline_box(view, &state->source->node);
 	moved_x = 0;
 	moved_y = 0;
-	up = place->box;
-	if (place->own) {
-		layout_flow_shift(up, &moved_x, &moved_y);
-		up = page_timeline_above(up);
-	}
-	for (; up != NULL; up = page_timeline_above(up)) {
+	for (up = place->box; up != NULL; up = page_timeline_above(up)) {
 		if (source != NULL && up->node == source->node && up->pseudo == CSS_PSEUDO_ELEMENT_NONE)
 			break;
 		moved_x += up->transform_dx + up->sticky_dx;

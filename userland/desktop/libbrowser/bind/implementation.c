@@ -89,6 +89,55 @@ bind_document_implementation(
 	return implementation_of_document(realm, (struct dom_document *)node, result);
 }
 
+/*
+ * Makes an empty Document without a window, standing where the objects of a
+ * given document's nodes are made: with its prototypes, its hooks and its
+ * context.  Scripts are off in it, and defaultView is null.
+ *
+ * The caller roots the source, and the new document before its next allocation.
+ */
+int
+bind_document_windowless(
+	struct vm_realm *realm,
+	struct dom_document *source,
+	struct dom_document **created)
+{
+	struct implementation_state *state;
+	struct dom_document *document;
+	vm_value wrapper;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &wrapper);
+
+	/* The source's implementation keeps the prototypes a document made from it takes. */
+	status = implementation_of_document(realm, source, &wrapper);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = implementation_this(realm, wrapper, &state);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The new document. */
+	document = dom_document_create(state->document->heap);
+	if (document == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+
+	/* The hooks of a document script made: no view, the source's prototypes, policy and context. */
+	document->binding_prototypes = state->prototypes;
+	document->attribute_changed = bind_environment_attribute_mutation;
+	document->style_admitted = state->document->style_admitted;
+	document->slot_changed = bind_mutation_slot_changed;
+	document->context = state->document->context;
+	dom_document_hooks_follow(document);
+
+	/* Succeeded: the caller receives the empty document. */
+	*created = document;
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
 /* Gives a Document's implementation, which is made the first time. */
 static int
 implementation_of_document(
@@ -405,20 +454,12 @@ implementation_document(
 	}
 
 	/* A detached Document has no view, but its prototypes retain its relevant realm. */
-	document = dom_document_create(state->document->heap);
-	if (document == NULL) {
-		status = ENOMEM;
+	status = bind_document_windowless(realm, state->document, &document);
+	if (status != 0)
 		goto cleanup;
-	}
 
 	/* Protect the new Document until its wrapper and root are installed. */
 	roots[1] = &document->node.cell;
-	document->binding_prototypes = state->prototypes;
-	document->attribute_changed = bind_environment_attribute_mutation;
-	document->style_admitted = state->document->style_admitted;
-	document->slot_changed = bind_mutation_slot_changed;
-	document->context = state->document->context;
-	dom_document_hooks_follow(document);
 	document->content = DOM_CONTENT_XML;
 
 	/* Only the exact HTML/SVG namespace identities select their XML MIME types. */
@@ -600,18 +641,10 @@ implementation_html_document(
 	}
 
 	/* A detached HTML Document has no view, but its prototypes retain its relevant realm. */
-	document = dom_document_create(state->document->heap);
-	if (document == NULL) {
-		status = ENOMEM;
+	status = bind_document_windowless(realm, state->document, &document);
+	if (status != 0)
 		goto cleanup;
-	}
 	roots[1] = &document->node.cell;
-	document->binding_prototypes = state->prototypes;
-	document->attribute_changed = bind_environment_attribute_mutation;
-	document->style_admitted = state->document->style_admitted;
-	document->slot_changed = bind_mutation_slot_changed;
-	document->context = state->document->context;
-	dom_document_hooks_follow(document);
 
 	/* The doctype, then the root with its head (and title) and body. */
 	name = vm_atom_from_ascii(document->heap, "html");

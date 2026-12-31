@@ -2173,7 +2173,8 @@
   // frame is made), taken over by the state; the state's own when the native has none.
   function motionTime(state) {
     var live = state.off ? null : native.cssAnimationControl(state.element, state.serial, 0, 0);
-    if (typeof live === 'number') {
+    // (NaN: a progress timeline without a time.)
+    if (typeof live === 'number' && live === live) {
       if (state.held >= 0) state.held = live;
       else state.origin = motionClock() - live;
     }

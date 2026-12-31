@@ -147,6 +147,7 @@ static int scene_damage_meets(const struct paint_item *item, layout_unit scroll_
 static int scene_resolve(const struct paint_list *list, paint_frame_lookup lookup, void *context, struct paint_drawing *drawing,
     const int *faces, layout_unit dx, layout_unit dy, unsigned depth, uint32_t pin, int frame_ok);
 static int scene_face(struct paint_drawing *drawing, const struct paint_scene *scene, int face);
+static int scene_resolve_held(const struct paint_item *held, paint_frame_lookup lookup, void *context, struct paint_drawing *drawing, unsigned depth);
 static struct scene_image *scene_slot(struct scene_image *table, size_t capacity, const struct img_bitmap *bitmap);
 static void scene_put(struct paint_scene *scene);
 static void scene_holds_release(struct wb_vector *holds);
@@ -2684,8 +2685,10 @@ paint_drawing_init(
  * the drawing's list is the scene's with each frame item replaced by the
  * latest scene of its frame (lookup), its canvas under it when its
  * document gave one, its items moved to the item's box less the frame's
- * scroll, inside the item's clip; a frame without a scene yet shows
- * nothing.  The drawing holds the frames' scenes.  Reports 0, or ENOMEM
+ * scroll, inside the item's clip; a frame without a scene yet (or with no
+ * lookup) shows nothing.  An item that holds its scene (a view
+ * transition's picture) is replaced by that scene's items, drawn over its
+ * rectangle.  The drawing holds the scenes.  Reports 0, or ENOMEM
  * (the drawing is then left resolving nothing).
  */
 int
@@ -2707,7 +2710,7 @@ paint_frames_resolve(
 	}
 
 	/* A scene without frame items is drawn as it is. */
-	if (!scene->framed || lookup == NULL)
+	if (!scene->framed)
 		return 0;
 
 	/* The list, its canvas the scene's, with the frames' items in place of theirs. */
@@ -2825,8 +2828,16 @@ scene_resolve(
 			continue;
 		}
 
+		/* A view transition's picture, or a frame's scene a picture keeps: the list holds it. */
+		if ((item.frame & PAINT_FRAME_HELD) != 0U) {
+			error = scene_resolve_held(&item, lookup, context, drawing, depth);
+			if (error != 0)
+				return error;
+			continue;
+		}
+
 		/* A frame: its latest scene, held by the drawing (none yet, or too deep, shows nothing). */
-		if (depth >= SCENE_FRAME_DEPTH)
+		if (depth >= SCENE_FRAME_DEPTH || lookup == NULL)
 			continue;
 		scroll_x = 0;
 		scroll_y = 0;
@@ -2861,6 +2872,163 @@ scene_resolve(
 	}
 
 	/* Succeeded: the items are copied. */
+	return 0;
+}
+
+/*
+ * Copies into the drawing the items of a scene a frame item holds (PAINT_FRAME_HELD): the scene's rectangle of the
+ * item (fill) drawn over the item's, in a group that scales and fades it when the item is scaled or faded (the group
+ * is the picture, drawn apart).  Its videos are drawn by the page: a picture has no layers.  0 or ENOMEM.
+ */
+static int
+scene_resolve_held(
+	const struct paint_item *held,
+	paint_frame_lookup lookup,
+	void *context,
+	struct paint_drawing *drawing,
+	unsigned depth)
+{
+	struct paint_scene *scene;
+	struct paint_item item;
+	struct paint_item *painted;
+	int inner[TEXT_FACES];
+	size_t first;
+	size_t index;
+	int faded;
+	int face;
+	int error;
+
+	/* Nothing of a picture drawn over no area, taken of none, or too deep. */
+	if (depth >= SCENE_FRAME_DEPTH || held->width == 0 || held->height == 0 || held->fill_width <= 0 || held->fill_height <= 0)
+		return 0;
+
+	/* The scene, held by the drawing. */
+	scene = (struct paint_scene *)(uintptr_t)(held->frame & ~PAINT_FRAME_HELD);
+	paint_scene_retain(scene);
+	error = wb_vector_push(&drawing->held, &scene);
+	if (error != 0) {
+		paint_scene_release(scene);
+		return error;
+	}
+
+	/* A group over the rectangle, when the picture is faded. */
+	faded = held->faded && held->fade < 1.0f;
+	if (faded) {
+		memset(&item, 0, sizeof(item));
+		item.kind = PAINT_GROUP;
+		item.x = held->x;
+		item.y = held->y;
+		item.width = held->width;
+		item.height = held->height;
+		item.pin = held->pin;
+		item.faded = 1;
+		item.fade = held->fade;
+		error = wb_vector_push(&drawing->list.items, &item);
+		if (error != 0)
+			return error;
+	}
+
+	/* A frame's canvas, under its items (a picture has none). */
+	first = drawing->list.items.count;
+	if (scene->list.canvas_set) {
+		memset(&item, 0, sizeof(item));
+		item.kind = PAINT_RECT;
+		item.x = held->x;
+		item.y = held->y;
+		item.width = held->fill_width;
+		item.height = held->fill_height;
+		item.color = scene->list.canvas_color;
+		item.pin = held->pin;
+		error = wb_vector_push(&drawing->list.items, &item);
+		if (error != 0)
+			return error;
+	}
+
+	/* Its items, its web faces taken into the drawing's. */
+	for (face = 0; face < TEXT_FACES; face++)
+		inner[face] = scene_face(drawing, scene, face);
+	error = scene_resolve(&scene->list, lookup, context, drawing, inner, held->x - held->fill_x, held->y - held->fill_y, depth + 1U, held->pin, 0);
+	if (error != 0)
+		return error;
+
+	/* A picture's videos are drawn in it: no layer below the window shows one. */
+	for (index = first; index < drawing->list.items.count; index++) {
+		painted = wb_vector_at(&drawing->list.items, index);
+		painted->layer_ok = 0;
+	}
+
+	/* Its items as the rectangle scales them about its corner, as a box's own scale scales what it paints. */
+	if (held->width != held->fill_width || held->height != held->fill_height) {
+		error = paint_list_scale(&drawing->list, first, (float)held->width / (float)held->fill_width,
+		    (float)held->height / (float)held->fill_height, held->x, held->y);
+		if (error != 0)
+			return error;
+	}
+
+	/* The end of the group. */
+	if (faded) {
+		memset(&item, 0, sizeof(item));
+		item.kind = PAINT_GROUP_END;
+		error = wb_vector_push(&drawing->list.items, &item);
+		if (error != 0)
+			return error;
+	}
+	return 0;
+}
+
+/*
+ * Resolves the pictures a list of the caller's holds (PAINT_FRAME_HELD) into a drawing, which the caller has
+ * initialized and keeps until what is drawn from the list is done: the list's items with each such item replaced by
+ * its scene's, its faces text's and the pictures' web faces put in the ones text leaves free.  A list holding none is
+ * not resolved (it is drawn as it is).  Reports 0, or ENOMEM (the drawing then resolves nothing).
+ */
+int
+paint_list_open_held(
+	const struct paint_list *list,
+	const struct text_system *text,
+	struct paint_drawing *drawing)
+{
+	const struct paint_item *item;
+	struct text_bytes *bytes;
+	int faces[TEXT_FACES];
+	size_t index;
+	int face;
+	int held;
+	int error;
+
+	/* Only a list that holds a scene. */
+	held = 0;
+	for (index = 0; index < list->items.count && !held; index++) {
+		item = wb_vector_at(&list->items, index);
+		held = item->kind == PAINT_FRAME && (item->frame & PAINT_FRAME_HELD) != 0U;
+	}
+	if (!held)
+		return 0;
+
+	/* The text system's faces are the drawing's first (it holds them while the drawing is used). */
+	for (face = 0; face < TEXT_FACES; face++) {
+		bytes = text_face_bytes(text, face);
+		drawing->faces[face] = bytes;
+		text_bytes_release(bytes);
+		text_face_adjust(text, face, &drawing->adjust[face]);
+		faces[face] = face;
+	}
+
+	/* The list, with the pictures' items in place of the items holding them. */
+	drawing->resolved = 1;
+	drawing->list.canvas_color = list->canvas_color;
+	drawing->list.canvas_set = list->canvas_set;
+	drawing->list.width = list->width;
+	drawing->list.height = list->height;
+	error = scene_resolve(list, NULL, NULL, drawing, faces, 0, 0, 0, 0U, 1);
+	if (error != 0) {
+		paint_drawing_release(drawing);
+		paint_drawing_init(drawing);
+		return error;
+	}
+
+	/* The runs of the drawing's items a renderer may pass over. */
+	scene_spans(&drawing->list);
 	return 0;
 }
 

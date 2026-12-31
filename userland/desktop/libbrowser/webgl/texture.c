@@ -431,7 +431,7 @@ webgl_generate_mipmap(
 	/* The table follows what OpenGL ES made, and what was given stays in the recording until a submit. */
 	made = texture_chain(texture, faces);
 	webgl_texture_settle(context, texture);
-	webgl_context_spend(context, made);
+	webgl_context_spend(context, made, 0U);
 }
 
 /*

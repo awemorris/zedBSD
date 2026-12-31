@@ -2037,10 +2037,15 @@ main_text_mode(
 
 	/* The mode in the window's text input. */
 	mode = kl_window_text_mode(main_window.kui);
-	kana = mode == KL_TEXT_MODE_KANA;
+	kana = 0;
+	if (mode == KL_TEXT_MODE_KANA)
+		kana = 1;
+
+	/* The cursor is drawn already in its shape. */
 	if (kana == main_app.kana)
 		return;
 
+	/* Draws it anew, its blink starting again. */
 	main_app.kana = kana;
 	main_app.blink_start = main_app.now;
 	main_app.dirty = 1;

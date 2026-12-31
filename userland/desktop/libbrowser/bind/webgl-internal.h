@@ -61,6 +61,7 @@ struct webgl_record {
 	struct bind_window *window;
 	struct bind_webgl *body;	/* NULL once the collector let it go */
 	int noted;			/* drawn into since the last rendering update */
+	int flying;			/* a picture of it was submitted and not yet given to the page */
 	uint32_t round;			/* the last bind_webgl_deliver that presented it */
 	uint32_t width;			/* the canvas's size the drawing buffer was made for */
 	uint32_t height;

@@ -42,7 +42,7 @@ check() {
 	fi
 }
 
-flags="-std=c89 -O1 -g -Wall -Wextra -Wpedantic -Werror -D_DEFAULT_SOURCE -fsanitize=address,undefined -fno-sanitize-recover=all"
+flags="-std=c89 -O1 -g -Wall -Wextra -Wpedantic -Werror -D_DEFAULT_SOURCE -D_XOPEN_SOURCE=700 -fsanitize=address,undefined -fno-sanitize-recover=all"
 
 mkdir -p "$work/include/crypto" "$work/bin" || exit 1
 for header in crypto evp rand; do

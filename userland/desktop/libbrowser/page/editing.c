@@ -312,6 +312,8 @@ page_editing_context(
 		free(spans[0]);
 		return;
 	}
+
+	/* Both sides, each going away from the caret. */
 	spans[1] = spans[0] + EDITING_CONTEXT_NODES;
 	for (side = 0; side < 2; side++)
 		counts[side] = editing_context_spans(&walk, node, offsets[side], side, limits[side], spans[side], &totals[side]);
@@ -321,9 +323,13 @@ page_editing_context(
 	error = 0;
 	for (index = counts[0]; index > 0 && error == 0; index--)
 		error = editing_context_append(&units, &spans[0][index - 1U]);
+
+	/* The caret stands after them. */
 	split = units.length;
 	for (index = 0; index < counts[1] && error == 0; index++)
 		error = editing_context_append(&units, &spans[1][index]);
+
+	/* The spans and the style are done with. */
 	free(spans[0]);
 	free(walk.style);
 
@@ -336,10 +342,14 @@ page_editing_context(
 	/* As UTF-8, the caret after the part before it. */
 	if (error == 0)
 		error = wb_units_to_utf8(units.data, split, text);
+
+	/* Then the part after it. */
 	if (error == 0) {
 		*caret = text->length - start;
 		error = wb_units_to_utf8(units.data + split, units.length - split, text);
 	}
+
+	/* Nothing is told for a want of memory. */
 	wb_units_release(&units);
 	if (error != 0) {
 		text->length = start;
@@ -401,7 +411,12 @@ page_editing_compose(
 	}
 
 	/* The input method's cursor shows unless it hides it or a part is chosen; that, and whether the text is bare, are only drawn. */
-	caret = cursor >= 0 && !(begin >= 0 && from < to);
+	caret = 0;
+	if (cursor >= 0 &&
+	    !(begin >= 0 && from < to))
+		caret = 1;
+
+	/* Only a change is drawn. */
 	if (page->editing.caret != caret || page->editing.bare != bare) {
 		page->editing.caret = caret;
 		page->editing.bare = bare;
@@ -924,7 +939,9 @@ page_compose_marks(
 	/* Nothing marked until the composed text is found, and nothing of text composed bare. */
 	tree->mark_count = 0;
 	tree->composition_marked = 0;
-	if (!page->window_focused || !page->editing.composing || page->editing.bare)
+	if (!page->window_focused ||
+	    !page->editing.composing ||
+	    page->editing.bare)
 		return;
 
 	/* The composed text of the document's window, in one text node. */
@@ -932,8 +949,12 @@ page_compose_marks(
 	if (document != page->document) {
 		if (document == NULL)
 			return;
+
+		/* A frame's window. */
 		window = document->view;
 	}
+
+	/* Its node and the offsets around it. */
 	found = bind_composition_points(window, &start, &start_offset, &end, &end_offset);
 	if (!found ||
 	    start != end ||
@@ -946,6 +967,8 @@ page_compose_marks(
 	box = find.lookup(find.context, start);
 	if (box == NULL)
 		return;
+
+	/* The color its text is drawn in. */
 	color = box->style->color;
 
 	/* The fill color takes its place where one is set. */
@@ -995,6 +1018,8 @@ page_compose_marks(
 		/* Its ground starts where the glyphs above end, when they reach into it. */
 		if (reach <= rects[index].y)
 			continue;
+
+		/* The rest of the rectangle, below them. */
 		rects[index].height -= reach - rects[index].y;
 		rects[index].y = reach;
 	}
@@ -1008,6 +1033,8 @@ page_compose_marks(
 		mark->ink = index < whole ? colors->ink : colors->focus_ink;
 		mark->caret = 0;
 	}
+
+	/* The ground is drawn in the underline's place. */
 	tree->composition_marked = 1;
 	tree->composition_ink = colors->ink;
 }
@@ -1066,6 +1093,7 @@ editing_caret_block(
 	struct layout_mark *mark;
 	struct bind_window *window;
 	struct dom_element *element;
+	struct dom_element *owner;
 	struct dom_node *start;
 	struct dom_node *end;
 	struct dom_node *text;
@@ -1080,8 +1108,15 @@ editing_caret_block(
 	window = page->window;
 	if (host->node.document != page->document)
 		window = host->node.document->view;
+
+	/* The selection's ends. */
 	found = bind_selection_points(window, &start, &start_offset, &end, &end_offset, &backward);
-	if (!found || page_editing_host_of_node(start) != host)
+	if (!found)
+		return;
+
+	/* It is still in the host. */
+	owner = page_editing_host_of_node(start);
+	if (owner != host)
 		return;
 
 	/* The caret's element, whose box its color comes from. */
@@ -1090,12 +1125,18 @@ editing_caret_block(
 		element = (struct dom_element *)start;
 	else if (start->parent != NULL && start->parent->type == DOM_ELEMENT)
 		element = (struct dom_element *)start->parent;
+
+	/* A caret with no element has no box to take a color from. */
 	if (element == NULL)
 		return;
+
+	/* The element's box, or else the host's. */
 	editing_finder(page, tree, &find);
 	box = find.lookup(find.context, &element->node);
 	if (box == NULL)
 		box = find.lookup(find.context, &host->node);
+
+	/* No box, or text running downward, keeps the usual caret. */
 	if (box == NULL || box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return;
 
@@ -1109,6 +1150,8 @@ editing_caret_block(
 	text_color = box->style->color;
 	if (box->style->text_fill_set)
 		text_color = box->style->text_fill_color;
+
+	/* The text does not show. */
 	if ((text_color >> 24) == 0U)
 		return;
 
@@ -1116,6 +1159,8 @@ editing_caret_block(
 	found = layout_caret_rect(tree, &find, start, start_offset, &caret);
 	if (!found)
 		return;
+
+	/* The character the Right key would move over. */
 	found = editing_caret_next(tree, &find, host, start, start_offset, &caret, &text, &glyph);
 	if (!found) {
 		tree->caret_block_end = 1;
@@ -1198,8 +1243,12 @@ editing_caret_next(
 		seen = 0;
 		if (box != NULL && box->kind == LAYOUT_TEXT)
 			seen = page_box_seen(box);
+
+		/* Its clusters from where the walk is. */
 		data = (const struct dom_character_data *)current;
-		while (seen && from < data->data.length && clusters < EDITING_CARET_CLUSTERS) {
+		while (seen &&
+		       from < data->data.length &&
+		       clusters < EDITING_CARET_CLUSTERS) {
 			clusters++;
 			end = text_cluster_end(data->data.data, data->data.length, from);
 			count = layout_text_rects(tree, find, current, from, end, &piece, 1);
@@ -1216,15 +1265,23 @@ editing_caret_next(
 							from = end;
 							continue;
 						}
+
+						/* Kept on the caret's side. */
 						if (caret->x >= piece.x + piece.width / 2)
 							piece.x = piece.x + piece.width - em;
+
+						/* One character wide. */
 						piece.width = em;
 					}
 				}
+
+				/* The first cluster that shows. */
 				*text = current;
 				*rect = piece;
 				return 1;
 			}
+
+			/* The next cluster. */
 			from = end;
 		}
 
@@ -1251,6 +1308,8 @@ editing_same_line(
 	top = caret->y;
 	if (glyph->y > top)
 		top = glyph->y;
+
+	/* And down. */
 	bottom = caret->y + caret->height;
 	if (glyph->y + glyph->height < bottom)
 		bottom = glyph->y + glyph->height;
@@ -1329,7 +1388,9 @@ page_paint_editing(
 	if (marked) {
 		/* The chosen part shows by its ground; else the input method's cursor, if it shows. */
 		ink = tree->composition_ink;
-		if (start == end && start_offset == end_offset && page->editing.caret)
+		if (start == end &&
+		    start_offset == end_offset &&
+		    page->editing.caret)
 			error = editing_paint_caret(page, list, tree, start, start_offset, ink);
 	} else if (start == end && start_offset == end_offset) {
 		error = editing_paint_caret(page, list, tree, start, start_offset, 0);
@@ -2111,29 +2172,49 @@ editing_context_place(
 	found = bind_selection_points(page_input_window(page, &host->node), &start, &start_offset, &end, &end_offset, &backward);
 	if (!found)
 		return 0;
+
+	/* Both inside it. */
 	inside = editing_inside(&host->node, start);
 	if (inside)
 		inside = editing_inside(&host->node, end);
+
+	/* One of them is outside. */
 	if (!inside)
 		return 0;
 
 	/* While composing, the selection is the composed text's cursor, which stands a way into that text. */
-	composing = page->editing.composing && page->editing.host == host;
+	composing = 0;
+	if (page->editing.composing && page->editing.host == host)
+		composing = 1;
+
+	/* The composed text before the caret's place in it, and after. */
 	if (composing) {
 		cursor = page->editing.cursor;
 		if (page->editing.cursor_begin > cursor)
 			cursor = page->editing.cursor_begin;
+
+		/* The composed text is in a text node. */
 		if (end->type != DOM_TEXT && end->type != DOM_CDATA_SECTION)
 			return 0;
+
+		/* The node holds it where the caret says. */
 		data = (const struct dom_character_data *)end;
 		length = page->editing.composed.length;
-		if (end_offset < cursor || end_offset - cursor > data->data.length || length > data->data.length - (end_offset - cursor))
+		if (end_offset < cursor ||
+		    end_offset - cursor > data->data.length ||
+		    length > data->data.length - (end_offset - cursor))
 			return 0;
+
+		/* Its units are still the composed ones. */
 		differs = 0;
 		if (length != 0)
 			differs = memcmp(data->data.data + (end_offset - cursor), page->editing.composed.data, length * sizeof(uint16_t));
+
+		/* The page changed the text itself. */
 		if (differs != 0)
 			return 0;
+
+		/* The part before the composed text, and the part after it. */
 		*node = end;
 		*before = end_offset - cursor;
 		*after = end_offset - cursor + length;
@@ -2143,6 +2224,8 @@ editing_context_place(
 	/* A selection has no caret. */
 	if (start != end || start_offset != end_offset)
 		return 0;
+
+	/* The caret's place. */
 	*node = start;
 	*before = start_offset;
 	*after = start_offset;
@@ -2192,15 +2275,23 @@ editing_context_spans(
 		candidate = node->first_child;
 		for (index = 0; index < offset && candidate != NULL; index++)
 			candidate = candidate->next;
+
+		/* Going back, the child before the caret's place. */
 		if (!forward)
 			candidate = candidate != NULL ? candidate->previous : node->last_child;
+
+		/* None before the first. */
 		if (!forward && offset == 0)
 			candidate = NULL;
+
+		/* The first text from there. */
 		found = editing_context_text(walk, container, candidate, forward, &nodes);
 	}
 
 	/* Each text in turn, cut to the limit, a surrogate pair kept whole. */
-	while (found != NULL && count < EDITING_CONTEXT_NODES && *total < limit) {
+	while (found != NULL &&
+	       count < EDITING_CONTEXT_NODES &&
+	       *total < limit) {
 		data = (const struct dom_character_data *)found;
 		from = 0;
 		to = data->data.length;
@@ -2210,20 +2301,30 @@ editing_context_spans(
 			else
 				to = offset < to ? offset : to;
 		}
+
+		/* Its units, within the limit. */
 		length = to - from;
 		if (length > limit - *total) {
 			length = limit - *total;
 			if (forward) {
 				to = from + length;
-				if (to > from && data->data.data[to - 1U] >= 0xd800U && data->data.data[to - 1U] <= 0xdbffU)
+				if (to > from &&
+				    data->data.data[to - 1U] >= 0xd800U &&
+				    data->data.data[to - 1U] <= 0xdbffU)
 					to--;
 			} else {
 				from = to - length;
-				if (from < to && data->data.data[from] >= 0xdc00U && data->data.data[from] <= 0xdfffU)
+				if (from < to &&
+				    data->data.data[from] >= 0xdc00U &&
+				    data->data.data[from] <= 0xdfffU)
 					from++;
 			}
+
+			/* This is the last span. */
 			limit = *total;
 		}
+
+		/* Lists it. */
 		if (to > from) {
 			spans[count].text = data;
 			spans[count].from = from;
@@ -2231,8 +2332,12 @@ editing_context_spans(
 			count++;
 			*total += to - from;
 		}
+
+		/* No more is told. */
 		if (*total >= limit)
 			break;
+
+		/* The next text. */
 		container = found->parent;
 		candidate = forward ? found->next : found->previous;
 		found = editing_context_text(walk, container, candidate, forward, &nodes);
@@ -2261,28 +2366,44 @@ editing_context_text(
 	/* In the order of the tree, into inline elements and out of them. */
 	for (;;) {
 		if (candidate == NULL) {
-			if (container == NULL || container == &walk->host->node || container->type != DOM_ELEMENT)
+			if (container == NULL ||
+			    container == &walk->host->node ||
+			    container->type != DOM_ELEMENT)
 				return NULL;
+
+			/* Out of an element only when it is inline. */
 			in_line = editing_context_inline(walk, (struct dom_element *)container);
 			if (!in_line)
 				return NULL;
+
+			/* On beside it. */
 			candidate = forward ? container->next : container->previous;
 			container = container->parent;
 			continue;
 		}
+
+		/* A bound on the nodes stepped over. */
 		(*nodes)++;
 		if (*nodes > EDITING_CONTEXT_NODES)
 			return NULL;
+
+		/* A text is the next one. */
 		if (candidate->type == DOM_TEXT || candidate->type == DOM_CDATA_SECTION)
 			return candidate;
+
+		/* Into an element that keeps the run. */
 		if (candidate->type == DOM_ELEMENT) {
 			ends = editing_context_ends(walk, (struct dom_element *)candidate);
 			if (ends)
 				return NULL;
+
+			/* Its children, from the near end. */
 			container = candidate;
 			candidate = forward ? candidate->first_child : candidate->last_child;
 			continue;
 		}
+
+		/* Any other node is passed. */
 		candidate = forward ? candidate->next : candidate->previous;
 	}
 }
@@ -2298,6 +2419,8 @@ editing_context_inline(
 	/* No more elements are asked once the bound is reached. */
 	if (walk->styles == 0U)
 		return 0;
+
+	/* One more element asked. */
 	walk->styles--;
 
 	/* The style as it stands, without a new layout. */
@@ -2306,7 +2429,15 @@ editing_context_inline(
 		return 0;
 
 	/* Succeeded: whether it stays in the line. */
-	return walk->style->display == CSS_DISPLAY_INLINE || walk->style->display == CSS_DISPLAY_CONTENTS;
+	if (walk->style->display == CSS_DISPLAY_INLINE)
+		return 1;
+
+	/* No box of its own keeps it in the line too. */
+	if (walk->style->display == CSS_DISPLAY_CONTENTS)
+		return 1;
+
+	/* A box of its own ends the line. */
+	return 0;
 }
 
 /* Tells whether an element met on the way ends the run: a line break, what is drawn whole, what is not edited, or a block. */
@@ -2320,17 +2451,19 @@ editing_context_ends(
 	int control;
 	int editable;
 	int in_line;
-	int match;
 
 	/* An element of another kind than HTML's is a picture or a formula; a form control keeps its own text. */
 	if (element->ns != DOM_NS_HTML)
 		return 1;
+
+	/* A form control keeps its own text. */
 	control = dom_control_kind(element);
 	if (control != DOM_CONTROL_NONE)
 		return 1;
+
+	/* So is what is drawn whole. */
 	for (index = 0; index < sizeof(whole) / sizeof(whole[0]); index++) {
-		match = element->tag == whole[index];
-		if (match)
+		if (element->tag == whole[index])
 			return 1;
 	}
 
@@ -2338,6 +2471,8 @@ editing_context_ends(
 	editable = dom_element_editable(element);
 	if (!editable)
 		return 1;
+
+	/* And a block. */
 	in_line = editing_context_inline(walk, element);
 	return !in_line;
 }
@@ -2557,10 +2692,14 @@ editing_paint_caret(
 	error = paint_around_begin(list, tree, box, 1, &around);
 	if (error != 0)
 		return error;
+
+	/* The caret's color. */
 	color = css_caret_color(box->style);
 
 	/* A caret on a ground takes its ink, unless it does not show at all; a kana input's block at a line's end keeps the caret's color. */
-	if (ink != 0U && (color >> 24) != 0U && !tree->caret_block_end)
+	if (ink != 0U &&
+	    (color >> 24) != 0U &&
+	    !tree->caret_block_end)
 		color = ink;
 
 	/* At its line's end a kana input's caret is a block one character wide, to the left of its place in a right-to-left paragraph; narrower than a pixel stays a line. */

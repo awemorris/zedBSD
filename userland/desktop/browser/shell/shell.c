@@ -197,7 +197,8 @@ struct shell_state;
  *
  * label is the name the row of tabs shows for the page, and marks the
  * marks of its navigation the counters wrote (stats.c).  close_asked says
- * the tab is to be closed once no switch of tabs is under way.  typed is
+ * the tab is to be closed once no switch of tabs is under way, and page_close
+ * that the page asked for it to be closed, which the loop does.  typed is
  * what was typed into the location's field and left there, not opened.
  * opener is the tab whose page asked for this one behind it (NULL for a tab
  * opened otherwise, or once that one closed), which keeps its tabs in the
@@ -234,6 +235,7 @@ struct shell_tab {
 	char label[SHELL_TABS_LABEL_MAX];
 	struct shell_marks marks;
 	int close_asked;
+	int page_close;
 	struct shell_typed typed;
 	struct shell_tab *opener;
 	unsigned zoom;
@@ -437,6 +439,9 @@ struct shell_state {
  * typed one (a later start's URL) is a location loaded as a tab's first page;
  * refused is the tabs of a window that could not take it (full, or going), for
  * the line said when no window of its own can be made either (0: none).
+ * window_number is the number of the window the request is for, which the view
+ * made for it takes (0: none, or taken), and instance is the one it is given
+ * back to when no view takes it.
  */
 struct shell_open {
 	struct shell_open *next;
@@ -459,6 +464,8 @@ struct shell_open {
 	int background;
 	int typed;
 	unsigned refused;
+	uint64_t window_number;
+	struct browser_instance *instance;
 };
 
 /*
@@ -540,6 +547,7 @@ static void shell_drag_answered(void *context, struct browser_view *view, unsign
 static void shell_drag_image(struct shell_state *state, const struct browser_image *image);
 static void shell_context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits, const char *link);
 static void shell_find_asked(void *context, struct browser_view *view, int step);
+static void shell_close_window(void *context, struct browser_view *view);
 static void shell_find_result(void *context, struct browser_view *view, const struct browser_find *found);
 static void shell_find_follow(struct shell_state *state);
 static int shell_find_state(struct shell_state *state);
@@ -558,14 +566,14 @@ static void shell_reload(struct shell_state *state);
 static void shell_follow(struct shell_state *state, const char *target);
 static void shell_follow_typed(struct shell_state *state, const char *typed);
 static int shell_instance(struct kl_app *app, struct shell_downloads *downloads, struct browser_instance **instance);
-static int shell_window_create(struct shell_program *program, const struct shell_open *open, struct shell_state **made);
+static int shell_window_create(struct shell_program *program, struct shell_open *open, struct shell_state **made);
 static void shell_abandon(struct shell_state *state);
-static int shell_tab_create(struct shell_state *state, const struct shell_open *open, struct shell_tab **made);
+static int shell_tab_create(struct shell_state *state, struct shell_open *open, struct shell_tab **made);
 static void shell_tab_destroy(struct shell_tab *tab);
 static void shell_tab_select(struct shell_state *state, struct shell_tab *tab);
 static int shell_tab_shown(const struct shell_tab *tab);
 static int shell_tab_load(struct shell_tab *tab, const struct shell_open *open);
-static int shell_tab_open(struct shell_state *state, const struct shell_open *open, struct shell_tab *after);
+static int shell_tab_open(struct shell_state *state, struct shell_open *open, struct shell_tab *after);
 static void shell_tab_new(struct shell_state *state);
 static void shell_tab_cycle(struct shell_state *state, int step);
 static void shell_tab_close(struct shell_state *state, struct shell_tab *tab);
@@ -579,6 +587,7 @@ static int shell_downloads_card_look(struct shell_state *state);
 static struct kl_text *shell_card_text(struct shell_state *state);
 static int shell_quit_ask(struct shell_program *program, struct shell_state *state);
 static void shell_close_ask(struct shell_program *program);
+static void shell_pages_close(struct shell_program *program);
 static void shell_tab_switch(struct shell_state *state, struct shell_tab *tab);
 static void shell_tab_leave(struct shell_state *state);
 static void shell_tab_enter(struct shell_state *state, struct shell_tab *tab);
@@ -647,7 +656,7 @@ static void shell_open_overflow(struct shell_state *state, const char *location)
 static void shell_open_rescue(struct shell_state *state);
 static char *shell_open_string(const char *string, int *failed);
 static void shell_open_pending(struct shell_program *program);
-static void shell_open_carry(struct shell_program *program, const struct shell_open *open);
+static void shell_open_carry(struct shell_program *program, struct shell_open *open);
 static void shell_popup_size(const struct shell_open *open, const struct shell_options *options, uint32_t *width, uint32_t *height);
 static uint32_t shell_popup_side(unsigned asked, uint32_t usual, uint32_t least, uint32_t most);
 static int shell_typed_location(struct shell_state *state, const char *typed, char **location);
@@ -811,7 +820,7 @@ shell_run(
 static int
 shell_window_create(
 	struct shell_program *program,
-	const struct shell_open *open,
+	struct shell_open *open,
 	struct shell_state **made)
 {
 	struct shell_state *state;
@@ -968,7 +977,7 @@ shell_window_create(
 static int
 shell_tab_create(
 	struct shell_state *state,
-	const struct shell_open *open,
+	struct shell_open *open,
 	struct shell_tab **made)
 {
 	struct shell_program *program;
@@ -1022,6 +1031,7 @@ shell_tab_create(
 	callbacks.drag_answer = shell_drag_answered;
 	callbacks.context_menu = shell_context_menu;
 	callbacks.find_ask = shell_find_asked;
+	callbacks.close_window = shell_close_window;
 	callbacks.find_told = shell_find_result;
 	callbacks.zoom = shell_zoom_asked;
 	callbacks.library_ask = shell_library_asked;
@@ -1056,10 +1066,11 @@ shell_tab_create(
 	view_options.frame_wake = shell_frame_wake;
 	view_options.frame_wake_context = tab;
 
-	/* What a window a page asked for takes from the request: the name of its window, the sandbox, and the opener's sessionStorage. */
+	/* What a window a page asked for takes from the request: the name of its window, the sandbox, its number, and the opener's sessionStorage. */
 	if (open != NULL) {
 		view_options.window_name = open->name;
 		view_options.sandbox = open->sandbox;
+		view_options.window_number = open->window_number;
 		if (open->source != NULL) {
 			view_options.session_source = open->source->view;
 			view_options.session_origin = open->opener_origin;
@@ -1074,6 +1085,10 @@ shell_tab_create(
 		free(tab);
 		return error;
 	}
+
+	/* The view has the request's number now. */
+	if (open != NULL)
+		open->window_number = 0U;
 
 	/* The window's list, after its older tabs. */
 	for (link = &state->tabs; *link != NULL; link = &(*link)->next)
@@ -1255,7 +1270,7 @@ shell_tab_load(
 static int
 shell_tab_open(
 	struct shell_state *state,
-	const struct shell_open *open,
+	struct shell_open *open,
 	struct shell_tab *after)
 {
 	struct shell_tab *tab;
@@ -2862,6 +2877,9 @@ shell_loop(
 		/* What pages and later starts asked to open is opened now that no list is walked (a tab of the asking window, or a window of its own), and the closed windows are taken down. */
 		shell_open_pending(program);
 
+		/* The tabs whose pages asked to be closed go, after what they asked to open before. */
+		shell_pages_close(program);
+
 		/* The last window the person closed stays for the question while downloads still go. */
 		shell_close_ask(program);
 		for (state = program->windows; state != NULL; state = next) {
@@ -3138,6 +3156,40 @@ shell_quit_ask(
 
 	/* Succeeded: asked. */
 	return 1;
+}
+
+/*
+ * Closes the tabs whose pages asked for it, as the person closing them would:
+ * the front one shows a neighbor first, and the last one closes its window.
+ */
+static void
+shell_pages_close(
+	struct shell_program *program)
+{
+	struct shell_state *state;
+	struct shell_tab *tab;
+
+	/* A program that is ending closes all anyway. */
+	if (program->quitting)
+		return;
+
+	/* Each window's marked tabs, one at a time, each looked for anew since a close changes the list. */
+	for (state = program->windows; state != NULL; state = state->next) {
+		while (!state->window.closed) {
+			for (tab = state->tabs; tab != NULL; tab = tab->next) {
+				if (tab->page_close)
+					break;
+			}
+
+			/* None is left in this window. */
+			if (tab == NULL)
+				break;
+
+			/* The mark is taken before the close, which may only be promised while the tabs switch. */
+			tab->page_close = 0;
+			shell_tab_close(state, tab);
+		}
+	}
 }
 
 /* Keeps the last window the person closed open, while downloads still go, and asks there whether to quit. */
@@ -3947,6 +3999,9 @@ shell_open_free(
 {
 	if (open == NULL)
 		return;
+
+	/* A number no view took is given back to the instance it came from. */
+	browser_open_drop(open->instance, open->window_number);
 	free(open->url);
 	free(open->name);
 	free(open->referrer);
@@ -4255,7 +4310,7 @@ shell_open_pending(
 static void
 shell_open_carry(
 	struct shell_program *program,
-	const struct shell_open *open)
+	struct shell_open *open)
 {
 	struct shell_state *from;
 	struct shell_state *made;
@@ -4358,7 +4413,8 @@ shell_popup_side(
 /*
  * The view's callback: a page asks to open another (a tab, or a window of its
  * own for a popup).  The request is copied and kept, and carried out by the
- * loop once it is not walking its lists.  Returns 0, or ENOMEM.
+ * loop once it is not walking its lists.  Returns 0, ECANCELED when the
+ * program is ending, or ENOMEM.
  */
 static int
 shell_open_window(
@@ -4388,7 +4444,7 @@ shell_open_window(
 	state = tab->window;
 	program = state->program;
 	if (program->quitting)
-		return 0;
+		return ECANCELED;
 
 	/* The request, copied. */
 	open = calloc(1U, sizeof(*open));
@@ -4426,6 +4482,10 @@ shell_open_window(
 	open->background = request->background;
 	if (!request->noopener)
 		open->source = tab;
+
+	/* The request is taken from here on, and its number with it. */
+	open->window_number = request->window_number;
+	open->instance = program->instance;
 
 	/*
 	 * The line the tests read.  Written whole, the name and the referrer are
@@ -5245,7 +5305,11 @@ shell_text_input(
 	 * ordinary one.
 	 */
 	session = browser_view_text_session(tab->view);
-	same_field = session == tab->text_session && !tab->text_secret;
+	same_field = 0;
+	if (session == tab->text_session && !tab->text_secret)
+		same_field = 1;
+
+	/* A new session: the text input goes off first, except around a password field. */
 	if (session != tab->text_session) {
 		if (!secret && !tab->text_secret)
 			kl_window_text_input(state->window.kui, 0);
@@ -5284,7 +5348,9 @@ shell_text_input(
 	 * It waits with a context not yet known: the input method would be
 	 * given the text told before along with it, which the commit made old.
 	 */
-	if (known || secret || !same_field)
+	if (known ||
+	    secret ||
+	    !same_field)
 		kl_window_text_cursor(state->window.kui, (int)caret[0], (int)caret[1] + (int)state->top, (int)caret[2], (int)caret[3]);
 
 	/* The text input is on. */
@@ -7576,6 +7642,19 @@ shell_find_asked(
 
 	/* The bar keeps what was asked; the round does it. */
 	shell_find_ask(&state->find, step);
+}
+
+/* The view's callback: its page asks to be closed.  The tab is only marked, since the loop closes it once no list is walked. */
+static void
+shell_close_window(
+	void *context,
+	struct browser_view *view)
+{
+	struct shell_tab *tab;
+
+	UNUSED_PARAMETER(view);
+	tab = context;
+	tab->page_close = 1;
 }
 
 /* What a tab's search has found (browser_view's find_told), for its bar. */

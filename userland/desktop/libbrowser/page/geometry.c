@@ -211,6 +211,7 @@ static void geometry_scroll_followers(struct page *page, int laid_out);
 static void geometry_scroll_kept(struct page *page);
 static int geometry_scroll_within(const struct page *page, double x, double y);
 static void geometry_scroll_keep(struct page *page);
+static void geometry_timelines_flush(struct page *page);
 static void geometry_auto_tell(struct page *page);
 static void geometry_auto_set(struct page *page, struct dom_element *element, unsigned state);
 static int geometry_auto_held(struct page *page, const struct dom_element *element);
@@ -3269,7 +3270,9 @@ page_css_animations(
 		return geometry_child_animations(page, window, root, out);
 
 	/* Brings style and layout up to date before reading active motions (which also creates page->motions). */
-	if (!geometry_layout(page)) {
+	if (geometry_layout(page)) {
+		geometry_timelines_flush(page);
+	} else {
 		walk_root = root != NULL ? (struct dom_node *)root : (page->document != NULL ? &page->document->node : NULL);
 		if (walk_root != NULL) {
 			style = malloc(sizeof(*style));
@@ -3282,6 +3285,19 @@ page_css_animations(
 	if (page->motions == NULL)
 		return 0;
 	return css_motions_list(page->motions, root, out);
+}
+
+/*
+ * Samples, on the layout a script forced, the progress timelines of the CSS
+ * animations that have no sample yet or a new range (the others wait for the
+ * next frame), laid out once more for what that changes.
+ */
+static void
+geometry_timelines_flush(
+	struct page *page)
+{
+	if (page->window != NULL && page_timelines_settle_clocks(page, 2))
+		(void)geometry_layout(page);
 }
 
 /*
@@ -3486,6 +3502,9 @@ page_css_animation_sync(
 		if (window->motions_state != NULL)
 			motions = window->motions_state->motions;
 	} else {
+		/* One on a progress timeline is asked about with its timeline sampled on the layout. */
+		if (serial != 0U && page->motions != NULL && css_motions_timelines(page->motions) != 0U && geometry_layout(page))
+			geometry_timelines_flush(page);
 		dirty = page_needs_layout_for_motions(page);
 		motions = page->motions;
 	}
