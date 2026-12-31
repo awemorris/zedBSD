@@ -108,7 +108,11 @@ static const char *const seeds[] = {
 	"@fragment fn f() { discard; }\n",
 	"@group(0) @binding(0) var t: texture_2d<f32>; @group(0) @binding(1) var s: sampler; var<private> x: i32;\n"
 	"fn w(p: ptr<function, i32>, a: texture_2d<f32>, b: sampler) { *p += x; let q = &*p; _ = textureSampleLevel(a, b, vec2f(), 0.0); }\n"
-	"@fragment fn f() { var y: i32; var v: vec3f; w(&y, t, s); y++; v.x = v.y; _ = v.xy; }\n"
+	"@fragment fn f() { var y: i32; var v: vec3f; w(&y, t, s); y++; v.x = v.y; _ = v.xy; }\n",
+	"var<private> g: bool; var<workgroup> w: i32;\n"
+	"fn a(p: ptr<function, bool>, c: bool) -> bool { *p = c && g; return *p && workgroupUniformLoad(&w) > 0; }\n"
+	"fn b() -> bool { var v: bool; let q = &v; _ = g && a(q, true); workgroupBarrier(); return v; }\n"
+	"@compute @workgroup_size(1) fn e(@builtin(local_invocation_index) i: u32) { _ = b() || i > 0u; _ = workgroupUniformLoad(&w); }\n"
 };
 
 int
@@ -129,6 +133,7 @@ main(
 	validate_uses_cases();
 	validate_entry_cases();
 	validate_alias_cases();
+	validate_uniform_cases();
 	check_control();
 	check_mutations(MUTATIONS * times);
 
@@ -367,6 +372,14 @@ validate_large(
 		fits = 1;
 	check(fits != 0, label, large.error.text);
 	check(seconds < LARGE_SECONDS, label, "takes too long");
+}
+
+/* Sets the allocation that is to fail: the which-th from now, or none for 0. */
+void
+validate_fail_allocation(
+	long which)
+{
+	allocation_countdown = which;
 }
 
 /* Fails each allocation of the validation of one source in turn. */
