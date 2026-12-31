@@ -128,9 +128,9 @@ onload = async function () {
 		is(group + ' frame table', theirTable.get(0), ours);
 		is(group + ' frame table call', theirTable.get(0)(), 7);
 
-		// Every object of WebAssembly's is refused by the clone, told by what it holds and not by what a script says of it.
+		// Every object of WebAssembly's but a Module (clone.js) is refused by the clone, told by what it holds and not
+		// by what a script says of it.
 		var objects = {
-			Module: new WebAssembly.Module(answering),
 			Instance: new WebAssembly.Instance(new WebAssembly.Module(answering)),
 			Memory: new WebAssembly.Memory({ initial: 1 }),
 			Table: new WebAssembly.Table({ element: 'anyfunc', initial: 1 }),
