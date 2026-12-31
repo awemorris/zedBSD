@@ -108,6 +108,7 @@ struct relay {
 	unsigned server_port;
 	atomic_int stalled;
 	atomic_int cut;
+	atomic_int cut_sent;	/* ends a connection once what the backend sent on it went on */
 	atomic_int ending;
 	atomic_uint ordered;
 	atomic_uint done;
@@ -322,11 +323,12 @@ call_new(
 	rf_call_begin(call, NULL, 120000, 0);
 }
 
-/* Connects to a share; a failure ends the run, since nothing can be checked. */
+/* Connects to a folder of a share; a failure ends the run, since nothing can be checked. */
 static void *
-connect_share(
+connect_in(
 	unsigned port,
-	const char *place)
+	const char *place,
+	const char *folder)
 {
 	struct rf_target target;
 	struct rf_asker asker;
@@ -340,7 +342,7 @@ connect_share(
 	target.user = account;
 	target.domain = "";
 	target.place = place;
-	target.folder = "";
+	target.folder = folder;
 	target.key_file = "";
 	asker.ask = ask_password;
 	asker.context = NULL;
@@ -352,6 +354,22 @@ connect_share(
 		exit(2);
 	}
 	return server;
+}
+
+static void *
+connect_share(
+	unsigned port,
+	const char *place)
+{
+	return connect_in(port, place, "");
+}
+
+static void *
+connect_folder(
+	unsigned port,
+	const char *folder)
+{
+	return connect_in(port, "files", folder);
 }
 
 /* Opens a file; the call of the try is left in call. */
@@ -570,6 +588,7 @@ relay_accept(
 /* Moves what one end sent towards the other; the connection ends when an end does. */
 static void
 relay_move(
+	struct relay *relay,
 	struct relay_pair *pair,
 	int side)
 {
@@ -595,8 +614,11 @@ relay_move(
 	}
 	if (got > 0)
 		way->sent += (size_t)got;
-	if (way->sent == way->have)
-		way->have = 0;
+	if (way->sent != way->have)
+		return;
+	way->have = 0;
+	if (side == 0 && atomic_exchange(&relay->cut_sent, 0) != 0)
+		relay_drop(pair);
 }
 
 /* The relay's thread: copies while it is not stalled, and obeys the test's orders. */
@@ -658,7 +680,7 @@ relay_run(
 		for (index = 0; index < RELAY_PAIRS; index++) {
 			pair = &relay->pairs[index];
 			for (side = 0; pair->used != 0 && side < 2; side++)
-				relay_move(pair, side);
+				relay_move(relay, pair, side);
 		}
 	}
 	for (index = 0; index < RELAY_PAIRS; index++) {
@@ -1786,6 +1808,819 @@ fake_configuration(
 	fake_end(&fake, server);
 }
 
+/* Removes a name with a call of its own. */
+static int
+remove_at(
+	void *server,
+	struct rf_call *call,
+	const char *path,
+	int folder)
+{
+	call_new(call);
+	if (folder != 0)
+		return rf_smb_backend.remove_folder(server, call, path);
+	return rf_smb_backend.remove_file(server, call, path);
+}
+
+static int
+rename_at(
+	void *server,
+	struct rf_call *call,
+	const char *from,
+	const char *to,
+	unsigned flags)
+{
+	call_new(call);
+	return rf_smb_backend.rename(server, call, from, to, flags);
+}
+
+/* Checks the errno and that nothing is said to be unsure. */
+static void
+check_answer(
+	int error,
+	const struct rf_call *call,
+	int want,
+	const char *what)
+{
+	check(error == want && call->unsure == 0, what);
+	if (error != want || call->unsure != 0)
+		printf("  %s: %d (%s) %s unsure %d\n", what, error, strerror(error), call->detail, call->unsure);
+}
+
+static int
+disk_missing(
+	const char *name)
+{
+	char full[PATH_SIZE];
+	struct stat status;
+
+	path_in(full, name);
+	return lstat(full, &status) != 0 && errno == ENOENT;
+}
+
+static int
+disk_kind(
+	const char *name,
+	mode_t kind)
+{
+	char full[PATH_SIZE];
+	struct stat status;
+
+	path_in(full, name);
+	return lstat(full, &status) == 0 && (status.st_mode & S_IFMT) == kind;
+}
+
+static void
+make_text(
+	const char *name,
+	const char *text)
+{
+	make_disk_file(name, (const uint8_t *)text, strlen(text), 0644);
+}
+
+static int
+is_text(
+	const char *name,
+	const char *text)
+{
+	return disk_is(name, (const uint8_t *)text, strlen(text));
+}
+
+static void
+make_disk_link(
+	const char *target,
+	const char *name)
+{
+	char full[PATH_SIZE];
+
+	path_in(full, name);
+	(void)unlink(full);
+	if (symlink(target, full) != 0) {
+		printf("FAIL: cannot make %s\n", full);
+		exit(2);
+	}
+}
+
+/* The names of one folder, as a list of the backend gives them. */
+struct names {
+	char name[8][256];
+	enum rf_kind kind[8];
+	unsigned count;
+};
+
+static int
+collect_name(
+	void *context_of,
+	const char *name,
+	const struct rf_info *info)
+{
+	struct names *names;
+
+	names = context_of;
+	if (names->count < 8) {
+		(void)snprintf(names->name[names->count], sizeof(names->name[0]), "%s", name);
+		names->kind[names->count] = info->kind;
+		names->count++;
+	}
+	return 0;
+}
+
+/* Lists a folder; whether name is in it. */
+static int
+listed(
+	void *server,
+	const char *folder,
+	const char *name)
+{
+	struct names names;
+	struct rf_call call;
+	unsigned index;
+
+	memset(&names, 0, sizeof(names));
+	call_new(&call);
+	if (rf_smb_backend.list(server, &call, folder, collect_name, &names) != 0)
+		return 0;
+	for (index = 0; index < names.count; index++) {
+		if (strcmp(names.name[index], name) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+/* Empties a folder the way "rm -r" does: by the kinds of the list, then the folder. */
+static void
+remove_tree(
+	void *server,
+	const char *path,
+	unsigned depth)
+{
+	struct names names;
+	struct rf_call call;
+	char below[PATH_SIZE];
+	unsigned index;
+
+	memset(&names, 0, sizeof(names));
+	call_new(&call);
+	if (depth > 4 || rf_smb_backend.list(server, &call, path, collect_name, &names) != 0)
+		return;
+	for (index = 0; index < names.count; index++) {
+		(void)snprintf(below, sizeof(below), "%s/%s", path, names.name[index]);
+		if (names.kind[index] == RF_KIND_FOLDER) {
+			remove_tree(server, below, depth + 1U);
+			(void)remove_at(server, &call, below, 1);
+		} else {
+			(void)remove_at(server, &call, below, 0);
+		}
+	}
+}
+
+/* Files and folders go, and only the ones asked for. */
+static void
+row_remove(
+	void *server)
+{
+	struct rf_call call;
+
+	row_begin("remove");
+	make_disk_folder("rm", 0755);
+	make_text("rm/file", "f");
+	make_disk_folder("rm/empty", 0755);
+	make_disk_folder("rm/full", 0755);
+	make_text("rm/full/inside", "in");
+	make_text("rm/keep", "k");
+	check_answer(remove_at(server, &call, "rm/file", 0), &call, 0, "a file");
+	check(disk_missing("rm/file") != 0, "the file is gone");
+	check_answer(remove_at(server, &call, "rm/empty", 1), &call, 0, "an empty folder");
+	check(disk_missing("rm/empty") != 0, "the folder is gone");
+	check_answer(remove_at(server, &call, "rm/full", 1), &call, ENOTEMPTY, "a folder with a file");
+	check_answer(remove_at(server, &call, "rm/none", 0), &call, ENOENT, "a missing file");
+	check_answer(remove_at(server, &call, "rm/none", 1), &call, ENOENT, "a missing folder");
+	check_answer(remove_at(server, &call, "rm/full", 0), &call, EISDIR, "a folder as a file");
+	check_answer(remove_at(server, &call, "rm/keep", 1), &call, ENOTDIR, "a file as a folder");
+	check_answer(remove_at(server, &call, "", 0), &call, EINVAL, "the top as a file");
+	check_answer(remove_at(server, &call, "", 1), &call, EINVAL, "the top as a folder");
+	check(is_text("rm/full/inside", "in") != 0 && is_text("rm/keep", "k") != 0, "nothing else went");
+	row_end();
+}
+
+/* A read-only file is not removed. */
+static void
+row_remove_attribute(
+	void *server)
+{
+	struct rf_call call;
+
+	row_begin("remove-attribute");
+	make_disk_file("read-only-file", (const uint8_t *)"r", 1, 0444);
+	check_answer(remove_at(server, &call, "read-only-file", 0), &call, EACCES, "a read-only file");
+	check(is_text("read-only-file", "r") != 0, "it stays");
+	row_end();
+}
+
+/* A link is removed itself, and what it leads to stays. */
+static void
+row_remove_link(
+	void *server)
+{
+	struct rf_call call;
+	int error;
+
+	row_begin("remove-link");
+	make_disk_folder("rl", 0755);
+	make_text("rl/target", "t");
+	make_disk_folder("rl/dir", 0755);
+	make_text("rl/dir/inside", "i");
+	make_disk_link("target", "rl/link");
+	make_disk_link("nowhere", "rl/broken");
+	make_disk_link("dir", "rl/dirlink");
+	check_answer(remove_at(server, &call, "rl/link", 0), &call, 0, "a link to a file");
+	check(disk_missing("rl/link") != 0 && is_text("rl/target", "t") != 0, "only the link went");
+	check_answer(remove_at(server, &call, "rl/broken", 0), &call, 0, "a link that leads nowhere");
+	check(disk_missing("rl/broken") != 0, "that link went");
+	check_answer(remove_at(server, &call, "rl/dirlink", 1), &call, ENOTDIR, "a link to a folder");
+	check(disk_kind("rl/dirlink", S_IFLNK) != 0 && is_text("rl/dir/inside", "i") != 0, "the link and its folder stay");
+	error = remove_at(server, &call, "rl/dirlink", 0);
+	printf("  a link to a folder removed as a file: %d (%s), the link %s\n", error, strerror(error),
+	       disk_missing("rl/dirlink") != 0 ? "is gone" : "stays");
+	check(is_text("rl/dir/inside", "i") != 0, "what the link leads to stays");
+	row_end();
+}
+
+/*
+ * Nothing is removed through a link: not by name, and not by emptying the tree
+ * the way "rm -r" does, which goes into what the list calls a folder.
+ */
+static void
+row_remove_through(
+	void *server,
+	unsigned port,
+	const char *inside)
+{
+	struct rf_call call;
+	char path[PATH_SIZE];
+	void *below;
+
+	row_begin("remove-through");
+	(void)snprintf(path, sizeof(path), "%s/file", inside);
+	make_text(path, "x");
+	(void)snprintf(path, sizeof(path), "%s/sub", inside);
+	make_disk_folder(path, 0755);
+	(void)snprintf(path, sizeof(path), "%s/sub/deep", inside);
+	make_text(path, "d");
+	make_text("rt-top/own", "o");
+
+	check_answer(remove_at(server, &call, "rt-top/ld/file", 0), &call, EACCES, "a file behind a link");
+	check(strstr(call.detail, "link") != NULL, "the words name the link");
+	check_answer(remove_at(server, &call, "rt-top/ld/sub", 1), &call, EACCES, "a folder behind a link");
+	check_answer(remove_at(server, &call, "rt-top/ld/sub/deep", 0), &call, EACCES, "a file deeper behind a link");
+	remove_tree(server, "rt-top", 0);
+	check_answer(remove_at(server, &call, "rt-top", 1), &call, ENOTEMPTY, "the folder with the link");
+	(void)snprintf(path, sizeof(path), "%s/file", inside);
+	check(is_text(path, "x") != 0, "the file behind stays");
+	(void)snprintf(path, sizeof(path), "%s/sub/deep", inside);
+	check(is_text(path, "d") != 0, "the deeper file stays");
+	check(disk_missing("rt-top/own") != 0, "the folder's own file went");
+
+	/* The folder of the registration may itself be a link. */
+	if (port != 0) {
+		make_disk_link("rt-target", "rt-registered");
+		make_text("rt-target/mine", "m");
+		below = connect_folder(port, "rt-registered");
+		check_answer(remove_at(below, &call, "mine", 0), &call, 0, "in a registered link");
+		check(disk_missing("rt-target/mine") != 0, "removed in the registered folder");
+		rf_smb_backend.close(below);
+	}
+	row_end();
+}
+
+/* A file another holds is marked and goes when the other lets go. */
+static void
+row_remove_open(
+	void *server,
+	unsigned port)
+{
+	struct rf_call call;
+	struct rf_info info;
+	struct peer peer;
+
+	row_begin("remove-open");
+	make_text("held-removed", "h");
+	start_peer(&peer, port);
+	check(peer_says(&peer, "hold held-removed 1 7 0") != 0, "another holds it");
+	check_answer(remove_at(server, &call, "held-removed", 0), &call, 0, "removed while held");
+	check(listed(server, "", "held-removed") != 0, "the name is still listed");
+	check(look_name(server, "held-removed", &info) == EBUSY, "a look says busy");
+	check(peer_says(&peer, "close") != 0, "the other lets go");
+	stop_peer(&peer);
+	check(disk_missing("held-removed") != 0, "it went then");
+	check(look_name(server, "held-removed", &info) == ENOENT, "a look says it is gone");
+	row_end();
+}
+
+/* A removal the server takes and then cannot do leaves the name, and a look shows it. */
+static void
+row_remove_kept(
+	void *server,
+	unsigned port,
+	int permissions)
+{
+	struct rf_call call;
+	struct rf_info info;
+	struct peer peer;
+
+	row_begin("remove-kept");
+	make_disk_folder("kept", 0755);
+	make_text("kept/held", "k");
+	if (permissions != 0) {
+		start_peer(&peer, port);
+		check(peer_says(&peer, "hold kept\\held 1 7 0") != 0, "another holds it");
+		check_answer(remove_at(server, &call, "kept/held", 0), &call, 0, "removed while held");
+		make_disk_folder("kept", 0555);
+		/* The other's close may be told the removal failed. */
+		(void)peer_says(&peer, "close");
+		stop_peer(&peer);
+		make_disk_folder("kept", 0755);
+	} else {
+		check_answer(remove_at(server, &call, "kept/held", 0), &call, 0, "the server takes it");
+	}
+	check(is_text("kept/held", "k") != 0, "the file is still there");
+	check(look_name(server, "kept/held", &info) == 0 && listed(server, "kept", "held") != 0, "a look and a list show it");
+	row_end();
+}
+
+static void
+row_remove_busy(
+	void *server,
+	unsigned port)
+{
+	struct rf_call call;
+	struct peer peer;
+
+	row_begin("remove-busy");
+	make_text("busy-file", "b");
+	start_peer(&peer, port);
+	check(peer_says(&peer, "hold busy-file 1 3 0") != 0, "another holds it without sharing removal");
+	check_answer(remove_at(server, &call, "busy-file", 0), &call, EBUSY, "a busy file");
+	(void)peer_says(&peer, "close");
+	stop_peer(&peer);
+	check(is_text("busy-file", "b") != 0, "it stays");
+	row_end();
+}
+
+/* Renames that replace nothing: a taken name is refused and both stay. */
+static void
+row_rename(
+	void *server,
+	const struct server *fake)
+{
+	struct rf_call call;
+	unsigned sent;
+
+	row_begin("rename");
+	make_disk_folder("mv", 0755);
+	make_text("mv/a", "aaa");
+	make_text("mv/b", "bbb");
+	make_disk_folder("mv/d", 0755);
+	check_answer(rename_at(server, &call, "mv/a", "mv/c", 0), &call, 0, "to a new name");
+	check(disk_missing("mv/a") != 0 && is_text("mv/c", "aaa") != 0, "moved");
+	check_answer(rename_at(server, &call, "mv/c", "mv/b", 0), &call, EEXIST, "to a taken name");
+	check(is_text("mv/c", "aaa") != 0 && is_text("mv/b", "bbb") != 0, "both stay");
+	check_answer(rename_at(server, &call, "mv/c", "mv/C", 0), &call, 0, "a change of case");
+	check(listed(server, "mv", "C") != 0 && is_text("mv/C", "aaa") != 0, "listed under the new case");
+	check_answer(rename_at(server, &call, "mv/none", "mv/x", 0), &call, ENOENT, "a missing source");
+	check_answer(rename_at(server, &call, "mv/b", "mv/nowhere/x", 0), &call, ENOENT, "a missing parent");
+	sent = 0;
+	if (fake != NULL)
+		sent = log_count(fake, "request 1 SET_INFO");
+	check_answer(rename_at(server, &call, "mv/d", "mv/d/in", 0), &call, EINVAL, "into itself");
+	check_answer(rename_at(server, &call, "", "mv/x", 0), &call, EINVAL, "the top");
+	check_answer(rename_at(server, &call, "mv/b", "", RF_RENAME_REPLACE), &call, EINVAL, "onto the top");
+	if (fake != NULL)
+		check(log_count(fake, "request 1 SET_INFO") == sent, "nothing was sent for them");
+	check(is_text("mv/b", "bbb") != 0 && disk_kind("mv/d", S_IFDIR) != 0, "unchanged");
+	row_end();
+}
+
+/* A replacement moves the source over the target, or changes nothing. */
+static void
+row_replace(
+	void *server)
+{
+	struct rf_call call;
+
+	row_begin("replace");
+	make_disk_folder("rp", 0755);
+	make_text("rp/src", "new");
+	make_text("rp/dst", "old");
+	check_answer(rename_at(server, &call, "rp/src", "rp/dst", RF_RENAME_REPLACE), &call, 0, "a file over a file");
+	check(disk_missing("rp/src") != 0 && is_text("rp/dst", "new") != 0, "replaced");
+	make_disk_folder("rp/fs", 0755);
+	make_text("rp/fs/inside", "i");
+	make_disk_folder("rp/fe", 0755);
+	check_answer(rename_at(server, &call, "rp/fs", "rp/fe", RF_RENAME_REPLACE), &call, 0, "a folder over an empty folder");
+	check(is_text("rp/fe/inside", "i") != 0 && disk_missing("rp/fs") != 0, "the folder replaced");
+	make_disk_folder("rp/fs2", 0755);
+	make_disk_folder("rp/fn", 0755);
+	make_text("rp/fn/kept", "k");
+	check_answer(rename_at(server, &call, "rp/fs2", "rp/fn", RF_RENAME_REPLACE), &call, ENOTEMPTY, "over a folder with a file");
+	check(is_text("rp/fn/kept", "k") != 0 && disk_kind("rp/fs2", S_IFDIR) != 0, "both stay");
+	make_text("rp/f", "f");
+	make_disk_folder("rp/fo", 0755);
+	check_answer(rename_at(server, &call, "rp/f", "rp/fo", RF_RENAME_REPLACE), &call, EISDIR, "a file over a folder");
+	check(is_text("rp/f", "f") != 0 && disk_kind("rp/fo", S_IFDIR) != 0, "file and folder stay");
+	make_text("rp/g", "g");
+	check_answer(rename_at(server, &call, "rp/fo", "rp/g", RF_RENAME_REPLACE), &call, ENOTDIR, "a folder over a file");
+	check(is_text("rp/g", "g") != 0 && disk_kind("rp/fo", S_IFDIR) != 0, "folder and file stay");
+	row_end();
+}
+
+/* Lets go of the other's hold after a moment. */
+static void *
+close_later(
+	void *context_of)
+{
+	struct timespec pause;
+
+	pause.tv_sec = 0;
+	pause.tv_nsec = 300000000;
+	(void)nanosleep(&pause, NULL);
+	(void)peer_says(context_of, "close");
+	return NULL;
+}
+
+/* A replacement of an open target waits, then says busy and changes nothing. */
+static void
+row_replace_open(
+	void *server,
+	unsigned port)
+{
+	struct rf_call call;
+	struct rf_file *own;
+	struct peer peer;
+	pthread_t closer;
+	long long began;
+	long long took;
+	int error;
+
+	row_begin("replace-open");
+	make_text("ro-src", "source");
+	make_text("ro-dst", "target");
+	start_peer(&peer, port);
+	check(peer_says(&peer, "hold ro-dst 1 7 0") != 0, "another holds the target");
+	began = milliseconds();
+	error = rename_at(server, &call, "ro-src", "ro-dst", RF_RENAME_REPLACE);
+	took = milliseconds() - began;
+	check_answer(error, &call, EBUSY, "an open target");
+	printf("  replace-open: busy after %lld ms\n", took);
+	check(took >= 1000 && took < 2000, "after a second of trying");
+	check(is_text("ro-src", "source") != 0 && is_text("ro-dst", "target") != 0, "both stay");
+	(void)peer_says(&peer, "close");
+	check(open_as(server, &call, "ro-dst", RF_OPEN_READ, &own) == 0, "our own open of the target");
+	check_answer(rename_at(server, &call, "ro-src", "ro-dst", RF_RENAME_REPLACE), &call, EBUSY, "our own handle");
+	check(is_text("ro-src", "source") != 0 && is_text("ro-dst", "target") != 0, "both still stay");
+	if (own != NULL)
+		check(close_file(server, own, NULL) == 0, "closed");
+	check(peer_says(&peer, "hold ro-dst 1 7 0") != 0, "held again");
+	(void)pthread_create(&closer, NULL, close_later, &peer);
+	check_answer(rename_at(server, &call, "ro-src", "ro-dst", RF_RENAME_REPLACE), &call, 0, "once the other lets go");
+	(void)pthread_join(closer, NULL);
+	stop_peer(&peer);
+	check(disk_missing("ro-src") != 0 && is_text("ro-dst", "source") != 0, "replaced");
+	row_end();
+}
+
+/* A folder nothing may be changed in. */
+static void
+row_replace_denied(
+	void *server)
+{
+	struct rf_call call;
+
+	row_begin("replace-denied");
+	make_disk_folder("rd", 0755);
+	make_text("rd/src", "s");
+	make_text("rd/dst", "d");
+	make_disk_folder("rd", 0555);
+	check_answer(rename_at(server, &call, "rd/src", "rd/dst", RF_RENAME_REPLACE), &call, EBUSY, "onto a name there");
+	check_answer(rename_at(server, &call, "rd/src", "rd/none", RF_RENAME_REPLACE), &call, EACCES, "onto no name");
+	make_disk_folder("rd", 0755);
+	check(is_text("rd/src", "s") != 0 && is_text("rd/dst", "d") != 0 && disk_missing("rd/none") != 0, "nothing changed");
+	row_end();
+}
+
+/* A target that is a link keeps the link and takes the bytes; a source that is a link moves itself. */
+static void
+row_replace_link(
+	void *server)
+{
+	struct rf_call call;
+
+	row_begin("replace-link");
+	make_text("lk-file", "old");
+	make_disk_link("lk-file", "lk-link");
+	make_text("lk-src", "new");
+	check_answer(rename_at(server, &call, "lk-src", "lk-link", RF_RENAME_REPLACE), &call, 0, "over a link");
+	check(disk_kind("lk-link", S_IFLNK) != 0 && is_text("lk-file", "new") != 0 && disk_missing("lk-src") != 0,
+	      "the link stays and its file is new");
+	make_text("lk2-file", "t");
+	make_disk_link("lk2-file", "lk2-link");
+	make_text("lk2-dst", "d");
+	check_answer(rename_at(server, &call, "lk2-link", "lk2-dst", RF_RENAME_REPLACE), &call, 0, "of a link");
+	check(disk_kind("lk2-dst", S_IFLNK) != 0 && disk_missing("lk2-link") != 0 && is_text("lk2-file", "t") != 0,
+	      "the link moved and its file stays");
+	row_end();
+}
+
+/* A folder with an open file inside does not move. */
+static void
+row_rename_inside(
+	void *server)
+{
+	struct rf_call call;
+	struct rf_file *file;
+
+	row_begin("rename-inside");
+	make_disk_folder("ri", 0755);
+	make_text("ri/in", "in");
+	check(open_as(server, &call, "ri/in", RF_OPEN_READ, &file) == 0, "opened inside");
+	check_answer(rename_at(server, &call, "ri", "ri2", 0), &call, EACCES, "a folder with an open file");
+	check(is_text("ri/in", "in") != 0 && disk_missing("ri2") != 0, "nothing moved");
+	if (file != NULL)
+		check(close_file(server, file, NULL) == 0, "closed");
+	row_end();
+}
+
+/* What the two threads of the race count. */
+struct race {
+	void *server;
+	atomic_int done;
+	unsigned busy;
+	unsigned failed;
+};
+
+#define RACE_SIZE	65536U
+#define RACE_ROUNDS	200U
+
+/* Replaces the file RACE_ROUNDS times, each time with one letter. */
+static void *
+race_writer(
+	void *context_of)
+{
+	struct race *race;
+	struct rf_call call;
+	struct rf_file *file;
+	static uint8_t bytes[RACE_SIZE];
+	unsigned round;
+	int error;
+
+	race = context_of;
+	for (round = 0; round < RACE_ROUNDS; round++) {
+		memset(bytes, 'a' + (int)(round % 26U), sizeof(bytes));
+		error = open_as(race->server, &call, "race.new", RF_OPEN_WRITE | RF_OPEN_NEW, &file);
+		if (error == 0) {
+			error = write_at(race->server, &call, file, 0, bytes, sizeof(bytes));
+			if (close_file(race->server, file, NULL) != 0)
+				error = EIO;
+		}
+		if (error == 0)
+			error = rename_at(race->server, &call, "race.new", "race", RF_RENAME_REPLACE);
+		if (error == EBUSY) {
+			race->busy++;
+			(void)remove_at(race->server, &call, "race.new", 0);
+		} else if (error != 0) {
+			race->failed++;
+			printf("  replace-race: writer %d (%s) %s\n", error, strerror(error), call.detail);
+		}
+	}
+	atomic_store(&race->done, 1);
+	return NULL;
+}
+
+/* The bytes of one read of the raced file. */
+struct race_bytes {
+	uint8_t bytes[RACE_SIZE];
+	size_t size;
+};
+
+static int
+race_sink(
+	void *context_of,
+	uint64_t offset,
+	const void *bytes,
+	size_t size)
+{
+	struct race_bytes *read_bytes;
+
+	read_bytes = context_of;
+	if (offset + size <= sizeof(read_bytes->bytes))
+		memcpy(read_bytes->bytes + offset, bytes, size);
+	read_bytes->size += size;
+	return 0;
+}
+
+/* A reader of a file that is replaced over and over sees each time one whole file. */
+static void
+row_replace_race(
+	void *server)
+{
+	static struct race_bytes read_bytes;
+	struct race race;
+	struct rf_call call;
+	struct rf_file *file;
+	pthread_t writer;
+	uint8_t *first;
+	struct timespec pause;
+	uint64_t end;
+	unsigned reads;
+	unsigned missing;
+	unsigned mixed;
+	unsigned failed;
+	size_t index;
+	int error;
+
+	row_begin("replace-race");
+	first = malloc(RACE_SIZE);
+	if (first == NULL)
+		exit(2);
+	memset(first, 'z', RACE_SIZE);
+	make_disk_file("race", first, RACE_SIZE, 0644);
+	free(first);
+	memset(&race, 0, sizeof(race));
+	race.server = server;
+	(void)pthread_create(&writer, NULL, race_writer, &race);
+	reads = 0;
+	missing = 0;
+	mixed = 0;
+	failed = 0;
+	pause.tv_sec = 0;
+	pause.tv_nsec = 5000000;
+	while (atomic_load(&race.done) == 0) {
+		/* A reader that never lets go for a moment would leave the writer no turn. */
+		(void)nanosleep(&pause, NULL);
+		error = open_as(server, &call, "race", RF_OPEN_READ, &file);
+		if (error == ENOENT) {
+			missing++;
+			continue;
+		}
+		if (error != 0) {
+			failed++;
+			printf("  replace-race: reader %d (%s) %s\n", error, strerror(error), call.detail);
+			continue;
+		}
+		read_bytes.size = 0;
+		end = UINT64_MAX;
+		call_new(&call);
+		error = rf_smb_backend.read(server, &call, file, 0, RACE_SIZE + 1U, race_sink, &read_bytes, &end);
+		if (error != 0) {
+			failed++;
+		} else if (read_bytes.size != RACE_SIZE) {
+			mixed++;
+		} else {
+			for (index = 1; index < RACE_SIZE; index++) {
+				if (read_bytes.bytes[index] != read_bytes.bytes[0]) {
+					mixed++;
+					break;
+				}
+			}
+		}
+		reads++;
+		(void)close_file(server, file, NULL);
+	}
+	(void)pthread_join(writer, NULL);
+	printf("  replace-race: %u replacements, %u busy, %u reads, %u missing, %u mixed or short, %u failed\n",
+	       RACE_ROUNDS, race.busy, reads, missing, mixed, failed + race.failed);
+	check(missing == 0, "the name was never missing to the reader");
+	check(mixed == 0, "no mixed or short file was read");
+	check(failed == 0 && race.failed == 0, "nothing else failed");
+	row_end();
+}
+
+/*
+ * A removal or a replacement that was sent and whose answer never came: the
+ * disk holds what was before or what is after, never neither.
+ */
+static void
+row_unsure_names_fake(void)
+{
+	static const char *const faults[] = { "cut-before@SET_INFO", "cut-after@SET_INFO" };
+	const char *arguments[5];
+	struct server fake;
+	struct rf_call call;
+	void *server;
+	unsigned which;
+	unsigned replace;
+	int before;
+	int after;
+	int error;
+
+	row_begin("unsure-names");
+	for (which = 0; which < 2; which++) {
+		for (replace = 0; replace < 2; replace++) {
+			arguments[0] = "--signing";
+			arguments[1] = "hmac";
+			arguments[2] = "--fault";
+			arguments[3] = faults[which];
+			arguments[4] = NULL;
+			make_text("un-src", "source");
+			make_text("un-dst", "target");
+			server = fake_connect(&fake, arguments);
+			if (replace != 0)
+				error = rename_at(server, &call, "un-src", "un-dst", RF_RENAME_REPLACE);
+			else
+				error = remove_at(server, &call, "un-src", 0);
+			check(error == ENOTCONN && call.unsure == 1, "sent and not answered");
+			check(log_count(&fake, "request 1 SET_INFO") == 1, "asked once");
+			fake_end(&fake, server);
+			before = is_text("un-src", "source") != 0 && is_text("un-dst", "target") != 0;
+			if (replace != 0)
+				after = disk_missing("un-src") != 0 && is_text("un-dst", "source") != 0;
+			else
+				after = disk_missing("un-src") != 0 && is_text("un-dst", "target") != 0;
+			check(before != 0 || after != 0, "before or after");
+			printf("  unsure-names: %s %s: %s\n", faults[which], replace != 0 ? "replace" : "remove",
+			       before != 0 ? "before" : (after != 0 ? "after" : "neither"));
+		}
+	}
+	row_end();
+}
+
+/* The same against Samba, through the relay, which drops the connection once the request went. */
+static void
+row_unsure_names_samba(
+	unsigned port)
+{
+	struct relay *relay;
+	struct rf_call call;
+	struct timespec pause;
+	void *server;
+	unsigned round;
+	unsigned replace;
+	unsigned befores[2];
+	unsigned afters[2];
+	unsigned neither;
+	int before;
+	int after;
+	int error;
+
+	row_begin("unsure-names");
+	relay = relay_start(port);
+	memset(befores, 0, sizeof(befores));
+	memset(afters, 0, sizeof(afters));
+	neither = 0;
+	pause.tv_sec = 0;
+	pause.tv_nsec = 100000000;
+	for (round = 0; round < 100; round++) {
+		replace = round % 2U;
+		make_text("un-src", "source");
+		make_text("un-dst", "target");
+		server = connect_share(relay->port, "files");
+		atomic_store(&relay->cut_sent, 1);
+		if (replace != 0)
+			error = rename_at(server, &call, "un-src", "un-dst", RF_RENAME_REPLACE);
+		else
+			error = remove_at(server, &call, "un-src", 0);
+		atomic_store(&relay->cut_sent, 0);
+		check(error == ENOTCONN && call.unsure == 1, "sent and not answered");
+		rf_smb_backend.close(server);
+		(void)nanosleep(&pause, NULL);
+		before = is_text("un-src", "source") != 0 && is_text("un-dst", "target") != 0;
+		if (replace != 0)
+			after = disk_missing("un-src") != 0 && is_text("un-dst", "source") != 0;
+		else
+			after = disk_missing("un-src") != 0 && is_text("un-dst", "target") != 0;
+		if (before != 0)
+			befores[replace]++;
+		else if (after != 0)
+			afters[replace]++;
+		else
+			neither++;
+	}
+	relay_end(relay);
+	printf("  unsure-names: remove %u before %u after, replace %u before %u after, %u neither\n",
+	       befores[0], afters[0], befores[1], afters[1], neither);
+	check(neither == 0, "never neither");
+	row_end();
+}
+
+/* The rows of names that need a fake server of their own. */
+static void
+row_names_fake(void)
+{
+	static const char *const reparse[] = { "--signing", "hmac", "--reparse", "rt-top/ld=a000000c", NULL };
+	static const char *const kept[] = { "--signing", "hmac", "--fault", "close-refused@REMOVE", NULL };
+	struct server fake;
+	void *server;
+
+	make_disk_folder("rt-top", 0755);
+	make_disk_folder("rt-top/ld", 0755);
+	server = fake_connect(&fake, reparse);
+	row_remove_through(server, 0, "rt-top/ld");
+	fake_end(&fake, server);
+	server = fake_connect(&fake, kept);
+	row_remove_kept(server, 0, 0);
+	fake_end(&fake, server);
+}
+
 static void
 run_fake(void)
 {
@@ -1816,6 +2651,15 @@ run_fake(void)
 	row_time(server, &fake);
 	row_folder(server, &fake);
 	row_refused(server, (unsigned)fake.port);
+	row_remove(server);
+	row_remove_attribute(server);
+	row_remove_open(server, (unsigned)fake.port);
+	row_remove_busy(server, (unsigned)fake.port);
+	row_rename(server, &fake);
+	row_replace(server);
+	row_replace_open(server, (unsigned)fake.port);
+	row_rename_inside(server);
+	row_replace_race(server);
 	row_dead((unsigned)fake.port, &fake);
 	fake_end(&fake, server);
 
@@ -1837,6 +2681,8 @@ run_fake(void)
 	row_full_fake();
 	row_unsure();
 	row_lost();
+	row_names_fake();
+	row_unsure_names_fake();
 }
 
 static void
@@ -1853,10 +2699,27 @@ run_samba(void)
 	row_time(server, NULL);
 	row_folder(server, NULL);
 	row_refused(server, samba_port);
+	row_remove(server);
+	row_remove_link(server);
+	make_disk_folder("rt-top", 0755);
+	make_disk_folder("rt-target", 0755);
+	make_disk_link("../rt-target", "rt-top/ld");
+	row_remove_through(server, samba_port, "rt-target");
+	row_remove_open(server, samba_port);
+	row_remove_kept(server, samba_port, 1);
+	row_remove_busy(server, samba_port);
+	row_rename(server, NULL);
+	row_replace(server);
+	row_replace_open(server, samba_port);
+	row_replace_denied(server);
+	row_replace_link(server);
+	row_rename_inside(server);
+	row_replace_race(server);
 	rf_smb_backend.close(server);
 	row_dead(samba_port, NULL);
 	row_close(samba_port);
 	row_full_samba(samba_port);
+	row_unsure_names_samba(samba_port);
 	row_contract(samba_port);
 }
 
