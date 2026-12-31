@@ -37,6 +37,8 @@ prompt_expand(
 	/* Without room for the end there is no text to give. */
 	if (size == 0U)
 		return EINVAL;
+
+	/* The text begins empty. */
 	text[0] = '\0';
 	used = 0;
 
@@ -111,6 +113,8 @@ shell_command_text(
 	/* Without room for the end there is no text to give. */
 	if (size == 0U)
 		return E2BIG;
+
+	/* The text begins empty. */
 	text[0] = '\0';
 	used = 0;
 
@@ -128,6 +132,8 @@ shell_command_text(
 			error = shell_append(text, size, &used, "''", 2U);
 			if (error != 0)
 				return error;
+
+			/* The next word. */
 			continue;
 		}
 
@@ -217,8 +223,12 @@ shell_byte_plain(
 	/* The letters and digits of ASCII only, whatever the locale says. */
 	if (byte >= 'a' && byte <= 'z')
 		return 1;
+
+	/* The upper case letters. */
 	if (byte >= 'A' && byte <= 'Z')
 		return 1;
+
+	/* The digits. */
 	if (byte >= '0' && byte <= '9')
 		return 1;
 

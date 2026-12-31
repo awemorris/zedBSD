@@ -307,21 +307,20 @@ test_print(
 	const char *expected)
 {
 	FILE *stream;
-	char got[256];
-	size_t read_size;
+	char *got;
+	size_t got_size;
 
-	stream = tmpfile();
+	got = NULL;
+	stream = open_memstream(&got, &got_size);
 	if (stream == NULL) {
-		test_check("tmpfile", 0);
+		test_check("open_memstream", 0);
 		return;
 	}
 
 	xfer_print_name(stream, (const uint8_t *)bytes, size);
-	rewind(stream);
-	read_size = fread(got, 1U, sizeof(got) - 1U, stream);
-	got[read_size] = '\0';
 	fclose(stream);
 	test_check(expected, strcmp(got, expected) == 0);
+	free(got);
 }
 
 /* The expected values come from the forms of scp(1) and the rules of the design. */

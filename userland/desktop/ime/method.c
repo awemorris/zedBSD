@@ -360,12 +360,14 @@ method_surrounding_text(
 
 	UNUSED_PARAMETER(method);
 
+	/* Until a whole text is taken, this done brings none. */
 	program = data;
 	program->surrounding_set = 0;
 	length = strlen(text);
 	if (length >= sizeof(program->surrounding))
 		return;
 
+	/* Keeps the text and the cursor and anchor in it. */
 	memcpy(program->surrounding, text, length + 1U);
 	program->surrounding_cursor = cursor;
 	program->surrounding_anchor = anchor;
@@ -450,12 +452,15 @@ method_done(
 	if (program->surrounding_set)
 		text = program->surrounding;
 
+	/* The next done brings its own. */
 	program->surrounding_set = 0;
 
+	/* Each engine that takes the text is given it. */
 	for (i = 0; i < program->engine_count; i++) {
 		if (program->engines[i].ops->surrounding == NULL)
 			continue;
 
+		/* Gives it the text and the cursor and anchor. */
 		program->engines[i].ops->surrounding(&program->engines[i], text,
 						     program->surrounding_cursor, program->surrounding_anchor);
 	}
@@ -640,13 +645,18 @@ status_select(
 		 * them, and it must leave the mode it is in.
 		 */
 		order = strcmp(program->engines[i].ops->id, id);
-		taken = order == 0;
+		taken = false;
+		if (order == 0)
+			taken = true;
+
+		/* Or one of the engine's modes. */
 		if (program->engines[i].ops->select != NULL) {
 			mode_taken = program->engines[i].ops->select(&program->engines[i], id);
 			if (mode_taken)
 				taken = true;
 		}
 
+		/* Another engine's ID. */
 		if (!taken)
 			continue;
 
@@ -824,7 +834,9 @@ method_press(
 
 	/* A key the language used repeats while it is held, after the delay, unless the language forbids it. */
 	repeats = method_repeats(key);
-	if (!repeats || program->out->no_repeat || program->repeat.rate <= 0) {
+	if (!repeats ||
+	    program->out->no_repeat ||
+	    program->repeat.rate <= 0) {
 		program->repeat.key = 0;
 		return;
 	}

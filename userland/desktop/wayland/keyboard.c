@@ -5760,10 +5760,14 @@ keyboard_reading_show(
 	shown = keyboard.reading;
 	if (keyboard.converting && keyboard.chosen < keyboard.prediction_count)
 		shown = keyboard.predictions[keyboard.chosen];
+
+	/* The cursor at the reading's end, or the whole candidate as its segment. */
 	length = strlen(shown);
 	begin = (int32_t)length;
 	if (shown != keyboard.reading)
 		begin = 0;
+
+	/* Sends it as the preedit. */
 	kwl_text_input_deliver(input, shown, begin, (int32_t)length, NULL, 0, 0);
 
 	/* The log line the tests read (and the key's latency). */

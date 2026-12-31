@@ -16,6 +16,7 @@
 
 #include <stddef.h>
 
+#include "userland/desktop/remotefiles/change.h"
 #include "userland/desktop/remotefiles/server.h"
 
 #define RF_MOUNT_FOLDER		"Servers"	/* in the home directory; the only place that names it */
@@ -36,6 +37,7 @@ struct rf_mount_options {
 	const char *edits;		/* a directory for what is not sent, on the file system of cache; NULL: the mount is read-only */
 	unsigned wait_seconds;		/* for the mount an earlier daemon left; 15 */
 	void (*gone)(void *context);	/* once, from a thread of the mount, when it was unmounted; must not call rf_mount_close */
+	void (*troubled)(void *context, const struct rf_change_state *state);	/* from a thread of the mount; a change that is not on the server is stuck, or no more; may be NULL */
 	void *context;
 };
 
@@ -43,6 +45,7 @@ struct rf_mount;
 int rf_mount_open(const struct rf_mount_options *options, struct rf_mount **mount);	/* 0 or an errno */
 unsigned rf_mount_busy(struct rf_mount *mount);	/* how many files programs have open in it */
 void rf_mount_unsent(struct rf_mount *mount, unsigned *waiting, unsigned *blocked);	/* the changes not on the server */
+int rf_mount_unsent_list(struct rf_mount *mount, int (*each)(void *context, const struct rf_change_state *state), void *context);	/* rf_changes_list of them */
 
 /*
  * Stops the server too; rf_server_close stays the caller's.  An asker the

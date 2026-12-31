@@ -25,8 +25,10 @@ static void text_target_unmark(struct bind_window *window);
 static void text_target_repaint(struct bind_window *window);
 
 /*
- * Gives the window the directive its document was loaded with and whether it
- * may scroll, before any script of the document runs.  Returns 0 or ENOMEM.
+ * Gives the window the directive its document was loaded with and what may be
+ * done with it, before any script of the document runs.  A load with no
+ * directive keeps the activation it had for the document's next navigation.
+ * Returns 0 or ENOMEM.
  */
 int
 bind_window_set_text_arrival(
@@ -36,6 +38,9 @@ bind_window_set_text_arrival(
 	char *arrived;
 	int allowed;
 	int error;
+
+	/* The activation the load had, which a directive's own check uses up. */
+	window->text_token = arrival->user != 0;
 
 	/* No directive, nothing to keep. */
 	if (arrival->directive == NULL)
@@ -48,6 +53,7 @@ bind_window_set_text_arrival(
 
 	/* What is to be put to the document. */
 	allowed = bind_text_target_allowed(window, arrival);
+	window->text_token = 0;
 	error = bind_window_set_text_directive(window, arrival->directive, allowed);
 	if (error != 0) {
 		free(arrived);
@@ -57,6 +63,7 @@ bind_window_set_text_arrival(
 	/* A window loads one document; a second arrival replaces the first. */
 	free(window->text_target->arrived);
 	window->text_target->arrived = arrived;
+	window->text_target->arrived_allowed = allowed != BIND_TEXT_REFUSED;
 
 	/* Succeeded: the window holds the directive. */
 	return 0;
@@ -64,8 +71,8 @@ bind_window_set_text_arrival(
 
 /*
  * Sets the directive to be put to the window's document (NULL: the marks of
- * the last one are taken away) and whether it may scroll there.  Returns 0 or
- * ENOMEM.
+ * the last one are taken away) and what may be done with it (a BIND_TEXT_*).
+ * Returns 0 or ENOMEM.
  */
 int
 bind_window_set_text_directive(
@@ -132,7 +139,7 @@ bind_window_release_text_target(
 /*
  * Puts a waiting directive to the window's document: finds the text it names
  * and marks it, and *scroll says that the first place is to be scrolled to.
- * A directive that may not scroll is dropped unsought, so that no page can
+ * A directive that is refused is dropped unsought, so that no page can
  * tell that its text is there; one whose text is not found waits for the next
  * call unless `last`.  Runs no script.  Returns 0 or ENOMEM.
  */
@@ -152,7 +159,7 @@ bind_text_target_apply(
 	target = window->text_target;
 	if (target == NULL || !target->pending)
 		return 0;
-	if (!target->allowed || target->directive == NULL || window->document == NULL || window->detached) {
+	if (target->allowed == BIND_TEXT_REFUSED || target->directive == NULL || window->document == NULL || window->detached) {
 		target->pending = 0;
 		return 0;
 	}
@@ -173,7 +180,7 @@ bind_text_target_apply(
 	/* Found text is marked and scrolled to; else the next call looks again, unless this is the last. */
 	if (target->range_count != 0) {
 		target->pending = 0;
-		*scroll = 1;
+		*scroll = target->allowed == BIND_TEXT_SCROLL;
 		text_target_repaint(window);
 	} else if (last) {
 		target->pending = 0;
@@ -248,9 +255,9 @@ bind_text_target_trace(
 }
 
 /*
- * Tells whether a directive a document was loaded with may scroll the
- * document to the text it names (the standard's steps to check if a text
- * directive can be scrolled), for a document whose window has its origin.
+ * Tells what may be done with a directive a document was loaded with (a
+ * BIND_TEXT_*: the standard's steps to check if a text directive can be
+ * scrolled), for a document whose window has its origin.
  */
 int
 bind_text_target_allowed(
@@ -262,42 +269,42 @@ bind_text_target_allowed(
 
 	/* No directive: nothing to scroll to. */
 	if (arrival->directive == NULL)
-		return 0;
+		return BIND_TEXT_REFUSED;
 
 	/* Only text can be looked through. */
 	if (!arrival->scrollable_type)
-		return 0;
+		return BIND_TEXT_REFUSED;
 
 	/* A traversal or a reload only marks: the history restores the place. */
 	if (arrival->history)
-		return 0;
+		return BIND_TEXT_MARK;
 
 	/* The browser's own navigations are always allowed. */
 	if (arrival->program)
-		return 1;
+		return BIND_TEXT_SCROLL;
 
 	/* Without a user's activation behind it, a page may not move the reader. */
 	if (!arrival->user)
-		return 0;
+		return BIND_TEXT_REFUSED;
 
 	/* Nor may a document inside a frame be scrolled by its URL. */
 	if (window->frame != NULL || window->remote_framed)
-		return 0;
+		return BIND_TEXT_REFUSED;
 
 	/* A page of the same origin may point into another of its pages. */
 	origin = bind_window_origin(window);
 	if (arrival->initiator != NULL && origin->kind == BIND_ORIGIN_TUPLE) {
 		same = strcmp(origin->text, arrival->initiator);
 		if (same == 0)
-			return 1;
+			return BIND_TEXT_SCROLL;
 	}
 
 	/* Another origin may only where no other window can reach this one to watch it. */
 	if (arrival->alone)
-		return 1;
+		return BIND_TEXT_SCROLL;
 
 	/* Anything else is refused. */
-	return 0;
+	return BIND_TEXT_REFUSED;
 }
 
 /* Makes a live Range of each place found, in the window's record, which traces each as it is made. */

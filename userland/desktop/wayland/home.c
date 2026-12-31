@@ -1451,6 +1451,7 @@ kwl_home_field_input(
 	length = ka_compose_trim(server->home_preedit);
 	ka_compose_range_of(server->home_preedit, length, begin, end, &server->home_preedit_range);
 
+	/* The search is drawn again with it. */
 	server->dirty = 1;
 
 	/* A changed search finds again. */
@@ -2753,6 +2754,7 @@ home_draw_search(
 			cell = HOME_SEARCH_EM;
 	}
 
+	/* The pill behind what is shown, faded with Home. */
 	memcpy(color, pill, sizeof(color));
 	color[3] = pill[3] * opacity;
 	glass_draw_solid(server, command, (float)(x - 22), (float)y, (float)(width + cell + 44), 40.0f, 20.0f, color);
@@ -2763,6 +2765,8 @@ home_draw_search(
 	glass_draw_text(server, command, SIZE_SEARCH, x, y + 28, server->home_query, (int32_t)server->width, color);
 	if (cell > 0)
 		glass_draw_solid(server, command, (float)(x + typed + composed), (float)(y + 28 - 17), (float)cell, 19.0f, 0.0f, color);
+
+	/* The composed text after the search, on its ground. */
 	if (composed > 0) {
 		place.size = SIZE_SEARCH;
 		place.x = x + typed;

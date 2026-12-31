@@ -48,6 +48,9 @@
 /* The most sets of changes a builder puts over the leaves. */
 #define WB_IDB_BUILDER_SETS	2U
 
+/* The bytes waiting for the queue past which a build waits for it. */
+#define WB_IDB_BUILDER_WAITING_MAX	(8UL * 1024UL * 1024UL)
+
 struct wb_idb_builder;
 
 /*
@@ -71,6 +74,26 @@ enum wb_idb_result wb_idb_builder_run(struct wb_idb_builder *builder, unsigned l
 
 /* Appends to leaves (uint64_t) the numbers of the leaves the builder wrote or began. */
 void wb_idb_builder_numbers(const struct wb_idb_builder *builder, struct wb_vector *leaves);
+
+/* Removes the leaves the builder wrote or began; for one whose M is not to name them. */
+void wb_idb_builder_remove(const struct wb_idb_builder *builder);
+
+/*
+ * Makes a store's list of values from the one it has and the marks of a set
+ * of changes over it: emptied when the set emptied the store, with the values
+ * added and without those dropped.  Returns WB_IDB_OK or WB_IDB_NO_MEMORY.
+ */
+enum wb_idb_result wb_idb_checkpoint_values(struct wb_idb_manifest_store *store, const struct wb_idb_values *values);
+
+/* Whether a checkpoint waits to write its M again. */
+int wb_idb_checkpoint_rewriting(const struct wb_idb_database *database);
+
+/*
+ * Writes the M of a checkpoint that waits to be written again, now, waiting
+ * for it, and finishes the checkpoint when it is written.  Returns WB_IDB_OK
+ * (also when none waits) or what the write said.
+ */
+enum wb_idb_result wb_idb_checkpoint_flush(struct wb_idb_database *database);
 
 /* Frees a builder; its batch is the caller's.  NULL does nothing. */
 void wb_idb_builder_free(struct wb_idb_builder *builder);

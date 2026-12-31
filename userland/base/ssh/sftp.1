@@ -4,7 +4,7 @@ sftp \- transfer files over SSH interactively or from a batch file
 .SH SYNOPSIS
 \fBsftp\fR [\fB\-aCNpqrv\fR] [\fB\-B\fR \fIbuffer_size\fR] [\fB\-b\fR \fIbatchfile\fR] [\fB\-D\fR \fIsftp_server_path\fR] [\fB\-F\fR \fIssh_config\fR] [\fB\-i\fR \fIidentity_file\fR] [\fB\-l\fR \fIlimit\fR] [\fB\-o\fR \fIssh_option\fR] [\fB\-P\fR \fIport\fR] [\fB\-R\fR \fInum_requests\fR] [\fB\-S\fR \fIprogram\fR] [\fB\-s\fR \fIsubsystem\fR] \fIdestination\fR [\fIlocal_path\fR]
 .SH DESCRIPTION
-Work with the files of another machine over the SFTP protocol of an SSH connection. The destination is [\fIuser\fR@]\fIhost\fR[:\fIpath\fR], with an IPv6 address in brackets, or a URI \fBsftp://\fR[\fIuser\fR@]\fIhost\fR[:\fIport\fR][/\fIpath\fR]. A path that names a directory is where the session starts; any other path is fetched into \fIlocal_path\fR or the current directory, and \fBsftp\fR ends.
+Work with the files of another machine over the SFTP protocol of an SSH connection. The destination is [\fIuser\fR@]\fIhost\fR[:\fIpath\fR], with an IPv6 address in brackets, or a URI \fBsftp://\fR[\fIuser\fR@]\fIhost\fR[:\fIport\fR][/\fIpath\fR]. A path that names a directory is where the session starts, unless a \fIlocal_path\fR is given; any other path is fetched into \fIlocal_path\fR or the current directory, and \fBsftp\fR ends. A directory is fetched only with \fB\-r\fR.
 .PP
 Commands are read from the terminal, with line editing and history, from standard input, or from the file of \fB\-b\fR. Commands read from somewhere else than a terminal are shown before they run.
 .SH OPTIONS

@@ -38,6 +38,7 @@
 #include "storage/indexed-disk.h"
 #include "storage/indexed-log.h"
 #include "storage/indexed-name.h"
+#include "storage/indexed-upgrade.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -87,6 +88,12 @@ wb_idb_transaction_commit(
 	struct wb_idb_commit_cursor cursor;
 	int changed;
 
+	/* A change of version takes effect through M, also when no record changed. */
+	if (transaction->upgrade != NULL) {
+		wb_idb_upgrade_commit(transaction, done, context);
+		return;
+	}
+
 	/* Is there anything a log record would hold? */
 	database = transaction->database;
 	changed = 0;
@@ -100,6 +107,14 @@ wb_idb_transaction_commit(
 		wb_idb_transaction_abort(transaction);
 		if (done != NULL)
 			done(context, WB_IDB_OK);
+		return;
+	}
+
+	/* No record may be written while the version changes, or while the old M still has to be. */
+	if (database->upgrade != NULL) {
+		wb_idb_transaction_abort(transaction);
+		if (done != NULL)
+			done(context, WB_IDB_FAILED);
 		return;
 	}
 
@@ -144,6 +159,12 @@ wb_idb_commit_values_done(
 		return;
 	}
 
+	/* A change of version goes on by itself; it is in none of the lists. */
+	if (transaction->upgrade != NULL) {
+		wb_idb_upgrade_values_done(transaction, result);
+		return;
+	}
+
 	/* V records that failed fail the commit on its own; no log record names them. */
 	if (result != WB_IDB_OK) {
 		commit_unlink(&database->commits.waiting, transaction);
@@ -173,8 +194,10 @@ wb_idb_database_busy(
 	if (commits->failed_log != 0)
 		return 1;
 
-	/* A checkpoint that runs holds it too. */
+	/* A checkpoint that runs holds it too, and a change of version, which may still write the old M. */
 	if (database->checkpoint != NULL)
+		return 1;
+	if (database->upgrade != NULL)
 		return 1;
 
 	/* Nothing holds it. */
@@ -190,6 +213,9 @@ wb_idb_database_commit_next(
 {
 	/* The same as after a record or V records are done. */
 	commit_advance(database);
+
+	/* A change of version that waits for the checkpoint goes on. */
+	wb_idb_upgrade_go_on(database);
 }
 
 /*

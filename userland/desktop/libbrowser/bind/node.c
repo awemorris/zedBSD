@@ -50,6 +50,7 @@ static struct dom_node *node_position_place(struct dom_node *node, const struct 
 static int node_same_tree(const struct dom_node *first, const struct dom_node *second);
 static int node_attribute_position(const struct dom_attr *other, const struct dom_attr *attribute);
 static int node_clone(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int node_keep_document_interface(struct bind_window *window, struct dom_document *source, struct dom_document *copy);
 static int node_link(struct vm_realm *realm, vm_value this_value, struct dom_node *linked, vm_value *result);
 static int node_attr_value_set(struct vm_realm *realm, struct dom_node *node, const char *prefix, vm_value value);
 static int node_details_inserted(struct dom_node *node);
@@ -2571,6 +2572,7 @@ node_clone(
 	struct bind_window *window;
 	struct dom_node *node;
 	struct dom_node *clone;
+	struct dom_document *copied;
 	struct dom_shadow_root *shadow;
 	struct vm_cell *source_root;
 	struct vm_cell *copy_root;
@@ -2596,14 +2598,6 @@ node_clone(
 		return status;
 	}
 
-	/* Document cloning remains outside the existing supported node kinds. */
-	if (node->type == DOM_DOCUMENT) {
-		status = bind_throw_dom(realm, "NotSupportedError", "Cloning a document is not supported.");
-		vm_heap_remove_root(realm->heap, &copy_root);
-		vm_heap_remove_root(realm->heap, &source_root);
-		return status;
-	}
-
 	/* A shadow root is not copied by itself. */
 	shadow = dom_shadow_of(node);
 	if (shadow != NULL) {
@@ -2613,8 +2607,14 @@ node_clone(
 		return status;
 	}
 
-	/* The checked shared helper publishes only a complete native copy. */
-	status = bind_clone_node(realm, node->document, node, deep, NULL, &clone);
+	/* The checked shared helpers publish only a complete native copy; a document's copy is a document of its own. */
+	if (node->type == DOM_DOCUMENT) {
+		status = bind_clone_document(realm, (struct dom_document *)node, deep, &copied);
+		if (status == 0)
+			clone = &copied->node;
+	} else {
+		status = bind_clone_node(realm, node->document, node, deep, NULL, &clone);
+	}
 	if (status != 0) {
 		vm_heap_remove_root(realm->heap, &copy_root);
 		vm_heap_remove_root(realm->heap, &source_root);
@@ -2636,12 +2636,48 @@ node_clone(
 	/* Current native ownership determines the wrapper even through a borrowed method. */
 	if (status == 0)
 		status = bind_wrap(window, clone, result);
+	if (status == 0 && node->type == DOM_DOCUMENT)
+		status = node_keep_document_interface(window, (struct dom_document *)node, (struct dom_document *)clone);
 	vm_heap_remove_root(realm->heap, &copy_root);
 	vm_heap_remove_root(realm->heap, &source_root);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the caller receives an independent complete node graph. */
+	return 0;
+}
+
+/*
+ * Keeps a plain Document (new Document()'s) a Document in its copy: the object
+ * of a copy whose content is not HTML is an XMLDocument, but not when the
+ * source's object is a plain Document.
+ */
+static int
+node_keep_document_interface(
+	struct bind_window *window,
+	struct dom_document *source,
+	struct dom_document *copy)
+{
+	struct vm_object *plain;
+	struct vm_object *prototype;
+	int same;
+	int status;
+
+	/* The Document prototype of the realm the source's objects are made in. */
+	status = bind_interface_prototype(window, source, BIND_DOCUMENT, &plain);
+	if (status != 0)
+		return status;
+
+	/* A source of another interface (an XMLDocument, an HTMLDocument) keeps the copy's own. */
+	prototype = vm_object_prototype(vm_object_now(source->node.wrapper));
+	if (prototype == NULL)
+		return 0;
+	same = vm_same_object(vm_value_cell(prototype), vm_value_cell(plain));
+	if (!same)
+		return 0;
+
+	/* Succeeded: the copy's object is a plain Document too. */
+	vm_object_put_prototype(window->realm->heap, vm_object_now(copy->node.wrapper), plain);
 	return 0;
 }
 

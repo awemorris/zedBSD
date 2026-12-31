@@ -314,6 +314,8 @@ te_edit_surrounding(
 			byte = te_buffer_byte(&app->buffer, start);
 			if ((byte & 0xc0U) != 0x80U)
 				break;
+
+			/* Skips a continuation byte. */
 			start++;
 		}
 	}
@@ -325,6 +327,8 @@ te_edit_surrounding(
 			byte = te_buffer_byte(&app->buffer, end);
 			if ((byte & 0xc0U) != 0x80U)
 				break;
+
+			/* Leaves a continuation byte out. */
 			end--;
 		}
 	}
@@ -336,6 +340,8 @@ te_edit_surrounding(
 		if (byte == '\n')
 			start--;
 	}
+
+	/* And one past the line on the other side. */
 	if (at > end && end < length) {
 		byte = te_buffer_byte(&app->buffer, end);
 		if (byte == '\n')
@@ -345,6 +351,8 @@ te_edit_surrounding(
 	/* The anchor within the part, on its own side. */
 	if (at < start)
 		at = start;
+
+	/* And not past its end. */
 	if (at > end)
 		at = end;
 

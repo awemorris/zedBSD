@@ -74,9 +74,13 @@ mu_tags_flac(
 	for (count = 0U; count < FLAC_BLOCKS_MAX; count++) {
 		if (at > size || size - at < FLAC_BLOCK_HEADER)
 			break;
+
+		/* Reads the block's header. */
 		got = flac_read(fd, at, header, sizeof(header));
 		if (!got)
 			break;
+
+		/* Its kind and length. */
 		type = header[0] & 0x7fU;
 		length = ((uint64_t)header[1] << 16) | ((uint64_t)header[2] << 8) | header[3];
 		at += sizeof(header);
@@ -92,16 +96,22 @@ mu_tags_flac(
 			commented = 1;
 			if (held > FLAC_COMMENT_MAX)
 				held = FLAC_COMMENT_MAX;
+
+			/* Takes its comments. */
 			error = flac_comment_block(fd, at, (size_t)held, tags);
 		} else if (type == FLAC_PICTURE) {
 			error = flac_picture(fd, at, held, &front, tags);
 		}
+
+		/* A failure stops the walk. */
 		if (error != 0)
 			return error;
 
 		/* The next block. */
 		if ((header[0] & 0x80U) != 0U)
 			break;
+
+		/* The next block follows the whole of this one. */
 		at += length;
 	}
 
@@ -123,12 +133,18 @@ flac_comment_block(
 	/* The block's bytes. */
 	if (length == 0U)
 		return 0;
+
+	/* Room for the block. */
 	data = malloc(length);
 	if (data == NULL)
 		return ENOMEM;
+
+	/* Reads it. */
 	got = flac_read(fd, at, data, length);
 	if (got)
 		flac_comments(data, length, tags);
+
+	/* The block is done with. */
 	free(data);
 
 	/* Succeeded: the block is read. */
@@ -151,12 +167,18 @@ flac_comments(
 	/* The vendor's string and the number of comments. */
 	if (size < 4U)
 		return;
+
+	/* The vendor's string is passed over, when it fits. */
 	vendor = flac_le32(data);
 	if (vendor > size - 4U)
 		return;
+
+	/* The number of comments follows it. */
 	at = 4U + (size_t)vendor;
 	if (size - at < 4U)
 		return;
+
+	/* How many comments there are. */
 	count = flac_le32(data + at);
 	at += 4U;
 
@@ -166,6 +188,8 @@ flac_comments(
 		at += 4U;
 		if (length > size - at)
 			break;
+
+		/* Takes it. */
 		flac_comment(data + at, length, tags);
 		at += length;
 	}
@@ -197,6 +221,8 @@ flac_comment(
 	equals = memchr(comment, '=', length);
 	if (equals == NULL)
 		return;
+
+	/* The name's and the value's lengths. */
 	name_length = (size_t)(equals - comment);
 	value = equals + 1;
 	value_length = length - name_length - 1U;
@@ -210,13 +236,19 @@ flac_comment(
 		wanted = strlen(names[index].name);
 		if (name_length != wanted)
 			continue;
+
+		/* The names are matched without case. */
 		compared = strncasecmp((const char *)comment, names[index].name, wanted);
 		if (compared != 0)
 			continue;
+
+		/* The number on the album is read as a number. */
 		if (names[index].field == 4)
 			flac_number(value, value_length, &tags->track);
 		else
 			mu_tags_utf8(value, value_length, fields[names[index].field]);
+
+		/* The comment's name was found. */
 		return;
 	}
 }
@@ -234,9 +266,13 @@ flac_number(
 	/* The leading digits, within a sensible number. */
 	if (*number != 0)
 		return;
+
+	/* Reads them. */
 	read = 0;
 	for (index = 0U; index < size && value[index] >= '0' && value[index] <= '9' && read < 100000; index++)
 		read = read * 10 + (value[index] - '0');
+
+	/* The number read, or 0. */
 	*number = read;
 }
 
@@ -259,56 +295,84 @@ flac_picture(
 	uint32_t type;
 	uint32_t need;
 	uint64_t left;
+	int front;
 	int got;
 
 	/* The type and the media type's length. */
 	if (length < sizeof(head))
 		return 0;
+
+	/* Reads them. */
 	got = flac_read(fd, at, head, sizeof(head));
 	if (!got)
 		return 0;
+
+	/* The picture's type and the media type's length. */
 	type = flac_be32(head);
 	need = flac_be32(head + 4);
 	at += sizeof(head);
 	left = length - sizeof(head);
 	if (need > left)
 		return 0;
+
+	/* Passes the media type. */
 	at += need;
 	left -= need;
 
 	/* The description. */
 	if (left < sizeof(field))
 		return 0;
+
+	/* Reads the description's length. */
 	got = flac_read(fd, at, field, sizeof(field));
 	if (!got)
 		return 0;
+
+	/* How long it is. */
 	need = flac_be32(field);
 	at += sizeof(field);
 	left -= sizeof(field);
 	if (need > left)
 		return 0;
+
+	/* Passes the description. */
 	at += need;
 	left -= need;
 
 	/* The width, height, depth and colours, then the picture's length. */
 	if (left < 20U)
 		return 0;
+
+	/* Reads the picture's length after its size in pixels and colours. */
 	got = flac_read(fd, at + 16U, field, sizeof(field));
 	if (!got)
 		return 0;
+
+	/* How long the picture is. */
 	need = flac_be32(field);
 	at += 20U;
 	left -= 20U;
-	if (need == 0U || need > left || need > MU_COVER_MAX)
+	if (need == 0U ||
+	    need > left ||
+	    need > MU_COVER_MAX)
 		return 0;
 
 	/* The picture. */
 	data = malloc(need);
 	if (data == NULL)
 		return ENOMEM;
+
+	/* Whether it is the front cover. */
+	front = 0;
+	if (type == FLAC_FRONT_COVER)
+		front = 1;
+
+	/* Takes it when all of it is read. */
 	got = flac_read(fd, at, data, need);
 	if (got)
-		mu_tags_picture(data, need, type == FLAC_FRONT_COVER, front_taken, tags);
+		mu_tags_picture(data, need, front, front_taken, tags);
+
+	/* The block is done with. */
 	free(data);
 
 	/* Succeeded: the picture is taken. */

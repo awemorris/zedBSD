@@ -74,7 +74,8 @@ enum change_job {
 	CHANGE_JOB_ROUND,	/* the disk's part, then a round of sending */
 	CHANGE_JOB_PUT_AWAY,	/* ends it */
 	CHANGE_JOB_GROW,	/* what a file still written grew by */
-	CHANGE_JOB_CLOSE	/* closes an open file left to be closed */
+	CHANGE_JOB_CLOSE,	/* closes an open file left to be closed */
+	CHANGE_JOB_TELL		/* nothing but the telling: a part is on a server that is gone */
 };
 
 /* What the server is known to have of one unit: length bytes of this hash; a length of 0 is not known. */
@@ -163,6 +164,12 @@ struct rf_change {
 	int64_t grow_due_ms;		/* when what the file grew by is sent next */
 	int grow_off;			/* the server's file is not the known one: nothing is sent while it grows */
 	int settled;			/* rf_changes_halt or close has seen it */
+	int partial;			/* the record's sending when it was last looked at, for the list and the telling */
+	int failed;			/* the last round stopped by a failure that passes */
+	int went_through;		/* a round reached its end since the last telling */
+	int told_error;			/* what was last told of it (struct rf_change_state) */
+	int told_partial;
+	int told_doubtful;
 };
 
 /* One sender thread, its buffer and the fsyncs it answers once it let go of the change. */

@@ -47,6 +47,10 @@ bind_document_url(
 			url = window->base_url;
 	}
 
+	/* A copy of a document has no window and keeps the base URL it took itself. */
+	if (use_base && window == NULL && document->fallback_base != NULL)
+		url = document->fallback_base;
+
 	/* Copy native strings without allocating VM objects or invoking script. */
 	if (url != NULL) {
 		error = vm_string_to_utf8(url, out);
@@ -615,6 +619,8 @@ bind_frame_install(
 		host.child_rendering = parent->host.child_rendering;
 		host.child_animation_tick = parent->host.child_animation_tick;
 		host.timeline_tick = parent->host.timeline_tick;
+		host.script_timeline = parent->host.script_timeline;
+		host.script_timeline_source = parent->host.script_timeline_source;
 		host.child_animation_catch_up = parent->host.child_animation_catch_up;
 		host.child_node_removed = parent->host.child_node_removed;
 

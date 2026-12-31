@@ -2840,8 +2840,12 @@ shell_draw_field_text(
 		shell_field_line[shown_length] = '\0';
 		if (shown_length + 1U > used)
 			used = shown_length + 1U;
+
+		/* Draws it, when there is some. */
 		if (shown_length != 0U)
 			glass_draw_text(server, command, SIZE_BAR, x, baseline, shell_field_line, width, colour);
+
+		/* The composed text at the cursor, on its ground. */
 		place.size = SIZE_BAR;
 		place.x = x + cursor_x;
 		place.baseline = baseline;
@@ -2854,6 +2858,8 @@ shell_draw_field_text(
 		(void)kwl_compose_text_draw(server, command, &place, field->preedit, &field->preedit_range, colour);
 		shown_length = 0U;
 	}
+
+	/* What is drawn so far ends past the composed text. */
 	shown_width = cursor_x + preedit_width;
 
 	/* The characters after the cursor, as many as fit whole (no dots: the cursor may be at the field's end). */
@@ -2874,9 +2880,13 @@ shell_draw_field_text(
 	shell_field_line[shown_length] = '\0';
 	if (shown_length + 1U > used)
 		used = shown_length + 1U;
+
+	/* What follows the composed text starts past it. */
 	after_x = 0;
 	if (preedit_length != 0U)
 		after_x = cursor_x + preedit_width;
+
+	/* Draws it, unless the composed text left nothing after it. */
 	if (preedit_length == 0U || shown_length != 0U)
 		glass_draw_text(server, command, SIZE_BAR, x + after_x, baseline, shell_field_line, width - after_x, colour);
 
@@ -2903,11 +2913,14 @@ shell_draw_field_text(
 	block = cell;
 	if (block > width - cursor_x)
 		block = width - cursor_x;
+
+	/* The block, with the character under it. */
 	if (block > 0) {
 		shell_draw_field_block(server, command, x + cursor_x, baseline, block, colour);
 		return;
 	}
 
+	/* The bar. */
 	glass_draw_solid(server, command, (float)(x + cursor_x), (float)(baseline - 13), 1.5f, 16.0f, 0.0f, colour);
 }
 
@@ -2942,6 +2955,7 @@ shell_field_block_width(
 	if (field->cursor >= field->length)
 		return FIELD_EM;
 
+	/* The next character's width. */
 	width = shell_field_char_width(server, field->cursor, &next);
 	return width;
 }
@@ -2983,6 +2997,7 @@ shell_draw_field_block(
 	opposite[2] = opposite[0];
 	opposite[3] = ink[3];
 
+	/* The character again, inside the block; the copy is wiped, the text may be secret. */
 	length = next - field->cursor;
 	memcpy(shell_field_line, field->text + field->cursor, length);
 	shell_field_line[length] = '\0';

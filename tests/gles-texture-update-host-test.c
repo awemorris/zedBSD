@@ -12,11 +12,16 @@
  * an update in one frame (sampled, drawn into by a framebuffer object,
  * with glFlush, with mipmaps), large updates, cube maps, arrays, 3D, depth
  * and odd sizes, levels drawn into, and the updates' order across two
- * surfaces and two contexts, a destroyed surface among them.
+ * surfaces and two contexts, a destroyed surface among them.  The levels
+ * let go on the CPU once their image has them are changed, copied into,
+ * mipmapped, specified again and read back: with a draw surface and
+ * without one, without memory and on a lost device.
  *
  * The program's own Vulkan functions stand before the library's: they
- * count the submissions, waits, images made and memories alive, so that
- * what waited and what was made again is checked without timing.
+ * count the submissions, waits, images made, images read back and memories
+ * alive, so that what waited, what was made again and what came back to the
+ * CPU is checked without timing; they also refuse memory or lose the device
+ * when a case asks them to.
  */
 
 #define EGL_EGLEXT_PROTOTYPES	1
@@ -41,6 +46,16 @@
 
 /* The frames measured when two surfaces take turns. */
 #define TURNS		20
+
+/* The sides of textures whose level 0 the library lets go on the CPU: 64 KiB or more. */
+#define KEPT_SIDE	128
+#define CHAIN_SIDE	256
+
+/* The side of a texture whose read back needs memory of its own. */
+#define HUGE_SIDE	2048
+
+/* The step between the texels read across a texture of KEPT_SIDE. */
+#define KEPT_STEP	17
 
 /* A context with the programs that read the textures. */
 struct drawer {
@@ -80,6 +95,11 @@ static VkFence submitted_fence;
 static unsigned images_made;
 static int memories_alive;
 
+/* The copies of an image to a buffer recorded (a read back), and whether memory is refused or the device is to be lost. */
+static unsigned readbacks;
+static int refuse_memory;
+static int lose_device;
+
 static void check(const char *name, int condition);
 static void *vulkan_next(const char *name);
 static void open_display(void);
@@ -118,6 +138,16 @@ static void test_destroy(int drawn);
 static void test_turns_waited(void);
 static unsigned turns_unwaited(int alternate);
 static void test_turns_unwaited(void);
+static void draw_step(const struct drawer *drawer, GLuint texture, int step);
+static int step_has(int step, unsigned seed);
+static int level_has(const struct drawer *drawer, GLuint texture, int level, int x, int y, unsigned seed);
+static void specify(GLenum target, int level, int side, GLenum internal, GLenum format, unsigned seed);
+static void test_let_go(void);
+static void test_let_go_copies(void);
+static void test_let_go_chain(void);
+static void test_let_go_surfaceless(void);
+static void test_let_go_without_memory(void);
+static void test_let_go_lost(void);
 
 /*
  * Runs each case on a display of its own and reports those that did not
@@ -158,6 +188,14 @@ main(
 	test_turns_waited();
 	test_turns_unwaited();
 
+	/* Levels let go on the CPU. */
+	test_let_go();
+	test_let_go_copies();
+	test_let_go_chain();
+	test_let_go_surfaceless();
+	test_let_go_without_memory();
+	test_let_go_lost();
+
 	/* Reports the cases that failed. */
 	if (failures != 0) {
 		printf("%d cases FAIL\n", failures);
@@ -183,6 +221,10 @@ vkQueueSubmit(
 	/* The Vulkan library's, found the first time. */
 	if (next == NULL)
 		*(void **)&next = vulkan_next("vkQueueSubmit");
+
+	/* A device to be lost takes nothing. */
+	if (lose_device)
+		return VK_ERROR_DEVICE_LOST;
 
 	/* Succeeded: counted and passed on. */
 	submissions++;
@@ -270,6 +312,10 @@ vkAllocateMemory(
 	if (next == NULL)
 		*(void **)&next = vulkan_next("vkAllocateMemory");
 
+	/* Refused when a case asks. */
+	if (refuse_memory)
+		return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+
 	/* A made one is counted. */
 	result = next(device, info, allocator, memory);
 	if (result == VK_SUCCESS)
@@ -294,6 +340,27 @@ vkFreeMemory(
 	if (memory != VK_NULL_HANDLE)
 		memories_alive--;
 	next(device, memory, allocator);
+}
+
+/* Counts an image copied into a buffer. */
+VKAPI_ATTR void VKAPI_CALL
+vkCmdCopyImageToBuffer(
+	VkCommandBuffer command,
+	VkImage image,
+	VkImageLayout layout,
+	VkBuffer buffer,
+	uint32_t count,
+	const VkBufferImageCopy *regions)
+{
+	static PFN_vkCmdCopyImageToBuffer next;
+
+	/* The Vulkan library's, found the first time. */
+	if (next == NULL)
+		*(void **)&next = vulkan_next("vkCmdCopyImageToBuffer");
+
+	/* The count. */
+	readbacks++;
+	next(command, image, layout, buffer, count, regions);
 }
 
 /* Prints a case's line and counts a failure. */
@@ -1622,4 +1689,447 @@ test_turns_unwaited(void)
 	turned = turns_unwaited(1);
 	check("unwaited turns: no wait for the newest submission or idle", plain != ~0U && turned != ~0U);
 	check("unwaited turns: no more waits a frame than without the turns", turned <= plain);
+}
+
+/* Draws the texels of a texture of unit 0 at a step apart into the whole viewport of SIDE. */
+static void
+draw_step(
+	const struct drawer *drawer,
+	GLuint texture,
+	int step)
+{
+	/* The texture, read at the step. */
+	glViewport(0, 0, SIDE, SIDE);
+	glUseProgram(drawer->flat);
+	glUniform1i(drawer->flat_step, step);
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+}
+
+/* Reports whether the viewport holds a seed's picture read at a step. */
+static int
+step_has(
+	int step,
+	unsigned seed)
+{
+	unsigned char expected[4];
+	int matches;
+	int x;
+	int y;
+
+	/* Each pixel against the picture at the texel it read. */
+	for (y = 0; y < SIDE; y++) {
+		for (x = 0; x < SIDE; x++) {
+			texel(expected, x * step, y * step, seed);
+			matches = pixel_is(x, y, expected[0], expected[1], expected[2]);
+			if (!matches)
+				return 0;
+		}
+	}
+
+	/* All of it. */
+	return 1;
+}
+
+/* Reports whether a texel of a level of a texture, read from its image through a framebuffer object, is a seed's picture's. */
+static int
+level_has(
+	const struct drawer *drawer,
+	GLuint texture,
+	int level,
+	int x,
+	int y,
+	unsigned seed)
+{
+	unsigned char expected[4];
+	int matches;
+
+	/* The level attached and read. */
+	glBindFramebuffer(GL_FRAMEBUFFER, drawer->framebuffer);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, level);
+	texel(expected, x, y, seed);
+	matches = pixel_is(x, y, expected[0], expected[1], expected[2]);
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+	/* Succeeded: whether it is. */
+	return matches;
+}
+
+/* Specifies a level of a side of the bound texture of a target with a seed's picture (RGBA texels). */
+static void
+specify(
+	GLenum target,
+	int level,
+	int side,
+	GLenum internal,
+	GLenum format,
+	unsigned seed)
+{
+	unsigned char *texels;
+	int x;
+	int y;
+
+	/* The picture. */
+	texels = malloc((size_t)side * (size_t)side * 4U);
+	for (y = 0; y < side; y++) {
+		for (x = 0; x < side; x++)
+			texel(texels + ((size_t)y * (size_t)side + (size_t)x) * 4U, x, y, seed);
+	}
+
+	/* The level. */
+	glTexImage2D(target, level, (GLint)internal, side, side, 0, format, GL_UNSIGNED_BYTE, texels);
+	free(texels);
+}
+
+/* Updates of levels let go on the CPU go straight into the image, with no read back, new image or submission. */
+static void
+test_let_go(void)
+{
+	struct drawer drawer;
+	EGLSurface surface;
+	GLuint texture;
+	GLuint legacy;
+	GLuint alpha;
+	unsigned char *texels;
+	unsigned made;
+	unsigned submitted;
+	unsigned back;
+	int frame;
+	int matches;
+	int index;
+
+	/* A texture drawn, so that its image stands and its level is let go. */
+	open_display();
+	surface = make_surface(1);
+	open_drawer(surface, &drawer);
+	texture = texture_2d(KEPT_SIDE, KEPT_SIDE, 1U);
+	draw_step(&drawer, texture, KEPT_STEP);
+	check("let go: the first upload", step_has(KEPT_STEP, 1U));
+
+	/* Frames of a sub-image and a draw. */
+	made = images_made;
+	back = readbacks;
+	submitted = submissions;
+	for (frame = 0; frame < 4; frame++) {
+		update_2d(texture, KEPT_STEP, KEPT_STEP, 3 * KEPT_STEP + 1, 3 * KEPT_STEP + 1, (unsigned)frame + 2U);
+		draw_step(&drawer, texture, KEPT_STEP);
+	}
+	check("let go sub-images: no read back", readbacks == back);
+	check("let go sub-images: no new image", images_made == made);
+	check("let go sub-images: no submission", submissions == submitted);
+	matches = pixel_is(2, 2, (2 * KEPT_STEP * 30) & 0xff, (2 * KEPT_STEP * 30) & 0xff, 5U);
+	check("let go sub-images: the change", matches);
+	matches = pixel_is(6, 6, (6 * KEPT_STEP * 30) & 0xff, (6 * KEPT_STEP * 30) & 0xff, 1U);
+	check("let go sub-images: the rest stays", matches);
+
+	/* The whole level again at its size. */
+	back = readbacks;
+	glBindTexture(GL_TEXTURE_2D, texture);
+	specify(GL_TEXTURE_2D, 0, KEPT_SIDE, GL_RGBA8, GL_RGBA, 9U);
+	draw_step(&drawer, texture, KEPT_STEP);
+	check("let go, specified again: no read back", readbacks == back);
+	check("let go, specified again: no new image", images_made == made);
+	check("let go, specified again: the picture", step_has(KEPT_STEP, 9U));
+
+	/* Rows of a longer length in the client's memory. */
+	texels = calloc((size_t)KEPT_SIDE * 2U * 4U, 4U);
+	for (index = 0; index < KEPT_SIDE * 2 * 4; index++) {
+		texels[index * 4] = 11U;
+		texels[index * 4 + 1] = 22U;
+		texels[index * 4 + 2] = 33U;
+		texels[index * 4 + 3] = 255U;
+	}
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glPixelStorei(GL_UNPACK_ROW_LENGTH, KEPT_SIDE * 2);
+	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, KEPT_STEP + 1, 3, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+	glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+	free(texels);
+	draw_step(&drawer, texture, KEPT_STEP);
+	check("let go, a row length: the change", pixel_is(1, 0, 11U, 22U, 33U));
+	check("let go, a row length: the rest stays", pixel_is(1, 1, (KEPT_STEP * 30) & 0xff, (KEPT_STEP * 30) & 0xff, 9U));
+
+	/* OpenGL ES 2's unsized forms, converted straight into the copy. */
+	glGenTextures(1, &legacy);
+	glBindTexture(GL_TEXTURE_2D, legacy);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	specify(GL_TEXTURE_2D, 0, KEPT_SIDE, GL_RGBA, GL_RGBA, 1U);
+	draw_step(&drawer, legacy, 1);
+	texels = malloc((size_t)KEPT_SIDE * KEPT_SIDE * 4U);
+	for (index = 0; index < KEPT_SIDE * KEPT_SIDE; index++) {
+		texels[index * 4] = 1U;
+		texels[index * 4 + 1] = 2U;
+		texels[index * 4 + 2] = 3U;
+		texels[index * 4 + 3] = 255U;
+	}
+	back = readbacks;
+	glBindTexture(GL_TEXTURE_2D, legacy);
+	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+	draw_step(&drawer, legacy, 1);
+	check("let go, unsized: no read back", readbacks == back);
+	check("let go, unsized: the change", pixel_is(3, 3, 1U, 2U, 3U));
+	check("let go, unsized: the rest stays", pixel_is(4, 4, 120U, 120U, 1U));
+
+	/* An alpha texture's sub-image keeps its colour black. */
+	glGenTextures(1, &alpha);
+	glBindTexture(GL_TEXTURE_2D, alpha);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_ALPHA, KEPT_SIDE, KEPT_SIDE, 0, GL_ALPHA, GL_UNSIGNED_BYTE, texels);
+	draw_step(&drawer, alpha, 1);
+	glBindTexture(GL_TEXTURE_2D, alpha);
+	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 4, 4, GL_ALPHA, GL_UNSIGNED_BYTE, texels);
+	free(texels);
+	draw_step(&drawer, alpha, 1);
+	check("let go, alpha: black", pixel_is(2, 2, 0U, 0U, 0U));
+
+	/* The values the parameters have already leave the level where it is. */
+	glBindTexture(GL_TEXTURE_2D, legacy);
+	made = images_made;
+	back = readbacks;
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1000);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_RED);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ALPHA);
+	draw_step(&drawer, legacy, 1);
+	check("let go, the same parameters: no read back", readbacks == back);
+	check("let go, the same parameters: no new image", images_made == made);
+
+	/* The level was let go: a swizzle brings it back. */
+	glBindTexture(GL_TEXTURE_2D, legacy);
+	back = readbacks;
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
+	check("let go: the level is on the device alone", readbacks > back);
+	draw_step(&drawer, legacy, 1);
+	check("let go, read back: the picture", pixel_is(3, 3, 1U, 2U, 3U) && pixel_is(4, 4, 120U, 120U, 1U));
+	check("let go: no GL error", glGetError() == GL_NO_ERROR);
+	close_display();
+}
+
+/* Copies into levels let go on the CPU, on the device and through the CPU, and a swizzle that reads them back. */
+static void
+test_let_go_copies(void)
+{
+	struct drawer drawer;
+	EGLSurface surface;
+	GLuint texture;
+	GLuint source;
+	GLuint luminance;
+	unsigned back;
+
+	/* The textures, drawn once. */
+	open_display();
+	surface = make_surface(0);
+	open_drawer(surface, &drawer);
+	texture = texture_2d(KEPT_SIDE, KEPT_SIDE, 1U);
+	draw_step(&drawer, texture, KEPT_STEP);
+	source = texture_2d(KEPT_SIDE, KEPT_SIDE, 7U);
+	draw_step(&drawer, source, KEPT_STEP);
+
+	/* A rectangle of the framebuffer copied on the device. */
+	glBindFramebuffer(GL_FRAMEBUFFER, drawer.framebuffer);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, source, 0);
+	back = readbacks;
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, 2 * KEPT_STEP + 1, 2 * KEPT_STEP + 1);
+	check("let go, copied on the device: no read back", readbacks == back);
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	draw_step(&drawer, texture, KEPT_STEP);
+	check("let go, copied on the device: the copy", pixel_is(2, 2, (2 * KEPT_STEP * 30) & 0xff, (2 * KEPT_STEP * 30) & 0xff, 7U));
+	check("let go, copied on the device: the rest", pixel_is(5, 5, (5 * KEPT_STEP * 30) & 0xff, (5 * KEPT_STEP * 30) & 0xff, 1U));
+
+	/* A copy the CPU makes, into a luminance level: it comes back first. */
+	glGenTextures(1, &luminance);
+	glBindTexture(GL_TEXTURE_2D, luminance);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, KEPT_SIDE, KEPT_SIDE, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, NULL);
+	draw_step(&drawer, luminance, KEPT_STEP);
+	glBindFramebuffer(GL_FRAMEBUFFER, drawer.framebuffer);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, source, 0);
+	back = readbacks;
+	glBindTexture(GL_TEXTURE_2D, luminance);
+	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, KEPT_STEP, 0, KEPT_STEP + 1, KEPT_STEP + 1);
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	check("let go, copied on the CPU: the framebuffer and the level read back", readbacks >= back + 2U);
+	draw_step(&drawer, luminance, KEPT_STEP);
+	check("let go, copied on the CPU: the copy", pixel_is(1, 1, (2 * KEPT_STEP * 30) & 0xff, (2 * KEPT_STEP * 30) & 0xff, (2 * KEPT_STEP * 30) & 0xff));
+	check("let go, copied on the CPU: the rest", pixel_is(5, 5, 0U, 0U, 0U));
+
+	/* A swizzle reads the level back, and the picture stays. */
+	glBindTexture(GL_TEXTURE_2D, texture);
+	back = readbacks;
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
+	check("let go, a swizzle: read back", readbacks > back);
+	draw_step(&drawer, texture, KEPT_STEP);
+	check("let go, a swizzle: the picture", pixel_is(5, 5, 1U, (5 * KEPT_STEP * 30) & 0xff, 1U));
+	check("let go copies: no GL error", glGetError() == GL_NO_ERROR);
+	close_display();
+}
+
+/* A chain of levels let go on the CPU: the base level changed, mipmaps made, a level changed, and the format changed. */
+static void
+test_let_go_chain(void)
+{
+	struct drawer drawer;
+	EGLSurface surface;
+	GLuint texture;
+	GLuint mipmapped;
+	int level;
+	int side;
+
+	/* A whole chain, each level its own picture, drawn so that the large levels go. */
+	open_display();
+	surface = make_surface(0);
+	open_drawer(surface, &drawer);
+	glGenTextures(1, &texture);
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	side = CHAIN_SIDE;
+	for (level = 0; side > 0; level++) {
+		specify(GL_TEXTURE_2D, level, side, GL_RGBA8, GL_RGBA, (unsigned)level + 1U);
+		side /= 2;
+	}
+	draw_step(&drawer, texture, KEPT_STEP);
+	check("let go chain: the base level", step_has(KEPT_STEP, 1U));
+
+	/* The base level moved down and back: the levels left out come back. */
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
+	draw_step(&drawer, texture, KEPT_STEP / 2);
+	check("let go chain, base level 1: the picture", step_has(KEPT_STEP / 2, 2U));
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+	draw_step(&drawer, texture, KEPT_STEP);
+	check("let go chain, base level 0 again: the picture", step_has(KEPT_STEP, 1U));
+
+	/* A sub-image of a lower level. */
+	update_2d(texture, 0, 0, 2, 2, 1U);
+	glBindTexture(GL_TEXTURE_2D, texture);
+	specify(GL_TEXTURE_2D, 1, CHAIN_SIDE / 2, GL_RGBA8, GL_RGBA, 12U);
+	check("let go chain: a level specified again", level_has(&drawer, texture, 1, 5, 6, 12U));
+	check("let go chain: the others stay", level_has(&drawer, texture, 0, 100, 100, 1U) && level_has(&drawer, texture, 2, 5, 6, 3U));
+
+	/* The base level specified again smaller: the levels let go come back before the chain is made again. */
+	glBindTexture(GL_TEXTURE_2D, texture);
+	specify(GL_TEXTURE_2D, 0, CHAIN_SIDE / 2, GL_RGBA8, GL_RGBA, 13U);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
+	draw_step(&drawer, texture, KEPT_STEP / 2);
+	check("let go chain, a smaller base: level 1 stays", step_has(KEPT_STEP / 2, 12U));
+
+	/* Another format of the base level. */
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+	specify(GL_TEXTURE_2D, 0, CHAIN_SIDE, GL_RGBA, GL_RGBA, 14U);
+	draw_step(&drawer, texture, KEPT_STEP);
+	check("let go chain, another format: the picture", step_has(KEPT_STEP, 14U));
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
+	draw_step(&drawer, texture, KEPT_STEP / 2);
+	check("let go chain, another format: level 1 stays", step_has(KEPT_STEP / 2, 12U));
+
+	/* Mipmaps of a base level let go, then a change of one of them. */
+	mipmapped = texture_2d(CHAIN_SIDE, CHAIN_SIDE, 3U);
+	draw_step(&drawer, mipmapped, KEPT_STEP);
+	glBindTexture(GL_TEXTURE_2D, mipmapped);
+	glGenerateMipmap(GL_TEXTURE_2D);
+	glTexSubImage2D(GL_TEXTURE_2D, 1, 0, 0, 0, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+	check("let go, mipmaps: the base level stays", level_has(&drawer, mipmapped, 0, 100, 100, 3U));
+	glBindTexture(GL_TEXTURE_2D, mipmapped);
+	specify(GL_TEXTURE_2D, 1, CHAIN_SIDE / 2, GL_RGBA8, GL_RGBA, 4U);
+	check("let go, mipmaps: a level specified", level_has(&drawer, mipmapped, 1, 50, 60, 4U));
+	check("let go chain: no GL error", glGetError() == GL_NO_ERROR);
+	close_display();
+}
+
+/* A context without a draw surface reads the let go levels back in an upload of its own. */
+static void
+test_let_go_surfaceless(void)
+{
+	struct drawer drawer;
+	EGLSurface surface;
+	GLuint texture;
+	EGLBoolean made;
+	unsigned back;
+
+	/* A texture drawn, then changed with no surface current. */
+	open_display();
+	surface = make_surface(0);
+	open_drawer(surface, &drawer);
+	texture = texture_2d(KEPT_SIDE, KEPT_SIDE, 1U);
+	draw_step(&drawer, texture, KEPT_STEP);
+	made = eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, drawer.context);
+	check("let go, surfaceless: current", made == EGL_TRUE);
+	back = readbacks;
+	update_2d(texture, 0, 0, KEPT_STEP + 1, KEPT_STEP + 1, 2U);
+	check("let go, surfaceless: read back", readbacks > back);
+
+	/* The surface again, and the picture with the change. */
+	use_drawer(surface, &drawer);
+	draw_step(&drawer, texture, KEPT_STEP);
+	check("let go, surfaceless: the change", pixel_is(1, 1, (KEPT_STEP * 30) & 0xff, (KEPT_STEP * 30) & 0xff, 2U));
+	check("let go, surfaceless: the rest stays", pixel_is(5, 5, (5 * KEPT_STEP * 30) & 0xff, (5 * KEPT_STEP * 30) & 0xff, 1U));
+	check("let go, surfaceless: no GL error", glGetError() == GL_NO_ERROR);
+	close_display();
+}
+
+/* A read back without memory fails with GL_OUT_OF_MEMORY and loses nothing. */
+static void
+test_let_go_without_memory(void)
+{
+	struct drawer drawer;
+	EGLSurface surface;
+	GLuint texture;
+	GLenum error;
+
+	/* A texture too large for the memory kept, drawn. */
+	open_display();
+	surface = make_surface(0);
+	open_drawer(surface, &drawer);
+	texture = texture_2d(HUGE_SIDE, HUGE_SIDE, 1U);
+	draw_step(&drawer, texture, KEPT_STEP);
+	check("let go, no memory: drawn", step_has(KEPT_STEP, 1U));
+
+	/* A swizzle reads it back, without memory. */
+	glBindTexture(GL_TEXTURE_2D, texture);
+	refuse_memory = 1;
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
+	refuse_memory = 0;
+	error = glGetError();
+	check("let go, no memory: GL_OUT_OF_MEMORY", error == GL_OUT_OF_MEMORY);
+	draw_step(&drawer, texture, KEPT_STEP);
+	check("let go, no memory: the picture stays", step_has(KEPT_STEP, 1U));
+
+	/* With memory it goes through. */
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
+	draw_step(&drawer, texture, KEPT_STEP);
+	check("let go, memory again: the swizzle", pixel_is(5, 5, 1U, (5 * KEPT_STEP * 30) & 0xff, 1U));
+	check("let go, memory again: no GL error", glGetError() == GL_NO_ERROR);
+	close_display();
+}
+
+/* A read back on a lost device does nothing, and nothing crashes. */
+static void
+test_let_go_lost(void)
+{
+	struct drawer drawer;
+	EGLSurface surface;
+	GLuint texture;
+	GLenum error;
+
+	/* A texture drawn, then a device lost at the read back's submission. */
+	open_display();
+	surface = make_surface(0);
+	open_drawer(surface, &drawer);
+	texture = texture_2d(KEPT_SIDE, KEPT_SIDE, 1U);
+	draw_step(&drawer, texture, KEPT_STEP);
+	glBindTexture(GL_TEXTURE_2D, texture);
+	lose_device = 1;
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
+	error = glGetError();
+	check("let go, lost: no GL_OUT_OF_MEMORY", error != GL_OUT_OF_MEMORY);
+	update_2d(texture, 0, 0, 4, 4, 2U);
+	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, 4, 4);
+	draw_step(&drawer, texture, KEPT_STEP);
+	check("let go, lost: still running", 1);
+	lose_device = 0;
+	close_display();
 }

@@ -404,6 +404,8 @@ inst_free_refusal(
 	/* One damaged copy, and nothing else, can be repaired in a terminal. */
 	if (disk->restrictions == DISK_TABLE_DEGRADED)
 		return "One of the two copies of the disk's partition table is damaged. \"diskpart repair\" in a terminal can repair it.";
+
+	/* Any other restriction cannot be repaired here. */
 	if (disk->restrictions != 0U)
 		return "The disk's partition table cannot be edited here.";
 
@@ -476,6 +478,8 @@ inst_other_install(
 		removed = inst_part_removed(app, part);
 		if (removed)
 			continue;
+
+		/* A kept partition with a configuration or a loader of this system. */
 		if (part->cfg == INST_YES || part->zedbsd_loader == INST_YES)
 			return 1;
 	}
@@ -552,6 +556,8 @@ inst_rooms(
 	grid = disk_grid(disk);
 	if (disk->sectors < 3U * grid)
 		return 0;
+
+	/* From the grid's first line to its last. */
 	cursor = grid;
 	limit = (disk->sectors - grid) / grid * grid;
 	count = 0;
@@ -565,9 +571,13 @@ inst_rooms(
 			part = &app->probe.part[disk->first_part + i];
 			if (part->start + part->sectors <= cursor)
 				continue;
+
+			/* A marked partition counts as free. */
 			removed = inst_part_removed(app, part);
 			if (removed)
 				continue;
+
+			/* The nearest one seen so far, and its end. */
 			if (part->start < next) {
 				next = part->start;
 				next_end = part->start + part->sectors;
@@ -590,6 +600,8 @@ inst_rooms(
 		/* Past the partition. */
 		if (next >= limit)
 			break;
+
+		/* The next range begins past it. */
 		cursor = next_end;
 	}
 
@@ -617,6 +629,8 @@ inst_room_chosen(
 	for (i = 0; i < count; i++) {
 		if (found[i].start != app->room_start)
 			continue;
+
+		/* Gives it. */
 		*room = found[i];
 		return 1;
 	}
@@ -637,6 +651,8 @@ inst_free_least_bytes(
 
 	/* The three partitions, rounded up to the next MiB. */
 	bytes = INST_ESP_BYTES + DISK_SWAP_BYTES + inst_root_needed(app, 1);
+
+	/* Reports the sum in whole MiB. */
 	return (bytes + INST_MIB - 1U) / INST_MIB * INST_MIB;
 }
 
@@ -782,6 +798,8 @@ inst_size_parse(
 	/* Nothing read, a negative number, zero and what is not a number. */
 	if (end == text || !(number > 0.0))
 		return EINVAL;
+
+	/* Spaces before the unit. */
 	while (*end == ' ')
 		end++;
 
@@ -803,6 +821,7 @@ inst_size_parse(
 		end++;
 	if (*end != '\0')
 		return EINVAL;
+
 	/* Too large for a size, infinity included. */
 	if (!(number * unit <= 1.0e18))
 		return EINVAL;
