@@ -25,6 +25,7 @@
 #include <stdint.h>
 
 #include "drivers/gpu/amdrdna/amdrdna-hw.h"
+#include "drivers/gpu/video/vp9-picture.h"
 
 /*
  * The engine's own memory: the processor's stack (128 KiB) and its
@@ -88,13 +89,31 @@
 
 /*
  * The kinds of stream a decode session is created for: H.264 (the
- * firmware's fast H.264 path, which the drivers use) and H.265.
+ * firmware's fast H.264 path, which the drivers use), H.265 and VP9.
  *
  * Values referenced: Mesa 25.0.7 src/amd/common/ac_vcn_dec.h
- * (RDECODE_CODEC_H264_PERF, RDECODE_CODEC_H265).
+ * (RDECODE_CODEC_H264_PERF, RDECODE_CODEC_H265); Mesa 26.3.1
+ * src/amd/common/ac_vcn_dec.h (RDECODE_CODEC_VP9).
  */
 #define AMDRDNA_VCN_STREAM_H264		0x00000007U
 #define AMDRDNA_VCN_STREAM_H265		0x00000010U
+#define AMDRDNA_VCN_STREAM_VP9		0x00000011U
+
+/*
+ * A VP9 session: the pictures its hidden DPB and its decoder context
+ * hold (the eight names' and the one being decoded), the number that
+ * names none of them, the bytes of the table of one picture, and the
+ * bytes of default probabilities its context starts with.
+ *
+ * Values referenced: Mesa 26.3.1 src/amd/common/ac_vcn_dec.h
+ * (rvcn_dec_message_vp9_t, rvcn_dec_vp9_probs_segment_t) and
+ * src/amd/common/ac_vcn_dec.c (the pictures a VP9 session holds, and the
+ * number of a picture's absent reference).
+ */
+#define AMDRDNA_VCN_VP9_PICTURES	9U
+#define AMDRDNA_VCN_VP9_NO_PICTURE	0x7fU
+#define AMDRDNA_VCN_VP9_TABLE_BYTES	2560U
+#define AMDRDNA_VCN_VP9_DEFAULT_BYTES	2304U
 
 /*
  * The bytes of a creation message (a header with one index entry and the
@@ -498,6 +517,18 @@ struct amdrdna_vcn_buffers {
 };
 
 /*
+ * What one VP9 picture's message is made from: the picture as the
+ * application gave it, checked, the number in the hidden DPB it is
+ * decoded into, and the numbers of its last, golden and alternate
+ * references (AMDRDNA_VCN_VP9_NO_PICTURE for a picture without them).
+ */
+struct amdrdna_vcn_vp9_decode {
+	const struct drv_gpu_vp9_picture *picture;
+	uint32_t current;
+	uint32_t references[3];
+};
+
+/*
  * The DPB slots an H.265 decode session has at most, the references one
  * picture names at most, and the tag a picture without a slot is decoded
  * under: the standard's DPB of at most 16 pictures with the current one
@@ -816,5 +847,26 @@ amdrdna_vcn_h265_context_bytes(
 	uint32_t width,
 	uint32_t height,
 	uint32_t slots);
+
+int
+amdrdna_vcn_message_decode_vp9(
+	uint8_t *message,
+	size_t bytes,
+	const struct amdrdna_vcn_frame *frame,
+	const struct amdrdna_vcn_vp9_decode *vp9,
+	uint8_t *table,
+	size_t table_bytes);
+
+void
+amdrdna_vcn_vp9_default_probabilities(
+	uint8_t *bytes);
+
+uint64_t
+amdrdna_vcn_vp9_dpb_bytes(
+	uint32_t width,
+	uint32_t height);
+
+uint64_t
+amdrdna_vcn_vp9_context_bytes(void);
 
 #endif

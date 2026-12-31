@@ -28,6 +28,8 @@
 #include "drivers/gpu/amdrdna/amdrdna-hw.h"
 #include "drivers/gpu/amdrdna/amdrdna-regs.h"
 #include "drivers/gpu/amdrdna/amdrdna-vcn.h"
+#include "drivers/gpu/video/vp9-picture.h"
+#include "drivers/gpu/video/vp9-tables.h"
 
 /*
  * The largest firmware file the driver takes (1 MiB), and the page the
@@ -1421,3 +1423,6 @@ format_get32(
 
 /* The H.265 body of a decode message, its tiles and scaling lists and the sizes of an H.265 session's buffers. */
 #include "drivers/gpu/amdrdna/vcn-h265.inc"
+
+/* The VP9 body of a decode message, the picture's table and the sizes of a VP9 session's buffers. */
+#include "drivers/gpu/amdrdna/vcn-vp9.inc"
