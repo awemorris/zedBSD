@@ -841,7 +841,7 @@ bind_canvas_offscreen_snapshot(
 		return 0;
 	}
 
-	/* A WebGL context's drawing buffer, read back; it holds nothing of another origin, and none is transparent. */
+	/* A WebGL context's drawing buffer, read back, which holds nothing of another origin; one that cannot be read is transparent. */
 	webgl = bind_webgl_of(offscreen->context);
 	if (webgl != NULL) {
 		picture = bind_webgl_picture(realm, webgl);
