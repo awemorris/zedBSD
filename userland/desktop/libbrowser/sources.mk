@@ -187,7 +187,8 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wgsl/attribute.c \
 	$(LIBBROWSER_DIR)/wgsl/attribute-io.c \
 	$(LIBBROWSER_DIR)/wgsl/uses.c \
-	$(LIBBROWSER_DIR)/wgsl/shader-stage.c
+	$(LIBBROWSER_DIR)/wgsl/shader-stage.c \
+	$(LIBBROWSER_DIR)/wgsl/entry.c
 
 # The memories, tables and globals of WebAssembly are bodies of the heap of vm/cell.h; the older heap has none.
 ifneq ($(LIBBROWSER_HEAP),old)
