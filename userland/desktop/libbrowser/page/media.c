@@ -17,6 +17,8 @@
  * decoded (and an http source without a loader fetched) at once, and the
  * engine reads those bytes from memory.  With a crossorigin attribute the
  * requests are CORS ones, and only answers the document may read are played.
+ * Whether the types take VP9 is asked of the hardware once for the process,
+ * on a thread of its own (BROWSER_VP9 chooses).
  * Each engine's sound is a source of the process's mixer, its volume the
  * source's gain.  Each engine's wake wakes the page's thread (page_wake: the loader's own client, or the
  * frame's own thread), which then follows the engines (page_media_process,
@@ -39,6 +41,7 @@
 
 #include "page/media-private.h"
 #include "bind/internal.h"
+#include "base/media-type.h"
 #include "base/os-file.h"
 #include "base/os-time.h"
 #include "base/stats.h"
@@ -47,6 +50,7 @@
 #include "view/video.h"
 
 #include "userland/desktop/libmedia/media.h"
+#include "userland/desktop/libmedia/media-decoder.h"
 
 #include <errno.h>
 #include <math.h>
@@ -54,6 +58,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* Whether the hardware is asked about VP9 where BROWSER_VP9 says nothing; 0 keeps every page at H.264. */
+#ifdef __ZEDBSD__
+#define MEDIA_VP9_DEFAULT	1
+#else
+#define MEDIA_VP9_DEFAULT	0
+#endif
+
+/* The VP9 size answered for BROWSER_VP9=1 on a device that refuses VP9. */
+#define MEDIA_VP9_FORCED_SIZE	4096U
 
 /* The deepest element nesting the walk descends (the parser caps nesting too). */
 #define MEDIA_DEPTH		512
@@ -238,6 +252,9 @@ static const struct vm_weak_type media_keep_weak = {
  */
 static struct wb_once media_log_once = WB_ONCE_INIT;
 
+/* 1 when BROWSER_VP9=1 asks for VP9 to be taken whatever the device says; set before the thread that asks starts. */
+static int media_vp9_forced;
+
 #if VM_HEAP_NEW
 static void media_element_lost(void *record);
 #endif
@@ -354,6 +371,8 @@ static int media_bar_height(int height);
 static size_t media_overlay_add(struct layout_overlay_rect *rects, size_t count, size_t capacity, int x, int y, int width, int height, uint32_t color);
 static void media_state_fill(const struct page_media *media, struct bind_media *state);
 static void media_log_start(void *argument);
+static void media_vp9_start(void);
+static void media_vp9_ask(void *argument);
 
 /*
  * Starts a page's table of media empty, and sends libmedia's log lines to
@@ -463,8 +482,8 @@ page_http_date(
 }
 
 /*
- * Sends libmedia's log lines to media_log_line (wb_once_run of
- * page_media_init's).
+ * Sends libmedia's log lines to media_log_line, then asks the hardware about
+ * VP9 (wb_once_run of page_media_init's).
  */
 static void
 media_log_start(
@@ -475,6 +494,75 @@ media_log_start(
 
 	/* The library's log. */
 	media_set_log(media_log_line, NULL);
+
+	/* The answer about VP9, logged like the rest. */
+	media_vp9_start();
+}
+
+/*
+ * Asks the hardware whether it decodes VP9, on a thread of its own, once for
+ * the process.  Until it answers, the types say VP9 is not taken, and no
+ * question waits for it.  BROWSER_VP9=0 does not ask; BROWSER_VP9=1 asks and
+ * takes VP9 even where the device refuses it, so that the failing path can
+ * be run.
+ */
+static void
+media_vp9_start(void)
+{
+	static struct wb_thread thread;
+	const char *setting;
+	int ask;
+	int same;
+
+	/* What the environment says, or else the build's choice. */
+	ask = MEDIA_VP9_DEFAULT;
+	setting = getenv("BROWSER_VP9");
+	if (setting != NULL) {
+		same = strcmp(setting, "0");
+		if (same == 0)
+			ask = 0;
+		same = strcmp(setting, "1");
+		if (same == 0) {
+			ask = 1;
+			media_vp9_forced = 1;
+		}
+	}
+	if (ask == 0)
+		return;
+
+	/* The thread lives as long as the process and nothing waits for it; where it cannot start, VP9 stays refused. */
+	(void)wb_thread_start("media-vp9", 0U, media_vp9_ask, NULL, &thread);
+}
+
+/* The thread: the hardware's answer becomes the types' answer, and is logged. */
+static void
+media_vp9_ask(
+	void *argument)
+{
+	uint32_t width;
+	uint32_t height;
+	uint64_t started;
+	uint64_t taken_ns;
+	int error;
+
+	/* No argument. */
+	(void)argument;
+
+	/* The device's largest VP9 picture. */
+	width = 0U;
+	height = 0U;
+	started = wb_os_monotonic_ns();
+	error = media_codec_hardware(MEDIA_CODEC_VP9, &width, &height);
+	taken_ns = wb_os_monotonic_ns() - started;
+	if (error != 0 && media_vp9_forced != 0) {
+		width = MEDIA_VP9_FORCED_SIZE;
+		height = MEDIA_VP9_FORCED_SIZE;
+	}
+
+	/* The answers from now on. */
+	wb_media_type_vp9_set(width, height);
+	fprintf(stderr, "BROWSER MEDIA VP9 hardware=%d width=%u height=%u time_ms=%llu\n",
+		error == 0, (unsigned)width, (unsigned)height, (unsigned long long)(taken_ns / 1000000U));
 }
 
 /*
