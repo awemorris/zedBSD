@@ -6,8 +6,10 @@
  */
 
 /*
- * The host test of the UEFI loader's first screen and its wait for a key, and
- * of logo=firmware, which keeps the picture the firmware left on the screen.
+ * The host test of the UEFI loader's first screen and its wait for a key, of
+ * logo=firmware, which keeps the picture the firmware left on the screen, and
+ * of the record of the text screen the loader leaves for the kernel, checked
+ * with the HAL's own validation and drawing.
  *
  * It builds bootloader/uefi/bootx64.c into the program and gives it a fake
  * firmware: a screen in memory that Blt and the framebuffer share, a key
@@ -29,6 +31,8 @@
 #include "bootloader/uefi/bootx64.c"
 #include "bootloader/common/gallant-font.h"
 #undef efi_main
+#include "drivers/generic/text-draw.h"
+#include "src/hal/x86_64/bsp-pcat/handoff-validation.h"
 
 /* The transition code the loader copies, which this test never runs. */
 unsigned char zbl_transition_start[4];
@@ -36,7 +40,16 @@ unsigned char zbl_transition_quiet[4];
 unsigned char zbl_transition_end[4];
 
 /* The largest screen of the fake display and its pixels. */
-#define SCREEN_PIXELS		(1920U * 1080U)
+#define SCREEN_PIXELS		(1920U * 1440U)
+
+/* The fake bootstrap block the record is written into. */
+#define LOW_TEST_BYTES		(LOW_BLOCK_PAGES * PAGE_SIZE)
+
+/* A configuration whose boot shows the kernel's messages under no logo. */
+#define LOUD_TEXT		"kernel=vmunix\nlogin=graphics\n"
+
+/* A cell of the early console's grid: the character in grey on black, which it shows dark on white. */
+#define CONSOLE_CELL		0x0700U
 
 /* The rows of the first screen without a notice: what is started, the hint of the keys and the dots. */
 #define ROW_BOOT		7U
@@ -89,6 +102,8 @@ static uint32_t snapshot[SCREEN_PIXELS];
 static unsigned snapshot_at;
 static int snapshot_taken;
 static uint32_t before_screen[SCREEN_PIXELS];
+static uint32_t drawn_screen[SCREEN_PIXELS];
+static uint8_t low_block[LOW_TEST_BYTES] __attribute__((aligned(4096)));
 
 static EFI_GRAPHICS_OUTPUT_MODE_INFORMATION mode_info;
 static EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE gop_mode;
@@ -139,6 +154,8 @@ static unsigned checks_made;
 static unsigned checks_failed;
 
 static sigjmp_buf halted;
+
+static void on_halt(int number);
 
 /* Records one check. */
 static void
@@ -654,6 +671,8 @@ reset(
 	unsigned mode)
 {
 	unsigned index;
+
+	zbl_uefi_text_view_forget();
 
 	for (index = 0; index < FAKE_POOLS; index++) {
 		free(pools[index]);
@@ -1655,6 +1674,300 @@ test_firmware_logo(void)
 	check(set_mode_calls == 1U && mode_info.HorizontalResolution == 1920U, "logo file", "asks for 1920x1080");
 }
 
+/* Makes a screen of a size the three modes do not have current, without clearing it. */
+static void
+choose_size(
+	uint32_t width,
+	uint32_t height)
+{
+	mode_info.HorizontalResolution = width;
+	mode_info.VerticalResolution = height;
+	mode_info.PixelsPerScanLine = width;
+	gop_mode.FrameBufferSize = (UINTN)width * height * 4U;
+}
+
+/* The record in the fake bootstrap block. */
+static const struct zbl6_text_screen *
+record_place(void)
+{
+	return (const struct zbl6_text_screen *)(const void *)(low_block + ZBL6_TEXT_SCREEN_OFFSET);
+}
+
+/* Writes the record into a cleared block, as efi_main() does before ExitBootServices. */
+static void
+write_record(
+	const struct zbl6_framebuffer *framebuffer)
+{
+	memset(low_block, 0, sizeof(low_block));
+	loader.text_record = 0;
+	text_screen_record(&loader, (uint64_t)(uintptr_t)low_block, framebuffer);
+}
+
+/* Reports whether the block holds nothing, so that the HAL starts a screen of its own. */
+static int
+no_record(void)
+{
+	size_t index;
+
+	for (index = 0; index < sizeof(low_block); index++) {
+		if (low_block[index] != 0U)
+			return 0;
+	}
+	return loader.text_record == 0;
+}
+
+/* Reports whether the HAL's early console takes the record on this framebuffer. */
+static int
+record_taken(
+	const struct zbl6_framebuffer *framebuffer)
+{
+	struct drv_text_layout layout;
+	struct zbl6_text_grid grid;
+
+	if (!drv_text_layout_make(&layout, framebuffer->width, framebuffer->height) || !layout.gallant)
+		return 0;
+	grid.scale = layout.scale;
+	grid.columns = layout.columns;
+	grid.rows = layout.rows;
+	grid.left = layout.left;
+	grid.top = layout.top;
+	return zbl6_text_screen_valid(record_place(), framebuffer, &grid);
+}
+
+/*
+ * Reports whether the screen is white with every character of the record drawn
+ * as the kernel draws it, but for the cells under the mark's picture, which
+ * stay as they are.
+ */
+static int
+record_drawn_is_screen(
+	const struct zbl6_framebuffer *framebuffer)
+{
+	const struct zbl6_text_screen *record = record_place();
+	struct drv_text_surface surface;
+	struct drv_text_layout layout;
+	uint16_t cell;
+	size_t pixels;
+	size_t at;
+	unsigned row;
+	unsigned column;
+	unsigned x;
+	unsigned y;
+
+	(void)drv_text_layout_make(&layout, framebuffer->width, framebuffer->height);
+	pixels = (size_t)framebuffer->stride * framebuffer->height;
+	for (at = 0; at < pixels; at++)
+		drawn_screen[at] = 0xffffffU;
+	surface.pixels = drawn_screen;
+	surface.width = framebuffer->width;
+	surface.height = framebuffer->height;
+	surface.stride = framebuffer->stride;
+	surface.count = pixels;
+	surface.rgbx = framebuffer->format == ZBL6_FRAMEBUFFER_RGBX8888;
+
+	for (row = 0; row < record->rows; row++) {
+		for (column = 0; column < record->columns; column++) {
+			cell = record->text[row][column];
+			if (cell != 0U) {
+				cell |= CONSOLE_CELL;
+				drv_text_draw(&surface, &layout, row, column, &cell, 1U, 0);
+				continue;
+			}
+			for (y = 0; y < layout.cell_height; y++) {
+				at = (size_t)(layout.top + row * layout.cell_height + y) * framebuffer->stride +
+				     layout.left + column * layout.cell_width;
+				for (x = 0; x < layout.cell_width; x++)
+					drawn_screen[at + x] = screen[at + x];
+			}
+		}
+	}
+	return memcmp(drawn_screen, screen, pixels * 4U) == 0;
+}
+
+/* Reports whether a row of the record holds the text from its first column on, spaces after it. */
+static int
+record_row_is(
+	unsigned row,
+	unsigned first,
+	const char *text)
+{
+	const struct zbl6_text_screen *record = record_place();
+	size_t length = strlen(text);
+	unsigned column;
+
+	for (column = first; column < ZBL6_TEXT_SCREEN_COLUMNS; column++) {
+		if (record->text[row][column] != (column - first < length ? (uint8_t)text[column - first] : ' '))
+			return 0;
+	}
+	return 1;
+}
+
+/* Reports whether the columns of the row are cells under the mark. */
+static int
+record_row_under_mark(
+	unsigned row)
+{
+	const struct zbl6_text_screen *record = record_place();
+	unsigned column;
+
+	/* The 76 pixel mark covers seven columns of 12 pixels, at either size. */
+	for (column = 0; column < 7U; column++) {
+		if (record->text[row][column] != 0U)
+			return 0;
+	}
+	return record->text[row][7] != 0U;
+}
+
+/* A loud start on a screen of the current size, and the record its boot would carry. */
+static void
+record_start(
+	const char *text,
+	struct zbl6_framebuffer *framebuffer)
+{
+	(void)run_start(text, framebuffer);
+	write_record(framebuffer);
+}
+
+/* (f) A loud boot under no logo leaves its text screen for the kernel. */
+static void
+test_record_written(void)
+{
+	struct zbl6_framebuffer framebuffer;
+	const struct zbl6_text_screen *record = record_place();
+
+	/* 1920x1080: the grid at (1920 - 960) / 2 and (1080 - 748) / 2. */
+	reset(MODE_FULL);
+	record_start(LOUD_TEXT, &framebuffer);
+	check(loader.text_kept == 1 && !screen_is_black(), "record", "the screen stays");
+	check(loader.text_record == record && record_taken(&framebuffer), "record", "the HAL takes it");
+	check(record_drawn_is_screen(&framebuffer), "record", "the kernel draws the same screen");
+	check(record->scale == 1U && record->columns == 80U && record->rows == 34U &&
+	      record->left == 480U && record->top == 166U, "record", "its grid");
+	check(record->framebuffer_base == (uint64_t)(uintptr_t)screen && record->width == 1920U &&
+	      record->height == 1080U && record->stride == 1920U &&
+	      record->format == ZBL6_FRAMEBUFFER_BGRX8888, "record", "its framebuffer");
+	check(record->cursor_row == ROW_DOTS + 1U && record->cursor_column == 0U, "record", "the cursor under the dots");
+	check(row_shows(screen, ROW_DOTS, ".....", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "record", "no cursor on the screen");
+	check(record_row_is(ROW_DOTS, 0U, "....."), "record", "the dots");
+	check(record_row_is(ROW_HINT, 0U, KEY_HINT), "record", "the keys");
+	check(record_row_is(ROW_BOOT, 0U, "Boot device: disk0  File and args: /vmunix login=graphics"), "record", "what is started");
+	check(record_row_under_mark(1U) && record_row_under_mark(2U) && record_row_under_mark(5U), "record", "the cells under the mark");
+	check(record_row_is(0U, 0U, "") && record_row_is(6U, 0U, ""), "record", "spaces above and below the mark");
+
+	/* 1920x1440: the characters at twice their size. */
+	reset(MODE_FULL);
+	choose_size(1920U, 1440U);
+	record_start(LOUD_TEXT, &framebuffer);
+	check(loader.text_kept == 1 && record_taken(&framebuffer), "record at 2x", "the HAL takes it");
+	check(record->scale == 2U && record->rows == 32U && record->left == 0U && record->top == 16U, "record at 2x", "its grid");
+	check(record_drawn_is_screen(&framebuffer), "record at 2x", "the kernel draws the same screen");
+	check(record_row_under_mark(5U), "record at 2x", "the cells under the mark");
+
+	/* A boot that stops after the record is written takes it back. */
+	reset(MODE_FULL);
+	record_start(LOUD_TEXT, &framebuffer);
+	{
+		struct sigaction action;
+		struct sigaction previous;
+
+		memset(&action, 0, sizeof(action));
+		action.sa_handler = on_halt;
+		action.sa_flags = SA_NODEFER;
+		sigaction(SIGSEGV, &action, &previous);
+		if (sigsetjmp(halted, 1) == 0)
+			fail_boot_allocations(&loader, "ExitBootServices", EFI_DEVICE_ERROR, 0, 0, 0, 0, 0, 0, 0);
+		sigaction(SIGSEGV, &previous, 0);
+	}
+	check(no_record(), "stopped boot", "no record is left");
+}
+
+/* A case whose boot keeps the old behaviour: the screen is not kept and no record is written. */
+static void
+check_no_record(
+	const struct zbl6_framebuffer *framebuffer,
+	const char *name)
+{
+	write_record(framebuffer);
+	check(loader.text_kept == 0, name, "the screen is not kept");
+	check(no_record(), name, "no record");
+}
+
+/* (g) Every boot that does not show the kernel's messages over the loader's text starts as before. */
+static void
+test_record_not_written(void)
+{
+	struct zbl6_framebuffer framebuffer;
+	struct zbl_uefi_framebuffer_mapping mapping;
+
+	reset(MODE_FULL);
+	(void)run_start(BASE_TEXT, &framebuffer);
+	check_no_record(&framebuffer, "kmsg=quiet");
+	check(screen_is_black(), "kmsg=quiet", "black");
+
+	reset(MODE_FULL);
+	(void)run_start("kernel=vmunix\nlogo=firmware\n", &framebuffer);
+	check_no_record(&framebuffer, "logo=firmware");
+	check(screen_is_black(), "logo=firmware", "black");
+
+	reset(MODE_FULL);
+	fake_root.protocol.Open = fake_file_open;
+	volume.root = &fake_root.protocol;
+	(void)run_start("kernel=vmunix\nlogo=logo.ppm\n", &framebuffer);
+	check_no_record(&framebuffer, "logo file");
+	check(screen_is_black(), "logo file", "black");
+
+	reset(MODE_FULL);
+	(void)run_start("kernel=vmunix\nkmsg=console\n", &framebuffer);
+	check_no_record(&framebuffer, "kmsg=console");
+	check(console_calls != 0U, "kmsg=console", "the text is written");
+
+	/* No wait, no first screen, no text on the display. */
+	reset(MODE_FULL);
+	loader.wait_seconds = 0U;
+	paint_picture();
+	(void)run_start(LOUD_TEXT, &framebuffer);
+	check_no_record(&framebuffer, "no screen");
+	check(screen_is_black(), "no screen", "black");
+
+	/* 640x480 and 1024x500 take less than 80 columns and 24 rows. */
+	reset(MODE_VGA);
+	(void)run_start(LOUD_TEXT, &framebuffer);
+	check_no_record(&framebuffer, "640x480");
+	check(screen_is_black(), "640x480", "black");
+
+	reset(MODE_FULL);
+	choose_size(1024U, 500U);
+	(void)run_start(LOUD_TEXT, &framebuffer);
+	check_no_record(&framebuffer, "1024x500");
+	check(screen_is_black(), "1024x500", "black");
+
+	/* No framebuffer for the kernel. */
+	reset(MODE_FULL);
+	take_configuration(LOUD_TEXT);
+	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
+	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
+	show_chosen(&loader, &volume, &config, &gop, &framebuffer, 0);
+	check_no_record(&framebuffer, "no framebuffer");
+
+	/* A mode set after the first screen cleared it. */
+	reset(MODE_FULL);
+	take_configuration(LOUD_TEXT);
+	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
+	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
+	take_configuration("kernel=vmunix\nvideo=640x480\n");
+	check(prepare_screen(&loader, &volume, &config, &gop, &framebuffer, &mapping) == EFI_SUCCESS &&
+	      set_mode_calls == 1U, "mode set", "set");
+	check(zbl_uefi_text_view_screen() == 0, "mode set", "the text is gone");
+
+	/* Text of the loader's own written over a kept screen. */
+	reset(MODE_FULL);
+	(void)run_start(LOUD_TEXT, &framebuffer);
+	console_flush(&loader);
+	console_ascii(&loader, "warning\n");
+	write_record(&framebuffer);
+	check(no_record(), "text written after", "no record");
+}
+
 static void
 on_halt(
 	int number)
@@ -1757,6 +2070,8 @@ main(void)
 	test_loaded();
 	test_firmware_logo();
 	test_text();
+	test_record_written();
+	test_record_not_written();
 
 	printf("%u checks, %u failed\n", checks_made, checks_failed);
 	if (checks_failed != 0) {

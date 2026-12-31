@@ -40,7 +40,13 @@ File and args: /PATH PARAMETERS`, or the partition's `PARTUUID=` when the root
 cannot be opened), the keys, and a row of dots that grows by one every 0.2 s.
 It waits `menu.wait=` seconds (0 to 30, 5 without the line; the line is not
 passed to the kernel), then blacks the screen, draws the logo and reads the
-kernel.  Return ends the wait at once and starts, with or without a modifier,
+kernel.  A boot that shows the kernel's messages (no `kmsg=quiet`) with no
+`logo=` and no `kmsg=console`, on a screen that holds at least 80 columns and
+24 rows of the characters, keeps the screen instead: only the cursor goes, and
+the loader leaves the characters in the bootstrap block, under which the
+kernel goes on writing.  The command line's rows stay the same way when what
+boots was typed there; a start from the menu's picture blacks the screen.
+Return ends the wait at once and starts, with or without a modifier,
 whose effect on the boot (below) stays.  Control-C opens the command line, from
 which `menu` shows the boot menu.  Every other key does nothing, and the wait is
 as long.  Return counts from the moment the loader begins to draw the screen,

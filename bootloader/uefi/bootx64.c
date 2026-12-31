@@ -24,6 +24,10 @@
  * first screen and then only the logo or a black screen.  It is written out
  * when something needs a person to read it: a failure, a screen held for a
  * warning, Ctrl or kmsg=console, or a machine without a screen.
+ *
+ * A boot that shows the kernel's messages under no logo (no kmsg=quiet, no
+ * kmsg=console, no logo=) keeps the text screen on the display and leaves its
+ * characters for the kernel, which goes on writing under them.
  */
 
 #include "include/uefi.h"
@@ -57,6 +61,8 @@
 #include "bootloader/common/boot-menu-ok.h"
 #include "bootloader/common/start-screen.h"
 #include "bootloader/common/boot-override.h"
+#include "bootloader/common/boot-mark.h"
+#include "bootloader/common/gallant-font.h"
 #include "bootloader/include/amd64-handoff.h"
 #include "bootloader/include/amd64-kernel-image.h"
 #include "bootloader/include/boot-parameter-handoff.h"
@@ -152,6 +158,12 @@
 #define SMALL_MARK_DIM_PIXEL		0x00404040U
 
 /*
+ * The kernel goes on with the text screen's characters only on a grid of 80
+ * columns and at least this many rows; a smaller screen is not handed over.
+ */
+#define TEXT_SCREEN_MIN_ROWS		24U
+
+/*
  * What every step of the loader needs: the firmware's tables, whether the
  * progress text is kept back, the keyboard and the wait's length.
  *
@@ -170,6 +182,13 @@ struct loader_context {
 	 * firmware left there (logo=firmware) is no longer whole.
 	 */
 	int screen_used;
+
+	/*
+	 * show_chosen() left the text screen on the display for the kernel, and
+	 * the record of it written into the bootstrap block, or zero.
+	 */
+	int text_kept;
+	struct zbl6_text_screen *text_record;
 
 	/* The boot keys (Ctrl, Shift) read from the firmware while the loader runs. */
 	struct zbl_uefi_boot_keys keys;
@@ -505,6 +524,10 @@ static void console_hex64(struct loader_context *context, const char *label, uin
 static void start_kernel(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, enum start_failure kind, struct loader_failure *failure, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, int framebuffer_present, struct zbl_elf64_plan *plan, EFI_PHYSICAL_ADDRESS *kernel_address, UINTN *kernel_pages);
 static enum start_failure usual_start(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, int framebuffer_present, unsigned *held, int command_line_typed, int again, struct loader_failure *failure);
 static void show_chosen(struct loader_context *context, struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, const struct zbl6_framebuffer *framebuffer, int framebuffer_present);
+static int text_screen_keep(struct loader_context *context, const struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, const struct zbl6_framebuffer *framebuffer);
+static void text_screen_record(struct loader_context *context, uint64_t low_base, const struct zbl6_framebuffer *framebuffer);
+static void text_screen_cells(const struct zbl_uefi_text_screen *screen, struct zbl6_text_screen *record);
+static void text_screen_cursor(const struct zbl_uefi_text_screen *screen, struct zbl6_text_screen *record);
 static int once_tried(const struct loader_context *context);
 static enum start_failure configuration_failure(void);
 static void failure_text(const struct loader_context *context, enum start_failure kind, const struct loader_failure *failure, const struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, char *text, UINTN size);
@@ -669,6 +692,8 @@ efi_main(
 	context.boot = system->BootServices;
 	context.quiet_console = 1;
 	context.screen_used = 0;
+	context.text_kept = 0;
+	context.text_record = 0;
 	context.wait_seconds = ZBL_CONFIG_WAIT_DEFAULT;
 	context.runtime_pool = 0;
 	context.runtime_pool_pages = 0;
@@ -1103,6 +1128,9 @@ efi_main(
 		    configuration.kernel_path);
 	}
 
+	/* Leaves the text screen's characters for the kernel; nothing more is drawn as text. */
+	text_screen_record(&context, low_address, handed_framebuffer);
+
 	/* Takes the final map and exits boot services, retrying when the map changed in between. */
 	for (attempt = 0; attempt < 3U; attempt++) {
 		/* Takes the map whose key ExitBootServices consumes. */
@@ -1276,6 +1304,7 @@ prepare_screen(
 	int firmware_logo;
 	int gop_vertical;
 	int usable;
+	UINT32 mode_before;
 
 	logo_named = zbl_logo_path(configuration->parameter_record.text,
 				   configuration->parameter_record.length,
@@ -1322,6 +1351,9 @@ prepare_screen(
 	 * Sets the mode video= names, else the monitor's, else the wished one
 	 * when the firmware has it.
 	 */
+	mode_before = 0U;
+	if (gop->Mode != 0)
+		mode_before = gop->Mode->Mode;
 	status = zbl_uefi_video_select(context->boot,
 				       gop,
 				       configuration->parameter_record.text,
@@ -1330,6 +1362,10 @@ prepare_screen(
 				       monitor_height,
 				       wish_width,
 				       wish_height);
+
+	/* Another mode clears the display, the text screen with it. */
+	if (gop->Mode != 0 && gop->Mode->Mode != mode_before)
+		zbl_uefi_text_view_forget();
 	if (EFI_ERROR(status))
 		return status;
 
@@ -1934,7 +1970,8 @@ usual_start(
 /*
  * Shows the logo, or the text, of the configuration to start, over a black
  * screen.  A screen nothing was drawn on keeps the firmware's picture when that
- * is the logo.
+ * is the logo.  The text screen stays instead, without its cursor, when the
+ * kernel can go on writing under it.
  */
 static void
 show_chosen(
@@ -1948,6 +1985,12 @@ show_chosen(
 	int console_asked;
 	int logo_shown;
 	int drawn;
+
+	/* A text screen the kernel goes on with is neither cleared nor covered. */
+	context->text_kept = text_screen_keep(context, configuration, gop, framebuffer_present ? framebuffer : 0);
+	if (context->text_kept)
+		return;
+	zbl_uefi_text_view_forget();
 
 	/* The first screen's or the menu's picture goes before the logo. */
 	drawn = context->screen_used;
@@ -1965,6 +2008,207 @@ show_chosen(
 					      "kmsg=console");
 	if (console_asked && !logo_shown)
 		console_flush(context);
+}
+
+/*
+ * Reports whether the text screen on the display is left for the kernel, and
+ * takes its cursor away when it is.  That needs a boot that shows the kernel's
+ * messages (no kmsg=quiet) with no logo= and no text of the loader's own
+ * (kmsg=console), and a screen that still shows the text the loader drew, on a
+ * grid the kernel draws the same characters on.  framebuffer is null on a boot
+ * without one.
+ */
+static int
+text_screen_keep(
+	struct loader_context *context,
+	const struct zbl_uefi_kern_config *configuration,
+	EFI_GRAPHICS_OUTPUT_PROTOCOL *gop,
+	const struct zbl6_framebuffer *framebuffer)
+{
+	const struct zbl_uefi_text_screen *screen;
+	char logo_path[ZBL_LOGO_PATH_MAX + 1U];
+	int quiet;
+	int console_asked;
+	int logo_named;
+	int hidden;
+
+	/* A display without the loader's text on it, or without a framebuffer. */
+	screen = zbl_uefi_text_view_screen();
+	if (screen == 0 || gop == 0 || framebuffer == 0)
+		return 0;
+
+	/* The text was drawn for the framebuffer the kernel receives. */
+	if (screen->width != framebuffer->width || screen->height != framebuffer->height)
+		return 0;
+
+	/* A screen too small for the kernel to write the same characters on. */
+	if (screen->layout.columns != ZBL6_TEXT_SCREEN_COLUMNS || screen->layout.rows < TEXT_SCREEN_MIN_ROWS)
+		return 0;
+
+	/* A quiet boot shows a black screen or its logo. */
+	quiet = zbl_parameter_present(configuration->parameter_record.text,
+				      configuration->parameter_record.length,
+				      "kmsg=quiet");
+	if (quiet)
+		return 0;
+
+	/* kmsg=console writes the loader's own text over the display. */
+	console_asked = zbl_parameter_present(configuration->parameter_record.text,
+					      configuration->parameter_record.length,
+					      "kmsg=console");
+	if (console_asked)
+		return 0;
+
+	/* A logo that is named, readable or not, covers the screen. */
+	logo_named = zbl_logo_path(configuration->parameter_record.text,
+				   configuration->parameter_record.length,
+				   logo_path,
+				   sizeof(logo_path));
+	if (logo_named != 0)
+		return 0;
+
+	/* The cursor goes, as the kernel shows its own. */
+	hidden = zbl_uefi_text_view_cursor_hide(context->boot, gop);
+	if (!hidden)
+		return 0;
+
+	/* Succeeded: the text screen stays for the kernel. */
+	return 1;
+}
+
+/*
+ * Writes the record of the text screen into the bootstrap block, when
+ * show_chosen() kept the screen and nothing was drawn on it since.  framebuffer
+ * is null on a boot without one.
+ */
+static void
+text_screen_record(
+	struct loader_context *context,
+	uint64_t low_base,
+	const struct zbl6_framebuffer *framebuffer)
+{
+	const struct zbl_uefi_text_screen *screen;
+	struct zbl6_text_screen *record;
+	const uint8_t *bytes;
+	uint32_t sum;
+	UINTN index;
+
+	/* Only a text screen that stays on the display is described. */
+	screen = zbl_uefi_text_view_screen();
+	if (!context->text_kept || screen == 0 || framebuffer == 0)
+		return;
+	record = (void *)(uintptr_t)(low_base + ZBL6_TEXT_SCREEN_OFFSET);
+	byte_zero(record, sizeof(*record));
+
+	/* The record's identity, and the grid on the framebuffer. */
+	record->magic = ZBL6_TEXT_SCREEN_MAGIC;
+	record->version = ZBL6_TEXT_SCREEN_VERSION;
+	record->size = sizeof(*record);
+	record->scale = screen->layout.scale;
+	record->columns = screen->layout.columns;
+	record->rows = screen->layout.rows;
+	record->left = (uint32_t)screen->layout.left;
+	record->top = (uint32_t)screen->layout.top;
+	record->framebuffer_base = framebuffer->physical_base;
+	record->width = framebuffer->width;
+	record->height = framebuffer->height;
+	record->stride = framebuffer->stride;
+	record->format = framebuffer->format;
+
+	/* The characters, and where the kernel's next one goes. */
+	text_screen_cells(screen, record);
+	text_screen_cursor(screen, record);
+
+	/* The checksum brings the sum of the record's bytes to 0 modulo 256. */
+	bytes = (const uint8_t *)record;
+	sum = 0U;
+	for (index = 0U; index < sizeof(*record); index++)
+		sum += bytes[index];
+	record->checksum = (0U - sum) & 0xffU;
+	context->text_record = record;
+}
+
+/*
+ * Puts the characters into the record.  A space in a cell the mark's picture
+ * covers becomes 0, so that the kernel does not draw over the picture until
+ * the text moves.
+ */
+static void
+text_screen_cells(
+	const struct zbl_uefi_text_screen *screen,
+	struct zbl6_text_screen *record)
+{
+	unsigned cell_width;
+	unsigned covered;
+	unsigned row;
+	unsigned column;
+
+	/* The columns the mark's picture reaches into. */
+	cell_width = ZBL_GALLANT_WIDTH * screen->layout.scale;
+	covered = (zbl_boot_marks[screen->layout.scale - 1U].size + cell_width - 1U) / cell_width;
+
+	/* Each cell of each row. */
+	for (row = 0U; row < ZBL6_TEXT_SCREEN_ROWS; row++) {
+		for (column = 0U; column < ZBL6_TEXT_SCREEN_COLUMNS; column++) {
+			record->text[row][column] = screen->text[row][column];
+			if (column < covered &&
+			    screen->mark_rows[row] != ZBL_TEXT_NO_MARK &&
+			    screen->text[row][column] == ' ')
+				record->text[row][column] = 0U;
+		}
+	}
+}
+
+/*
+ * Puts the cursor into the record: at the start of the row under the last one
+ * that holds a character or a part of the mark, or after that row's last
+ * character when it is the screen's last.  The kernel's first message begins
+ * with a new line, which leaves an empty row between.
+ */
+static void
+text_screen_cursor(
+	const struct zbl_uefi_text_screen *screen,
+	struct zbl6_text_screen *record)
+{
+	unsigned row;
+	unsigned column;
+	unsigned end;
+	unsigned last_row;
+	unsigned last_end;
+	int used;
+
+	/* The last row in use, and the column after its last character. */
+	used = 0;
+	last_row = 0U;
+	last_end = 0U;
+	for (row = 0U; row < screen->layout.rows; row++) {
+		end = 0U;
+		for (column = 0U; column < screen->layout.columns; column++) {
+			if (screen->text[row][column] != ' ')
+				end = column + 1U;
+		}
+		if (end == 0U && screen->mark_rows[row] == ZBL_TEXT_NO_MARK)
+			continue;
+		used = 1;
+		last_row = row;
+		last_end = end;
+	}
+
+	/* An empty screen starts at its first cell. */
+	record->cursor_row = 0U;
+	record->cursor_column = 0U;
+	if (!used)
+		return;
+
+	/* The row under it, or its end where there is no row under it. */
+	if (last_row + 1U < screen->layout.rows) {
+		record->cursor_row = last_row + 1U;
+		return;
+	}
+	if (last_end >= screen->layout.columns)
+		last_end = screen->layout.columns - 1U;
+	record->cursor_row = last_row;
+	record->cursor_column = last_end;
 }
 
 /* Reports whether what was tried is the one-time configuration this start is of. */
@@ -2252,6 +2496,7 @@ run_menu(
 	int saving;
 	int kept;
 	int usable;
+	int console;
 
 	/* A screen that cannot show the menu, or a firmware that cannot wait, has none. */
 	usable = zbl_uefi_screen_usable(gop);
@@ -2365,6 +2610,11 @@ run_menu(
 		console_ascii(context, "loader: no memory for the menu\n");
 		context->quiet_console = kept;
 	}
+
+	/* A menu that ended on a picture covered the text screen. */
+	console = zbl_menu_console(&boot_menu);
+	if (!console)
+		zbl_uefi_text_view_forget();
 
 	/* The keys and modifiers typed in the menu are not boot keys. */
 	(void)read_typed_keys(context, 0);
@@ -2852,6 +3102,7 @@ console_ascii(
 
 	/* The text draws over what is on the screen. */
 	context->screen_used = 1;
+	zbl_uefi_text_view_forget();
 
 	/* Converts the string to UTF-16 with CRLF line ends, writing out each full buffer. */
 	while (*string != 0) {
@@ -4887,6 +5138,12 @@ fail_boot_allocations(
 			console_status(context, "Free loader pool", cleanup);
 	}
 
+	/* A record written for a kernel that does not start is not left behind. */
+	if (context->text_record != 0) {
+		byte_zero(context->text_record, sizeof(*context->text_record));
+		context->text_record = 0;
+	}
+
 	/* Gives the low block back when it was allocated. */
 	if (low_pages_allocated) {
 		cleanup = free_pages(context->boot, low_address, low_pages);
@@ -6479,6 +6736,20 @@ boot_file_read(
 _Static_assert(RUNTIME_DESCRIPTORS_OFFSET >= BOOT_ALLOCATIONS_OFFSET + ZBL6_MAX_BOOT_ALLOCATIONS * ZBL6_BOOT_ALLOCATION_SIZE &&
 	       RUNTIME_DESCRIPTORS_OFFSET + ZBL6_UEFI_RUNTIME_MAP_MAX_BYTES + 0x2000U <= TRANSITION_STACK_TOP,
 	       "UEFI runtime descriptors must fit their low-memory slot");
+
+/* The text screen's record sits between the boot allocations and the runtime descriptors. */
+_Static_assert(BOOT_ALLOCATIONS_OFFSET + ZBL6_MAX_BOOT_ALLOCATIONS * ZBL6_BOOT_ALLOCATION_SIZE <= ZBL6_TEXT_SCREEN_OFFSET &&
+	       ZBL6_TEXT_SCREEN_OFFSET + sizeof(struct zbl6_text_screen) <= RUNTIME_DESCRIPTORS_OFFSET,
+	       "the text screen record must fit its low-memory slot");
+
+/* The record holds the whole grid of the loader's text screen. */
+_Static_assert(ZBL6_TEXT_SCREEN_COLUMNS == ZBL_TEXT_COLUMNS && ZBL6_TEXT_SCREEN_ROWS == ZBL_TEXT_ROWS,
+	       "the text screen record and the text screen must agree");
+
+/* The HAL paints over the progress marks by these sizes. */
+_Static_assert(ZBL6_PROGRESS_MARKS_WIDTH == DIAGNOSTIC_PANEL_WIDTH &&
+	       ZBL6_PROGRESS_MARKS_HEIGHT == SMALL_MARK_STATUS_ROW + SMALL_MARK_HEIGHT,
+	       "the progress marks must lie in the area the HAL paints");
 
 /* The handoff must fit between its offset and the memory ranges in the low block. */
 _Static_assert(ZBL6_HANDOFF_V8_UEFI_SIZE <= MEMORY_RANGES_OFFSET - HANDOFF_OFFSET,
