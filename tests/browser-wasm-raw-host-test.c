@@ -4089,6 +4089,7 @@ test_template(
 	char what[128];
 	int status;
 	int tier;
+	int compiled_now;
 	unsigned warm;
 	unsigned wrong;
 	unsigned slot_mark;
@@ -4131,7 +4132,9 @@ test_template(
 		args[1] = high | edges[other];
 		for (warm = 0; warm < 120U; warm++)
 			(void)test_run(*function, args, 2, results, 1);
-		tier = tier && test_compiled_tier(function);
+		compiled_now = test_compiled_tier(function);
+		if (!compiled_now)
+			tier = 0;
 		for (index = 0; index < 10U; index++) {
 			args[0] = high | edges[index];
 			args[1] = high | edges[other];
