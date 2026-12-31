@@ -7,7 +7,7 @@
 #
 # Builds tests/pcat-cons-ownership-host-test.c with the real
 # src/hal/x86_64/bsp-pcat/cons.c (-DKERN_CONSOLE_OUTPUT_TEST) and runs the
-# cases T1..T22 one process each under timeout, then checks that the stopping
+# cases T1..T23 one process each under timeout, then checks that the stopping
 # paths call pcat_cons_output_abandon() and the fatal reports call
 # pcat_cons_output_fatal() (S1).  The last line is "pcat-cons-ownership: PASS"
 # or "pcat-cons-ownership: FAIL (n)"; the exit status is 1 on any failure.
@@ -36,7 +36,7 @@ WORK=${1:-${TMPDIR:-$ROOT/build/tmp}/pcat-cons-ownership}
 CASE_TIMEOUT=${CASE_TIMEOUT:-20}
 mkdir -p "$WORK"
 CONS=${CONS_C:-$ROOT/src/hal/x86_64/bsp-pcat/cons.c}
-CASES="T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22"
+CASES="T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 T21 T22 T23"
 
 # build_cons CONS_C OUT: compiles the test against that cons.c.
 build_cons() {
@@ -196,6 +196,9 @@ mutate M20 's/drv_text_scroll\(&console_surface,/drv_text_scroll(NULL,/'
 mutate M21 's/\t\tconsole_fatal_painted = 1;\n\t\trepaint_locked\(\);\n/\t\tconsole_fatal_painted = 1;\n/'
 # M22: every fatal report paints again (T20).
 mutate M22 's/\tif \(!console_fatal_painted &&\n\t    !console_suspended &&/\tif (!console_suspended &&/'
+
+# M23: a fatal report after a stop inside a scroll does not finish the line change (T23).
+mutate M23 's/\tif \(!console_suspended && cursor_row >= console_rows\)\n\t\tnewline_locked\(\);\n//'
 
 echo "mutations: $n run, $survived survived"
 [ "$survived" = 0 ]

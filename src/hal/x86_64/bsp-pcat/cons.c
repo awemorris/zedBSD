@@ -291,6 +291,14 @@ pcat_cons_output_fatal(
 	reveal_fatal_locked();
 
 	/*
+	 * A CPU that stopped in the middle of a scroll leaves the cursor below
+	 * the last row, where every character up to the next newline is
+	 * dropped: the report's first line is not lost that way.
+	 */
+	if (!console_suspended && cursor_row >= console_rows)
+		newline_locked();
+
+	/*
 	 * A CPU that stopped in the middle of a scroll or a draw leaves the
 	 * screen other than the cells, and a scroll draws only what changes.
 	 * The mark is set before the painting so that a fault inside it does
@@ -565,6 +573,22 @@ pcat_console_output_test_reentrant_transient(
 	hal_putc(character);
 	cursor_row = console_rows - 1U;
 	cursor_column = 0;
+	console_output_unlock(token);
+}
+
+/*
+ * Leaves the cursor below the last row, as a CPU that stops in the middle of
+ * a scroll does.
+ */
+void
+pcat_console_output_test_stop_in_scroll(
+	void)
+{
+	struct console_output_token token;
+
+	/* The transient state of a newline at the bottom. */
+	token = console_output_lock();
+	cursor_row = console_rows;
 	console_output_unlock(token);
 }
 

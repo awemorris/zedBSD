@@ -12,7 +12,7 @@
  * -DKERN_CONSOLE_OUTPUT_TEST, and drives it from two threads that stand for
  * two CPUs (pcat_console_output_test_set_cpu).  One case per process:
  *
- *   pcat-cons-ownership-host-test T1 .. T22
+ *   pcat-cons-ownership-host-test T1 .. T23
  *
  * tests/pcat-cons-ownership-host-test.sh builds it, runs every case in a
  * process of its own under timeout, and runs the static checks of the call
@@ -75,6 +75,8 @@
  *       whether the console is free, held by the same CPU or held by another
  *   T21 the cursor's picture is left nowhere as it moves, hides and scrolls
  *   T22 after the framebuffer's release nothing is written to it
+ *   T23 a fatal report after a stop in the middle of a scroll keeps its first
+ *       line, which starts without a newline
  *
  * The functions the fix adds are weak references, so the same test source
  * builds against a cons.c without them (the unfixed one): T1 and T2 then
@@ -115,6 +117,7 @@ extern const struct pcat_early_screen *pcat_console_output_test_early_screen(voi
 extern void pcat_console_output_test_set_sequence(uint32_t) __attribute__((weak));
 extern uint16_t pcat_console_output_test_vga_cell(unsigned, unsigned) __attribute__((weak));
 extern void pcat_console_output_test_reentrant_transient(int) __attribute__((weak));
+extern void pcat_console_output_test_stop_in_scroll(void) __attribute__((weak));
 extern int pcat_console_output_test_state(unsigned *, unsigned *) __attribute__((weak));
 void pcat_cons_framebuffer_release(void);
 
@@ -1238,13 +1241,57 @@ t22(const char *name)
 	CHECK(memcmp(before, big_pixels, sizeof(before)) == 0, "the framebuffer was written after its release");
 }
 
+/* Reports whether a row of the record starts with a text. */
+static int
+row_holds(const struct pcat_early_screen *record, const char *text)
+{
+	unsigned row;
+	unsigned column;
+
+	for (row = 0; row < record->rows; row++) {
+		for (column = 0; text[column] != '\0'; column++) {
+			if (record_cell(record, row, column) != cell_of(text[column]))
+				break;
+		}
+		if (text[column] == '\0')
+			return 1;
+	}
+	return 0;
+}
+
+static void
+t23(const char *name)
+{
+	const struct pcat_early_screen *record;
+	unsigned differ;
+
+	if (pcat_console_output_test_stop_in_scroll == NULL) {
+		printf("FAIL %s: cons.c has no scroll fixture\n", name);
+		failures++;
+		return;
+	}
+	record = screen_setup(name, big_pixels, BIG_WIDTH, BIG_HEIGHT);
+	if (record == NULL)
+		return;
+	put_lines(50U);
+
+	/* Stopped inside a scroll: the report's first line has no newline before it. */
+	pcat_console_output_test_stop_in_scroll();
+	pcat_cons_output_fatal();
+	put_text("amd64 fault v=0e\nfatal: f.c:1: m\n");
+	CHECK(row_holds(record, "amd64 fault v=0e"), "the report's first line is not on the screen");
+	CHECK(row_holds(record, "fatal: f.c:1: m"), "the report's second line is not on the screen");
+	differ = screen_differs(big_pixels, BIG_WIDTH, BIG_HEIGHT, record, 1);
+	CHECK(differ == 0U, "%u pixels differ from the cells", differ);
+}
+
 int
 main(int argc, char **argv)
 {
 	const char *name;
 
 	if (argc < 2) {
-		printf("usage: %s T1..T22\n", argv[0]);
+		printf("usage: %s T1..T23\n", argv[0]);
 		return 2;
 	}
 	name = argv[1];
@@ -1292,6 +1339,8 @@ main(int argc, char **argv)
 		t21(name);
 	else if (strcmp(name, "T22") == 0)
 		t22(name);
+	else if (strcmp(name, "T23") == 0)
+		t23(name);
 	else {
 		printf("unknown case %s\n", name);
 		return 2;
