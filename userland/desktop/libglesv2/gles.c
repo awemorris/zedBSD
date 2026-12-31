@@ -42,8 +42,14 @@
 /* Where the names that depend on the device are in gles_extension_names. */
 #define GLES_EXTENSION_FLOAT	4U
 #define GLES_EXTENSION_ANISOTROPY	5U
-#define GLES_EXTENSION_MEMORY	6U
-#define GLES_EXTENSION_WEB	8U
+#define GLES_EXTENSION_TEXTURE_FLOAT		6U
+#define GLES_EXTENSION_TEXTURE_FLOAT_LINEAR	7U
+#define GLES_EXTENSION_HALF_FLOAT		8U
+#define GLES_EXTENSION_HALF_FLOAT_LINEAR	9U
+#define GLES_EXTENSION_COLOR_HALF_FLOAT		10U
+#define GLES_EXTENSION_FLOAT_BLEND		11U
+#define GLES_EXTENSION_MEMORY	12U
+#define GLES_EXTENSION_WEB	14U
 
 /* The largest uniform block a program may read, in bytes (OpenGL ES 3's minimum). */
 #define GLES_UNIFORM_BLOCK_SIZE	16384
@@ -62,6 +68,12 @@ static const char *const gles_extension_names[] = {
 	"GL_EXT_blend_minmax",
 	"GL_EXT_color_buffer_float",
 	"GL_EXT_texture_filter_anisotropic",
+	"GL_OES_texture_float",
+	"GL_OES_texture_float_linear",
+	"GL_OES_texture_half_float",
+	"GL_OES_texture_half_float_linear",
+	"GL_EXT_color_buffer_half_float",
+	"GL_EXT_float_blend",
 	"GL_EXT_memory_object",
 	"GL_EXT_memory_object_fd",
 	"GL_ZEDBSD_web_shader"
@@ -99,6 +111,8 @@ static int gles_blend_equations_check(struct zegl_context *context, GLenum rgb, 
 static void gles_blend_functions_split(struct gles_state *state);
 static int gles_version_three(struct zegl_context *context);
 static int gles_color_buffer_float(struct gles_state *state);
+static unsigned gles_float_abilities(struct gles_state *state, VkFormat format);
+static int gles_float_able(unsigned abilities, unsigned wanted);
 static unsigned gles_extension_count(const struct gles_state *state);
 static int gles_extension_offered(const struct gles_state *state, unsigned index);
 static const char *gles_extension_string(const struct gles_state *state);
@@ -234,6 +248,8 @@ gles_state(
 
 	/* Float targets, and buffer textures with and without their RGB32 formats. */
 	state->color_buffer_float = gles_color_buffer_float(state);
+	state->float_16 = gles_float_abilities(state, VK_FORMAT_R16G16B16A16_SFLOAT);
+	state->float_32 = gles_float_abilities(state, VK_FORMAT_R32G32B32A32_SFLOAT);
 	state->texel_buffers = gles_texel_buffers(state->display, 0);
 	state->texel_rgb32 = 0;
 	if (state->texel_buffers)
@@ -3090,6 +3106,45 @@ gles_color_buffer_float(
 	return 0;
 }
 
+/* Returns what a context's device does with a float format (GLES_FLOAT_*). */
+static unsigned
+gles_float_abilities(
+	struct gles_state *state,
+	VkFormat format)
+{
+	uint32_t features;
+	unsigned abilities;
+
+	/* The device's features of the format. */
+	features = gles_image_features(state, format);
+	abilities = 0U;
+	if ((features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0U)
+		abilities |= GLES_FLOAT_SAMPLED;
+	if ((features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0U)
+		abilities |= GLES_FLOAT_LINEAR;
+	if ((features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0U)
+		abilities |= GLES_FLOAT_DRAWN;
+	if ((features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) != 0U)
+		abilities |= GLES_FLOAT_BLENDED;
+
+	/* Succeeded: what it does. */
+	return abilities;
+}
+
+/* Tells whether a float format's abilities have all of those wanted. */
+static int
+gles_float_able(
+	unsigned abilities,
+	unsigned wanted)
+{
+	/* Each one wanted. */
+	if ((abilities & wanted) != wanted)
+		return 0;
+
+	/* Succeeded: it has them. */
+	return 1;
+}
+
 /* Returns how many of gles_extension_names a context's device has. */
 static unsigned
 gles_extension_count(
@@ -3117,6 +3172,8 @@ gles_extension_offered(
 	const struct gles_state *state,
 	unsigned index)
 {
+	int able;
+
 	/* A web page's shaders, OpenGL ES's alone. */
 	if (index == GLES_EXTENSION_WEB)
 		return gles_fixed == NULL;
@@ -3132,6 +3189,30 @@ gles_extension_offered(
 	/* Shared memory's. */
 	if (index >= GLES_EXTENSION_MEMORY)
 		return state->display->external;
+
+	/* The float textures' and targets', by what the device does with RGBA32F and RGBA16F. */
+	switch (index) {
+	case GLES_EXTENSION_TEXTURE_FLOAT:
+		able = gles_float_able(state->float_32, GLES_FLOAT_SAMPLED);
+		return able;
+	case GLES_EXTENSION_TEXTURE_FLOAT_LINEAR:
+		able = gles_float_able(state->float_32, GLES_FLOAT_SAMPLED | GLES_FLOAT_LINEAR);
+		return able;
+	case GLES_EXTENSION_HALF_FLOAT:
+		able = gles_float_able(state->float_16, GLES_FLOAT_SAMPLED);
+		return able;
+	case GLES_EXTENSION_HALF_FLOAT_LINEAR:
+		able = gles_float_able(state->float_16, GLES_FLOAT_SAMPLED | GLES_FLOAT_LINEAR);
+		return able;
+	case GLES_EXTENSION_COLOR_HALF_FLOAT:
+		able = gles_float_able(state->float_16, GLES_FLOAT_SAMPLED | GLES_FLOAT_DRAWN | GLES_FLOAT_BLENDED);
+		return able;
+	case GLES_EXTENSION_FLOAT_BLEND:
+		able = gles_float_able(state->float_32, GLES_FLOAT_BLENDED);
+		return able;
+	default:
+		break;
+	}
 
 	/* Succeeded: every device's. */
 	return 1;

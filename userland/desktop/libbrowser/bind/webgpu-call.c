@@ -30,7 +30,14 @@ static const struct gpu_native gpu_operations[] = {
 	{ "GPU", "getPreferredCanvasFormat", gpu_preferred_format },
 	{ "GPU", "requestAdapter", gpu_request_adapter },
 	{ "GPUAdapter", "requestDevice", gpu_request_device },
+	{ "GPUBuffer", "destroy", gpu_buffer_destroy },
+	{ "GPUBuffer", "getMappedRange", gpu_buffer_mapped_range },
+	{ "GPUBuffer", "mapAsync", gpu_buffer_map_async },
+	{ "GPUBuffer", "unmap", gpu_buffer_unmap },
+	{ "GPUDevice", "createBuffer", gpu_create_buffer },
 	{ "GPUDevice", "destroy", gpu_device_destroy },
+	{ "GPUQueue", "onSubmittedWorkDone", gpu_queue_work_done },
+	{ "GPUQueue", "writeBuffer", gpu_queue_write_buffer_call },
 	{ "GPUSupportedFeatures", "entries", gpu_setlike_entries },
 	{ "GPUSupportedFeatures", "forEach", gpu_setlike_for_each },
 	{ "GPUSupportedFeatures", "has", gpu_setlike_has },
@@ -46,6 +53,8 @@ static const struct gpu_native gpu_getters[] = {
 	{ "GPUAdapter", "info", gpu_adapter_info },
 	{ "GPUAdapter", "limits", gpu_adapter_limits },
 	{ "GPUAdapterInfo", NULL, gpu_info_member },
+	{ "GPUBuffer", "label", gpu_buffer_label },
+	{ "GPUBuffer", NULL, gpu_buffer_member },
 	{ "GPUDevice", "adapterInfo", gpu_device_adapter_info },
 	{ "GPUDevice", "features", gpu_device_features },
 	{ "GPUDevice", "label", gpu_device_label },
@@ -61,6 +70,7 @@ static const struct gpu_native gpu_getters[] = {
 
 /* The setters of the attributes, constant for the life of the program. */
 static const struct gpu_native gpu_setters[] = {
+	{ "GPUBuffer", "label", gpu_buffer_label_set },
 	{ "GPUDevice", "label", gpu_device_label_set },
 	{ "GPUQueue", "label", gpu_queue_label_set },
 	{ NULL, NULL, NULL }

@@ -6700,8 +6700,19 @@ css_motions_apply(
 		record->anim_unfollowed = 0;
 		motion_bump_revision(motions);
 	}
+
+	/*
+	 * Those a script gave stay until it ends them: their time runs on while the element is not displayed, but they ask for no
+	 * frames until a style shows them again.
+	 */
+	if (!record->anim_seen) {
+		for (kind = 0; kind < record->scripted_count; kind++)
+			record->scripted[kind].clock.live = 0;
+	}
+
+	/* A record with nothing left goes. */
 	if (!any && !record->anim_seen) {
-		if ((record->channel == NULL || idle) && record->custom_count == 0 && !motion_script_live(record, now))
+		if ((record->channel == NULL || idle) && record->custom_count == 0 && record->scripted_count == 0 && !motion_script_live(record, now))
 			motion_remove_slot(motions, motion_find_slot(motions, element, pseudo));
 	} else {
 		record->anim_seen = 0;

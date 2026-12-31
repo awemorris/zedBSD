@@ -162,12 +162,12 @@ nvrtx_display_post_event(
 	/* The first ones with the words at the data and after the fixed part's padding. */
 	shown = __atomic_fetch_add(&display->events_shown, 1U, __ATOMIC_RELAXED);
 	if (shown < HOTPLUG_EVENTS_SHOWN && length >= 40U) {
-		nvrtx_stage_mark("display event %x/%u size %u len %zu: %08x %08x | %08x %08x",
+		nvrtx_stage_note("display event %x/%u size %u len %zu: %08x %08x | %08x %08x",
 		    (unsigned)event.handle, (unsigned)event.notify, (unsigned)event.data_size, length,
 		    (unsigned)nvrtx_get32(payload, 29U), (unsigned)nvrtx_get32(payload, 33U),
 		    (unsigned)nvrtx_get32(payload, 32U), (unsigned)nvrtx_get32(payload, 36U));
 	} else if (shown < HOTPLUG_EVENTS_SHOWN && length >= 36U) {
-		nvrtx_stage_mark("display event %x/%u size %u len %zu: %08x | %08x",
+		nvrtx_stage_note("display event %x/%u size %u len %zu: %08x | %08x",
 		    (unsigned)event.handle, (unsigned)event.notify, (unsigned)event.data_size, length,
 		    (unsigned)nvrtx_get32(payload, 29U), (unsigned)nvrtx_get32(payload, 32U));
 	}
@@ -268,7 +268,7 @@ nvrtx_display_service_start(
 	kern_thread_start_detached(thread);
 
 	/* Succeeded: the display follows its monitor. */
-	nvrtx_stage_mark("gpu-device display service: output %x, console copy %u", (unsigned)display->out_display_id, (unsigned)display->mirror_ready);
+	nvrtx_stage_note("gpu-device display service: output %x, console copy %u", (unsigned)display->out_display_id, (unsigned)display->mirror_ready);
 	return 0;
 }
 
@@ -459,7 +459,7 @@ hotplug_pass(
 		input.lit_recently = 1;
 	action = nvrtx_disp_hotplug_decide(&display->hotplug, &input);
 	if (action != NVRTX_DISP_HOTPLUG_NONE)
-		nvrtx_stage_mark("hotplug: plug %x unplug %x irq %x connected %x there %d -> %s",
+		nvrtx_stage_note("hotplug: plug %x unplug %x irq %x connected %x there %d -> %s",
 		    (unsigned)plug, (unsigned)unplug, (unsigned)irq, (unsigned)connected, display->sink_there, nvrtx_disp_hotplug_name(action));
 
 	/* A request that came too soon is kept for its time. */
@@ -537,7 +537,7 @@ hotplug_act(
 
 	/* Another output: only said (one display is shown). */
 	if (action == NVRTX_DISP_HOTPLUG_OTHER)
-		nvrtx_stage_mark("hotplug: another output changed; output %x stays the one shown", (unsigned)display->out_display_id);
+		nvrtx_stage_note("hotplug: another output changed; output %x stays the one shown", (unsigned)display->out_display_id);
 
 	/* Nothing done. */
 	return acted;
@@ -559,7 +559,7 @@ hotplug_gone(
 	/* Not there; the next light trains the link. */
 	display->sink_there = 0;
 	display->dp_retrain = 1;
-	nvrtx_stage_mark("hotplug gone: output %x; the head runs on", (unsigned)display->out_display_id);
+	nvrtx_stage_note("hotplug gone: output %x; the head runs on", (unsigned)display->out_display_id);
 }
 
 /*
@@ -610,7 +610,7 @@ hotplug_there(
 	if (error == ENODEV) {
 		kern_free(edid);
 		display->timing = before;
-		nvrtx_stage_mark("hotplug there: output %x has no monitor behind its converter", (unsigned)display->out_display_id);
+		nvrtx_stage_note("hotplug there: output %x has no monitor behind its converter", (unsigned)display->out_display_id);
 		if (display->sink_there != 0) {
 			display->sink_there = 0;
 			*changed = 1;
@@ -676,7 +676,7 @@ hotplug_there(
 	display->lit_us = nvrtx_now_us();
 
 	/* Succeeded: the output shows the picture again. */
-	nvrtx_stage_mark("hotplug there: output %x lit %ux%u (%s monitor) in %u ms",
+	nvrtx_stage_note("hotplug there: output %x lit %ux%u (%s monitor) in %u ms",
 	    (unsigned)display->out_display_id,
 	    (unsigned)display->timing.hdisplay,
 	    (unsigned)display->timing.vdisplay,
@@ -718,7 +718,7 @@ hotplug_retrain(
 
 	/* Succeeded: the link carries the stream again. */
 	display->lit_us = nvrtx_now_us();
-	nvrtx_stage_mark("hotplug retrain: output %x in %u ms", (unsigned)display->out_display_id, (unsigned)((nvrtx_now_us() - start) / 1000U));
+	nvrtx_stage_note("hotplug retrain: output %x in %u ms", (unsigned)display->out_display_id, (unsigned)((nvrtx_now_us() - start) / 1000U));
 	return 0;
 }
 
@@ -752,7 +752,7 @@ hotplug_request(
 	/* The request, and what it asks. */
 	(void)nvrtx_dp_request(node->gpu, index, &request);
 	verdict = nvrtx_disp_hotplug_request_verdict(&request, display->sink_there);
-	nvrtx_stage_mark("hotplug irq: output %x sinks %u lanes %d -> %s",
+	nvrtx_stage_note("hotplug irq: output %x sinks %u lanes %d -> %s",
 	    (unsigned)display->out_display_id, (unsigned)request.sink_count, request.lanes_ok, nvrtx_disp_hotplug_name(verdict));
 
 	/* No answer: the request is asked again later. */
@@ -1029,7 +1029,7 @@ hotplug_mirror_copy(
 
 	/* The first copy's time, said once (the line is one more change, copied in a row or two). */
 	if (first != 0)
-		nvrtx_stage_mark("display mirror: %ux%u of %ux%u, %u rows in %u us",
+		nvrtx_stage_note("display mirror: %ux%u of %ux%u, %u rows in %u us",
 		    (unsigned)place.width, (unsigned)place.height, (unsigned)snapshot.width, (unsigned)snapshot.height,
 		    (unsigned)written, (unsigned)(nvrtx_now_us() - start));
 

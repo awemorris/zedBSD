@@ -452,7 +452,8 @@ usb_bt_attach(
 	thread_start(bt->worker);
 
 	/* Succeeded: the controller is in service (the SCO interface's alternates told, ws197-p007a0). */
-	kern_logf("usb-bt: %s at %s: events %u bytes a transfer\n", bt->name, bt->physical_path, (unsigned)packet_size);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"usb-bt: %s at %s: events %u bytes a transfer\n", bt->name, bt->physical_path, (unsigned)packet_size);
 	usb_bt_log_sco(bt, interface);
 	return 0;
 }
@@ -511,8 +512,9 @@ usb_bt_log_sco(
 		}
 
 		/* The alternate's line. */
-		kern_logf("usb-bt: %s: SCO interface %u alternate %u endpoints%s\n", bt->name, (unsigned)descriptor->interface_number,
-		    (unsigned)descriptor->alternate_setting, line);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+				"usb-bt: %s: SCO interface %u alternate %u endpoints%s\n", bt->name, (unsigned)descriptor->interface_number,
+				(unsigned)descriptor->alternate_setting, line);
 	}
 }
 

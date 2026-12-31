@@ -110,6 +110,9 @@ int wasm_api_module_new(struct vm_realm *realm, struct wasm_shared_module *share
 /* Reports the module of a Module object, or NULL (api-module.c). */
 struct wasm_shared_module *wasm_api_module_of(vm_value value);
 
+/* A new Module object of the realm's own class, which shares the module of another (a slot): 0 or an errno value (api-module.c). */
+int wasm_api_module_copy(struct vm_realm *realm, struct wasm_shared_module *shared, vm_value *result);
+
 /* Throws an error of a kind of the engine's (enum vm_error_kind) with "<who>: <text>": VM_THROWN or ENOMEM (api.c). */
 int wasm_api_throw(struct vm_realm *realm, int kind, const char *who, const char *text);
 
@@ -128,7 +131,7 @@ vm_value wasm_api_function_inside(vm_value value);
 /* A function of WebAssembly's that calls a function of a script's, for an import; index is its number in the module (api-function.c). */
 int wasm_api_import_function(struct vm_realm *realm, uint32_t type_number, uint32_t index, const vm_value *callee, vm_value *result);
 
-/* The object scripts see of a memory's, a table's or a global's body, made the first time; body is a slot (api-instance.c). */
+/* The object scripts see of a memory's, a table's, a global's or a tag's body, made the first time; body is a slot (api-instance.c). */
 int wasm_api_store_object(struct vm_realm *realm, const vm_value *body, vm_value *result);
 
 /* Puts Instance on the namespace object, a slot the collector knows: 0, or an errno value (api-instance.c). */

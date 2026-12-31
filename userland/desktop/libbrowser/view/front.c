@@ -2940,6 +2940,7 @@ front_loop(
 		unit = vm_agent_unit_begin(&front->agent, 0);
 		view_page_time_sync(front->view);
 		view_frames_deliver(front->frames);
+		view_opener_deliver(front->view);
 		answering = view_scroll_settle(front->view);
 		vm_agent_unit_end(unit);
 

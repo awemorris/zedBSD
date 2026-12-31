@@ -394,7 +394,8 @@ drv_cadence_gem_attach(
 	}
 
 	/* Records the PHY found on the bus. */
-	kern_logf("gem: PHY %u id %08x\n", gem->phy_address, identity);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"gem: PHY %u id %08x\n", gem->phy_address, identity);
 
 	/* Allocates the rings and the slots before anything is published. */
 	stage = "DMA buffers";
@@ -554,10 +555,11 @@ read_configuration(
 	gem->mdc_divider = divider;
 
 	/* Reports the controller. */
-	kern_logf("gem: revision %08x, queues %04x, MDIO divider %u\n",
-		  revision,
-		  gem->queue_mask,
-		  gem_mdc_dividers[divider]);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"gem: revision %08x, queues %04x, MDIO divider %u\n",
+			revision,
+			gem->queue_mask,
+			gem_mdc_dividers[divider]);
 }
 
 /*
@@ -1295,7 +1297,8 @@ gem_open(
 
 	/* Announces the carrier outside the lock. */
 	(void)net_device_set_carrier(net, (int)link);
-	kern_logf("gem: %s RX/TX enabled\n", net->name);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"gem: %s RX/TX enabled\n", net->name);
 
 	/* Succeeded: frames move by interrupt and the periodic service. */
 	return 0;

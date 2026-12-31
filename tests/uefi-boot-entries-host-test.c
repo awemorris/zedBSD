@@ -60,6 +60,11 @@ static uint8_t own_path[PATH_ROOM];
 static uint8_t own_file[PATH_ROOM];
 static int device_path_fails;
 
+/* The volumes with a file system the fake firmware knows, by their paths. */
+static uint8_t volume_paths[4][PATH_ROOM];
+static unsigned volume_count;
+static unsigned lists_held;
+
 static EFI_BOOT_SERVICES boot_services;
 static EFI_RUNTIME_SERVICES runtime_services;
 static EFI_SYSTEM_TABLE system_table;
@@ -177,6 +182,8 @@ fake_set_variable(CHAR16 *name, const EFI_GUID *vendor, UINT32 attributes, UINTN
 static EFI_STATUS EFIAPI
 fake_handle_protocol(EFI_HANDLE handle, const EFI_GUID *protocol, void **interface)
 {
+	unsigned index;
+
 	if (handle == &image_token && memcmp(protocol, &EFI_LOADED_IMAGE_PROTOCOL_GUID, sizeof(*protocol)) == 0) {
 		*interface = &loaded_image;
 		return EFI_SUCCESS;
@@ -186,7 +193,39 @@ fake_handle_protocol(EFI_HANDLE handle, const EFI_GUID *protocol, void **interfa
 		*interface = own_path;
 		return EFI_SUCCESS;
 	}
+	for (index = 0; index < volume_count; index++) {
+		if (handle == volume_paths[index] &&
+		    memcmp(protocol, &EFI_DEVICE_PATH_PROTOCOL_GUID, sizeof(*protocol)) == 0) {
+			*interface = handle;
+			return EFI_SUCCESS;
+		}
+	}
 	return EFI_UNSUPPORTED;
+}
+
+static EFI_STATUS EFIAPI
+fake_locate_handle_buffer(int type, const EFI_GUID *protocol, void *key, UINTN *count, EFI_HANDLE **handles)
+{
+	static EFI_HANDLE list[4];
+	unsigned index;
+
+	if (type != ByProtocol || key != 0 || volume_count == 0U ||
+	    memcmp(protocol, &EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, sizeof(*protocol)) != 0)
+		return EFI_NOT_FOUND;
+	for (index = 0; index < volume_count; index++)
+		list[index] = volume_paths[index];
+	*count = volume_count;
+	*handles = list;
+	lists_held++;
+	return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI
+fake_free_pool(void *pool)
+{
+	(void)pool;
+	lists_held--;
+	return EFI_SUCCESS;
 }
 
 /* Device paths. */
@@ -1098,6 +1137,104 @@ test_twice(void)
 	check(entries.table[0].number == 40, "the name takes the first place");
 }
 
+/* Adds the volume of a partition of the SATA disk on a port; 0 puts it on the disk itself. */
+static void
+volume(unsigned port, unsigned partition, const uint8_t *signature)
+{
+	struct bytes path;
+
+	path.size = 0;
+	node_pci(&path);
+	node_sata(&path, port);
+	if (partition != 0U)
+		node_hd(&path, partition, 2048, signature, 2);
+	node_end(&path);
+	memcpy(volume_paths[volume_count], path.data, path.size);
+	volume_count++;
+}
+
+static void
+test_whole_disk(void)
+{
+	static const uint16_t first[1] = { 1 };
+	static const uint16_t second[1] = { 2 };
+	static const uint16_t both[2] = { 1, 2 };
+	struct bytes disk;
+	struct bytes installed;
+	struct bytes other;
+
+	disk.size = 0;
+	node_pci(&disk);
+	node_sata(&disk, 1);
+	node_end(&disk);
+	short_path(&installed, guid_two, "\\EFI\\BOOT\\BOOTX64.EFI");
+
+	case_name = "a disk's entry beside the one of its only volume";
+	volume_count = 0;
+	volume(0, 1, guid_one);
+	volume(1, 1, guid_two);
+	find_two("zedBSD", &installed, "UEFI disk", &disk);
+	expect_list(first, 1);
+	expect_name(0, "zedBSD");
+
+	case_name = "the disk's entry first: the partition's name is kept";
+	find_two("UEFI disk", &disk, "zedBSD", &installed);
+	expect_list(second, 1);
+	expect_name(0, "zedBSD");
+
+	case_name = "the disk's entry with a firmware's mark";
+	world();
+	entry(1, "zedBSD", &installed);
+	data_entry(2, "UEFI disk", &disk, "vendor mark");
+	order(both, 2);
+	find();
+	expect_list(first, 1);
+
+	case_name = "the disk's entry alone keeps its name";
+	world();
+	entry(1, "UEFI disk", &disk);
+	order(first, 1);
+	find();
+	expect_list(first, 1);
+	expect_name(0, "UEFI disk");
+
+	case_name = "another file of the disk's volume";
+	short_path(&other, guid_two, "\\EFI\\other\\boot.efi");
+	find_two("other", &other, "UEFI disk", &disk);
+	expect_list(both, 2);
+
+	case_name = "a disk with two volumes: which one starts is not known";
+	volume(1, 2, guid_one);
+	find_two("zedBSD", &installed, "UEFI disk", &disk);
+	expect_list(both, 2);
+
+	case_name = "a volume on another disk only";
+	volume_count = 0;
+	volume(0, 1, guid_two);
+	find_two("zedBSD", &installed, "UEFI disk", &disk);
+	expect_list(both, 2);
+
+	case_name = "a volume on the disk itself";
+	volume_count = 0;
+	volume(1, 0, 0);
+	find_two("zedBSD", &installed, "UEFI disk", &disk);
+	expect_list(both, 2);
+
+	case_name = "a volume below another device of the path";
+	volume_count = 0;
+	volume(1, 1, guid_two);
+	disk.size = 0;
+	node_pci(&disk);
+	node_end(&disk);
+	find_two("zedBSD", &installed, "UEFI disk", &disk);
+	expect_list(both, 2);
+
+	case_name = "whole disks";
+	check(lists_held == 0U, "every list of volumes is released");
+	check(write_count == 0U, "nothing is written");
+	volume_count = 0;
+}
+
 static void
 test_next(void)
 {
@@ -1144,6 +1281,8 @@ main(void)
 	runtime_services.GetVariable = fake_get_variable;
 	runtime_services.SetVariable = fake_set_variable;
 	boot_services.HandleProtocol = fake_handle_protocol;
+	boot_services.LocateHandleBuffer = fake_locate_handle_buffer;
+	boot_services.FreePool = fake_free_pool;
 	system_table.RuntimeServices = &runtime_services;
 	system_table.BootServices = &boot_services;
 
@@ -1155,6 +1294,7 @@ main(void)
 	test_self();
 	test_many();
 	test_twice();
+	test_whole_disk();
 	test_next();
 
 	printf("%u checks, %u failed\n", checks_made, checks_failed);

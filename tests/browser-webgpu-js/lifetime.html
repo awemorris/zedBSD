@@ -1,0 +1,214 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>webgpu lifetime</title>
+<body>
+<script>
+// The ways the memory of a buffer's mapping ends (tests/browser-webgpu-js-buffer-host-test.sh, whose program gives
+// __gc, __live and __allocated).  Each line is "PASS name" or "FAIL name why"; the last one is "DONE".  An object a
+// stale word of the stack or a register still names may live on, so a check asks that most of them died, and a list
+// that is let go is emptied rather than forgotten.
+
+function check(name, value, why) {
+	console.log(value ? 'PASS ' + name : 'FAIL ' + name + ' ' + (why === undefined ? '' : why));
+}
+
+const MiB = 1 << 20;
+
+function turn() {
+	return new Promise(resolve => setTimeout(resolve, 10));
+}
+
+// Collects from timer turns, whose stacks are short, and lets the dead buffers be released.  __gc alone does not free
+// the cells that have a finalizer, so large allocations bring a whole collection; the smaller ones at the end let the
+// large ones go.
+async function collect() {
+	for (let round = 0; round < 3; round++) {
+		await turn();
+		__gc();
+		for (let large = 0; large < 4; large++)
+			new ArrayBuffer(64 * MiB);
+	}
+	for (let round = 0; round < 3; round++) {
+		await turn();
+		__gc();
+		new ArrayBuffer(1 * MiB);
+	}
+	await turn();
+}
+
+// The memory went by at least so many bytes, when the program can count them.
+function fell(before, bytes) {
+	const now = __allocated();
+	return before < 0 || now < before - bytes;
+}
+
+let device;
+const WRITE = () => GPUBufferUsage.MAP_WRITE | GPUBufferUsage.COPY_SRC;
+const READ = () => GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST;
+
+function mapped(size, usage) {
+	return device.createBuffer({ size: size, usage: usage, mappedAtCreation: true });
+}
+
+// The object goes first: its ranges stay readable and writable.
+async function bodyFirst() {
+	let views = [];
+	for (let index = 0; index < 8; index++) {
+		(() => {
+			const view = new Uint32Array(mapped(4 * MiB, WRITE()).getMappedRange());
+			view[0] = index;
+			views.push(view);
+		})();
+	}
+	await collect();
+	check('body-first-died', __live() <= 2, __live());
+	views.forEach((view, index) => { view[1] = index; view[2] = view[0]; view[view.length - 1] = 7; });
+	check('body-first-kept', views.every((view, index) => view[0] === index && view[2] === index));
+	const held = __allocated();
+	views.length = 0;
+	await collect();
+	check('body-first-freed', fell(held, 6 * 4 * MiB), held + ' ' + __allocated());
+}
+
+// The ranges go first, after unmap; the objects later.
+async function rangesFirst() {
+	let buffers = [];
+	for (let index = 0; index < 8; index++) {
+		(() => {
+			const buffer = mapped(4 * MiB, WRITE());
+			new Uint32Array(buffer.getMappedRange())[0] = index;
+			buffer.unmap();
+			buffers.push(buffer);
+		})();
+	}
+	await collect();
+	check('ranges-first-unmapped', buffers.every(buffer => buffer.mapState === 'unmapped'));
+	buffers.length = 0;
+	await collect();
+	check('ranges-first-died', __live() <= 2, __live());
+}
+
+// Both in one collection: the memory comes back to what it was before them.
+async function together() {
+	await collect();
+	const held = __allocated();
+	for (let index = 0; index < 8; index++) {
+		(() => {
+			new Uint8Array(mapped(4 * MiB, WRITE()).getMappedRange())[0] = 1;
+		})();
+	}
+	await collect();
+	check('together-died', __live() <= 2, __live());
+	check('together-freed', held < 0 || __allocated() < held + 2 * 4 * MiB, held + ' ' + __allocated());
+}
+
+// unmap detaches; what was written reaches the GPU, and the detached arrays go later.
+async function unmapThenRanges() {
+	const buffer = mapped(4 * MiB, READ());
+	let view = new Uint32Array(buffer.getMappedRange(0, 4 * MiB));
+	view.set([11, 12, 13]);
+	buffer.unmap();
+	check('unmap-detached', view.length === 0 && view.buffer.byteLength === 0 && view[0] === undefined);
+	view = null;
+	await collect();
+	await buffer.mapAsync(GPUMapMode.READ);
+	const got = new Uint32Array(buffer.getMappedRange(0, 16));
+	check('unmap-written', got[0] === 11 && got[1] === 12 && got[2] === 13, got.join(' '));
+	buffer.unmap();
+}
+
+// Takes the whole mapping as a range, writes it and unmaps: in a function of its own, so no register of the caller
+// still names the range.
+function takeAndUnmap(buffer, ranges, at) {
+	const range = buffer.getMappedRange();
+	new Uint8Array(range)[at] = 1;
+	ranges.push(range);
+	buffer.unmap();
+}
+
+// Mappings past the heap's bound of 64 MiB wait on the buffer until their ranges are gone.
+async function large() {
+	const buffer = mapped(70 * MiB, WRITE());
+	const ranges = [];
+	takeAndUnmap(buffer, ranges, 0);
+	for (let round = 0; round < 2; round++) {
+		await buffer.mapAsync(GPUMapMode.WRITE);
+		takeAndUnmap(buffer, ranges, 70 * MiB - 1);
+	}
+	await collect();
+	check('large-detached', ranges.every(range => range.byteLength === 0));
+	const held = __allocated();
+	ranges.length = 0;
+	await collect();
+	check('large-freed', fell(held, 200 * MiB), held + ' ' + __allocated());
+}
+
+// Ranges of a frame's buffer that the parent holds when the frame goes.
+async function forgotten() {
+	const frame = document.createElement('iframe');
+	frame.srcdoc = '<p>frame</p>';
+	const loaded = new Promise(resolve => { frame.onload = resolve; });
+	document.body.appendChild(frame);
+	await loaded;
+	const adapter = await frame.contentWindow.navigator.gpu.requestAdapter();
+	const own = await adapter.requestDevice();
+	const buffer = own.createBuffer({ size: 4 * MiB, usage: WRITE(), mappedAtCreation: true });
+	let range = buffer.getMappedRange();
+	const view = new Uint8Array(range);
+	view.fill(3);
+	const waiting = own.createBuffer({ size: 16, usage: READ() });
+	waiting.mapAsync(GPUMapMode.READ).catch(() => {});
+	frame.remove();
+	check('forgotten-detached', range.byteLength === 0 && view[0] === undefined);
+	check('forgotten-state', buffer.mapState === 'unmapped' && waiting.mapState === 'unmapped');
+	buffer.unmap();
+	buffer.destroy();
+	range = null;
+	await collect();
+}
+
+// The device's destroy with a range and a pending map.
+async function destroyed() {
+	const adapter = await navigator.gpu.requestAdapter();
+	const other = await adapter.requestDevice();
+	const buffer = other.createBuffer({ size: 4 * MiB, usage: WRITE(), mappedAtCreation: true });
+	let range = buffer.getMappedRange();
+	const waiting = other.createBuffer({ size: 16, usage: READ() });
+	const map = waiting.mapAsync(GPUMapMode.READ).then(() => 'resolved', error => error.name);
+	const done = other.queue.onSubmittedWorkDone();
+	(() => { other.createBuffer({ size: 4 * MiB, usage: WRITE(), mappedAtCreation: true }).getMappedRange(); })();
+	other.destroy();
+	check('destroy-detached', range.byteLength === 0 && buffer.mapState === 'unmapped');
+	const name = await map;
+	check('destroy-map', name === 'AbortError', name);
+	await done;
+	range = null;
+	await collect();
+}
+
+// The page ends while ranges, mappings and a map are alive: the sanitizers watch the end of the heap.
+function atTheEnd() {
+	window.keptRange = mapped(4 * MiB, WRITE()).getMappedRange();
+	window.keptBuffer = mapped(70 * MiB, WRITE());
+	window.keptView = new Uint8Array(window.keptBuffer.getMappedRange(0, 16));
+	window.keptWaiting = device.createBuffer({ size: 16, usage: READ() });
+	window.keptWaiting.mapAsync(GPUMapMode.READ).catch(() => {});
+	device.queue.writeBuffer(device.createBuffer({ size: 16, usage: READ() }), 0, new Uint8Array(16));
+}
+
+(async () => {
+	const adapter = await navigator.gpu.requestAdapter();
+	device = await adapter.requestDevice();
+	const steps = [bodyFirst, rangesFirst, together, unmapThenRanges, large, forgotten, destroyed, atTheEnd];
+	for (const step of steps) {
+		try {
+			await step();
+		} catch (error) {
+			check(step.name, false, String(error));
+		}
+	}
+	console.log('DONE');
+})();
+</script>
+</body>
+</html>

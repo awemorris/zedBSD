@@ -29,6 +29,7 @@
 #include <drivers/ethernet/cadence-gem.h>
 #include <drivers/ethernet/mii-phy.h>
 #include <drivers/platform/rpi5/rp1-ethernet.h>
+#include <kern/klog.h>
 
 /*
  * A number of milliseconds as scheduler ticks, rounded up.  The fake clock

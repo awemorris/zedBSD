@@ -16,7 +16,7 @@
  *
  * What the code does not check, the edge does: the values a module imports are
  * checked here (a table or a global of functions holds only null and functions
- * of WebAssembly's), and so are the references a function of the embedder's
+ * of WebAssembly's, a tag has the declared type), and so are the references a function of the embedder's
  * gives.  An embedder that writes into a table or a global, or passes
  * references to vm_raw_call, gives only values of the right type.  An i32 or
  * f32 it passes or gives is in the low 32 bits of its 64.
@@ -71,6 +71,7 @@ struct wasm_instance {
 	vm_value exports;		/* the object of the exports scripts see, or VM_VALUE_EMPTY */
 	vm_value *table_values;		/* the bodies of the tables */
 	vm_value *global_values;	/* and of the globals */
+	vm_value *tag_values;		/* and of the tags */
 	struct wasm_segment *elements;	/* what is left of each segment of elements */
 	uint8_t *data_dropped;		/* set for a segment of data that was dropped */
 
@@ -104,6 +105,9 @@ struct wasm_instance *wasm_instance_of_object(vm_value value);
 /* Takes a module, which wasm_module_check passed, to be shared: 0, or an errno value (the module stays the caller's). */
 int wasm_module_share(struct wasm_module *module, struct wasm_shared_module **shared);
 
+/* Takes one more use of a shared module; any thread. */
+void wasm_shared_module_keep(struct wasm_shared_module *shared);
+
 /* Gives up one use of a shared module, and frees it with the last.  NULL does nothing. */
 void wasm_shared_module_release(struct wasm_shared_module *shared);
 
@@ -113,7 +117,7 @@ int wasm_host_function_new(struct vm_realm *realm, uint32_t type_number, uint64_
 /*
  * Makes an instance.  imports has a value for each import of the module, in
  * slots the collector knows: a function of WebAssembly's, or the body of a
- * table, a memory or a global.  Runs the start function.  Returns 0,
+ * table, a memory, a global or a tag.  Runs the start function.  Returns 0,
  * VM_THROWN with a LinkError, a RuntimeError or what start threw, or ENOMEM.
  */
 int wasm_instance_new(struct vm_realm *realm, struct wasm_shared_module *shared, const vm_value *imports, vm_value *result);

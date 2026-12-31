@@ -10,8 +10,8 @@
  *
  * An instance is made in the order of the specification: every import is
  * checked against what the module declares before anything is made or
- * written; then the table of functions (empty), the tables, the memory and
- * the globals; then the references of every segment of elements; then the
+ * written; then the table of functions (empty), the tables, the memory, the
+ * tags and the globals; then the references of every segment of elements; then the
  * active segments of elements and of data are written in order, each dropped
  * once written; and the start function is called.  A segment that does not
  * fit, or a start function that traps, ends the making with what was written
@@ -43,6 +43,7 @@ static int instance_match_function(struct vm_realm *realm, const char *who, cons
 static int instance_match_table(struct vm_realm *realm, const char *who, const struct wasm_module *module, uint32_t number, vm_value value);
 static int instance_match_memory(struct vm_realm *realm, const char *who, const struct wasm_module *module, uint32_t number, vm_value value);
 static int instance_match_global(struct vm_realm *realm, const char *who, const struct wasm_module *module, uint32_t number, vm_value value);
+static int instance_match_tag(struct vm_realm *realm, const char *who, const struct wasm_shared_module *shared, uint32_t number, vm_value value);
 static int instance_link_text(struct vm_realm *realm, const char *text);
 static int instance_allocate(struct wasm_instance *instance, struct wasm_shared_module *shared);
 static int instance_imports(struct vm_realm *realm, struct wasm_instance *instance, const vm_value *imports);
@@ -112,6 +113,18 @@ wasm_module_share(
 	made->uses = 1;
 	*shared = made;
 	return 0;
+}
+
+/*
+ * Takes one more use of a shared module, for a holder of its own, which gives
+ * it up with wasm_shared_module_release.  Any thread may take one.
+ */
+void
+wasm_shared_module_keep(
+	struct wasm_shared_module *shared)
+{
+	/* The caller's own use keeps the module alive meanwhile. */
+	portable_atomic_fetch_add(&shared->uses, 1, PORTABLE_RELAXED);
 }
 
 /*
@@ -290,7 +303,8 @@ wasm_instance_new_for(
 
 /*
  * Gives the value of an export of an instance, by its place in the module's
- * list of exports: a function, or the body of a table, the memory or a global.
+ * list of exports: a function, or the body of a table, the memory, a global or
+ * a tag.
  *
  * instance is a slot the collector knows.  Stored in result, which the caller
  * has pinned.  Returns 0, EINVAL (no instance, or no such export), or an
@@ -333,6 +347,9 @@ wasm_instance_export(
 		break;
 	case WASM_KIND_MEMORY:
 		*result = own->memory;
+		break;
+	case WASM_KIND_TAG:
+		*result = own->tag_values[entry->index];
 		break;
 	default:
 		*result = own->global_values[entry->index];
@@ -411,10 +428,11 @@ instance_visit(
 	vm_visit_value(visitor, &instance->memory);
 	vm_visit_value(visitor, &instance->callee);
 
-	/* The functions, tables and globals, whose counts are set with their arrays. */
+	/* The functions, tables, globals and tags, whose counts are set with their arrays. */
 	vm_visit_values(visitor, instance->raw.functions, instance->raw.function_count);
 	vm_visit_values(visitor, instance->table_values, instance->raw.table_count);
 	vm_visit_values(visitor, instance->global_values, instance->raw.global_count);
+	vm_visit_values(visitor, instance->tag_values, instance->raw.tag_count);
 
 	/* The references left of each segment. */
 	for (index = 0U; index < instance->raw.element_count; index++)
@@ -444,6 +462,7 @@ instance_finalize(
 	free(instance->table_values);
 	free(instance->raw.globals);
 	free(instance->global_values);
+	free(instance->tag_values);
 	wasm_shared_module_release(instance->shared);
 }
 
@@ -494,6 +513,9 @@ instance_match(
 			break;
 		case WASM_KIND_MEMORY:
 			status = instance_match_memory(realm, who, module, number, imports[number]);
+			break;
+		case WASM_KIND_TAG:
+			status = instance_match_tag(realm, who, shared, number, imports[number]);
 			break;
 		default:
 			status = instance_match_global(realm, who, module, number, imports[number]);
@@ -714,6 +736,39 @@ instance_match_global(
 	return 0;
 }
 
+/* An imported tag is a tag of the very type the module declares. */
+static int
+instance_match_tag(
+	struct vm_realm *realm,
+	const char *who,
+	const struct wasm_shared_module *shared,
+	uint32_t number,
+	vm_value value)
+{
+	const struct wasm_module *module;
+	const struct wasm_tag *declared;
+	const struct wasm_tag_body *tag;
+	int status;
+
+	/* A tag. */
+	module = shared->module;
+	declared = &module->tags[module->imports[number].index];
+	tag = wasm_tag_of(value);
+	if (tag == NULL) {
+		status = wasm_instance_link_error(realm, who, module, number, "tag import requires a WebAssembly.Tag");
+		return status;
+	}
+
+	/* Of the same number of type. */
+	if (tag->type_number != shared->type_numbers[declared->type]) {
+		status = wasm_instance_link_error(realm, who, module, number, "imported tag does not match the expected type");
+		return status;
+	}
+
+	/* Succeeded: it fits. */
+	return 0;
+}
+
 /* Throws a LinkError with a message. */
 static int
 instance_link_text(
@@ -740,13 +795,14 @@ instance_allocate(
 	vm_value *functions;
 	vm_value *table_values;
 	vm_value *global_values;
+	vm_value *tag_values;
 	struct vm_raw_table **tables;
 	uint64_t **globals;
 	struct wasm_segment *elements;
 
 	/* The module, one more user of it. */
 	module = shared->module;
-	portable_atomic_fetch_add(&shared->uses, 1, PORTABLE_RELAXED);
+	wasm_shared_module_keep(shared);
 	instance->shared = shared;
 
 	/* The functions, all empty. */
@@ -777,6 +833,13 @@ instance_allocate(
 		return ENOMEM;
 	instance->global_values = global_values;
 	instance->raw.global_count = module->global_count;
+
+	/* The tags' bodies. */
+	tag_values = calloc((size_t)module->tag_count + 1U, sizeof(*tag_values));
+	if (tag_values == NULL)
+		return ENOMEM;
+	instance->tag_values = tag_values;
+	instance->raw.tag_count = module->tag_count;
 
 	/* The segments. */
 	elements = calloc((size_t)module->element_count + 1U, sizeof(*elements));
@@ -829,6 +892,9 @@ instance_imports(
 			vm_native_write(heap, &instance->raw.native, &instance->memory, imports[number]);
 			instance->raw.memory = &memory->block->raw;
 			break;
+		case WASM_KIND_TAG:
+			vm_native_write(heap, &instance->raw.native, &instance->tag_values[index], imports[number]);
+			break;
 		default:
 			variable = wasm_variable_of(imports[number]);
 			vm_native_write(heap, &instance->raw.native, &instance->global_values[index], imports[number]);
@@ -842,7 +908,7 @@ instance_imports(
 	return 0;
 }
 
-/* Makes the tables, the memory and the globals the module defines. */
+/* Makes the tables, the memory, the tags and the globals the module defines. */
 static int
 instance_definitions(
 	struct vm_realm *realm,
@@ -895,6 +961,13 @@ instance_definitions(
 			vm_native_write(heap, &instance->raw.native, &instance->memory, made);
 			instance->raw.memory = &memory->block->raw;
 		}
+	}
+
+	/* The tags, each a body of its own, which no other instance has. */
+	for (index = module->imported_tags; status == 0 && index < module->tag_count; index++) {
+		status = wasm_tag_new(heap, instance->shared->type_numbers[module->tags[index].type], 0, &made);
+		if (status == 0)
+			vm_native_write(heap, &instance->raw.native, &instance->tag_values[index], made);
 	}
 
 	/* The globals, in order: each expression sees the globals before it. */

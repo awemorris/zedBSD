@@ -64,6 +64,7 @@ struct bind_clipboard_data;
 struct dom_element;
 struct bind_remote_calls;
 struct bind_tape;
+struct opener_parcel;
 
 /*
  * What the program's text input is told of a page that has the keys (see
@@ -120,6 +121,9 @@ size_t view_remotes_count(struct view_remotes *remotes);
 
 /* Delivers what the frames ask of the documents a thread runs (runner: frames.c's, NULL for the page's own), the agent held. */
 void view_remotes_deliver(struct view_remotes *remotes, void *runner);
+
+/* Runs one parcel of the registry, a message or a navigation, as a task of the page. */
+void view_remotes_opener(struct page *page, struct opener_parcel *parcel);
 
 /* Wakes the frames' threads out of the requests they wait for and asks their tasks to end (the view navigates or ends; any thread). */
 void view_remotes_abort(struct view_remotes *remotes);

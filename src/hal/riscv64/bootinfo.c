@@ -21,6 +21,7 @@
 #include <kern/boot.h>
 #include "bootinfo.h"
 #include "bsp.h"
+#include "cons.h"
 #include "defs.h"
 #include "loader.h"
 
@@ -438,6 +439,11 @@ hal_get_arch_handoff(
 	match = name_is(name, "riscv64.boot-hart");
 	if (match)
 		return &handoff_boot_hart;
+
+	/* What the early console shows, for the kernel's console to go on from. */
+	match = name_is(name, "early.text");
+	if (match)
+		return (void *)riscv64_cons_early_text();
 
 	/* Any other name is the board's to answer, NULL when it has no such object. */
 	object = riscv64_board_handoff(name);

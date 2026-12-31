@@ -38,6 +38,7 @@
 #define WASM_MAX_IMPORTS	1000000U
 #define WASM_MAX_EXPORTS	1000000U
 #define WASM_MAX_SEGMENTS	100000U		/* of elements, and of data */
+#define WASM_MAX_TAGS		1000000U
 #define WASM_MAX_TABLES		100U
 #define WASM_MAX_TABLE_ITEMS	10000000U	/* a table's least size, and one segment's items */
 #define WASM_MAX_BODY		7654321U
@@ -64,7 +65,8 @@ enum wasm_kind {
 	WASM_KIND_FUNCTION,
 	WASM_KIND_TABLE,
 	WASM_KIND_MEMORY,
-	WASM_KIND_GLOBAL
+	WASM_KIND_GLOBAL,
+	WASM_KIND_TAG
 };
 
 /* A run of the module's bytes. */
@@ -100,6 +102,12 @@ struct wasm_global {
 	struct wasm_span start;		/* its first value's expression, with its end */
 };
 
+/* A tag of the module, imported or defined in it: the function type whose parameters an exception of it carries. */
+struct wasm_tag {
+	uint32_t type;
+	uint32_t import;		/* the import it is, or WASM_NONE */
+};
+
 /* A function of the module, imported or defined in it. */
 struct wasm_function {
 	uint32_t type;
@@ -112,7 +120,7 @@ struct wasm_import {
 	struct wasm_span module;
 	struct wasm_span name;
 	enum wasm_kind kind;
-	uint32_t index;			/* among the module's functions, tables, memories or globals */
+	uint32_t index;			/* among the module's functions, tables, memories, globals or tags */
 };
 
 /* One thing the module gives to the outside. */
@@ -163,6 +171,7 @@ struct wasm_module {
 	struct wasm_function *functions;
 	struct wasm_table_type *tables;
 	struct wasm_global *globals;
+	struct wasm_tag *tags;
 	struct wasm_export *exports;
 	struct wasm_elements *elements;
 	struct wasm_data *data;
@@ -172,6 +181,7 @@ struct wasm_module {
 	uint32_t function_count;
 	uint32_t table_count;
 	uint32_t global_count;
+	uint32_t tag_count;
 	uint32_t export_count;
 	uint32_t element_count;
 	uint32_t data_count;
@@ -179,6 +189,7 @@ struct wasm_module {
 	uint32_t imported_functions;
 	uint32_t imported_tables;
 	uint32_t imported_globals;
+	uint32_t imported_tags;
 	struct wasm_limits memory;
 	uint8_t has_memory;
 	uint8_t memory_imported;

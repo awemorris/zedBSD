@@ -214,7 +214,7 @@ struct rf_backend {
 	 */
 	int (*read)(void *server, struct rf_call *call, struct rf_file *file, uint64_t offset, uint64_t length,
 		    int (*sink)(void *context, uint64_t offset, const void *bytes, size_t size), void *context, uint64_t *end);
-	/* Writes all of it, or fails (how much is there is then not known). */
+	/* Writes all of it, or fails (how much is there is then not known).  Its requests are cut at multiples of RF_PIECE from offset. */
 	int (*write)(void *server, struct rf_call *call, struct rf_file *file, uint64_t offset, const void *bytes, size_t size);
 	int (*resize)(void *server, struct rf_call *call, struct rf_file *file, uint64_t size);
 	int (*flush)(void *server, struct rf_call *call, struct rf_file *file);

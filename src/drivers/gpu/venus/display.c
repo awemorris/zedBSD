@@ -1867,7 +1867,8 @@ display_hold_begin(
 	 */
 	engine = controller->display;
 	if (engine->holding != 0U) {
-		kern_logf("venus: lease released before its first frame; the held picture stays\n");
+		kern_logf_debug(KERN_LOG_CLASS_VENUS,
+				"venus: lease released before its first frame; the held picture stays\n");
 		return;
 	}
 
@@ -1876,7 +1877,8 @@ display_hold_begin(
 	engine->hold_since = now;
 	engine->hold_until = now + VENUS_DISPLAY_HOLD_TICKS;
 	engine->holding = 1U;
-	kern_logf("venus: lease released; holding the last picture\n");
+	kern_logf_debug(KERN_LOG_CLASS_VENUS,
+			"venus: lease released; holding the last picture\n");
 
 	/* Succeeded: the picture stays until the next lease's first frame or the deadline. */
 	return;
@@ -1905,9 +1907,9 @@ display_hold_replaced(
 	/* Records how long the screen showed the ended lease's picture, for the hand-over's measurement. */
 	now = clock_ticks();
 	held = kern_ticks_to_ms(now - engine->hold_since);
-	kern_logf(
-		"venus: the next lease's first frame after holding the last picture for %llu ms\n",
-		(unsigned long long)held);
+	kern_logf_debug(KERN_LOG_CLASS_VENUS,
+			"venus: the next lease's first frame after holding the last picture for %llu ms\n",
+			(unsigned long long)held);
 
 	/* Succeeded: the new lease's picture follows the held one with nothing between. */
 	return;
@@ -1935,7 +1937,8 @@ display_hold_end(
 
 	/* The hold ends first, so a failed withdrawal is not retried by a worker without a deadline. */
 	engine->holding = 0U;
-	kern_logf("venus: the held picture was withdrawn for the console or a legacy scanout\n");
+	kern_logf_debug(KERN_LOG_CLASS_VENUS,
+			"venus: the held picture was withdrawn for the console or a legacy scanout\n");
 
 	/* A hold whose blob was already released has nothing on the screen to withdraw. */
 	if (output->shared_front == NULL)

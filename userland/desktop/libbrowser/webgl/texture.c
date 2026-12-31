@@ -22,7 +22,6 @@
  * About how many bytes OpenGL ES keeps for one texel: four, in the device's
  * image (its copy of its own is let go once the image has the level).
  */
-#define TEXTURE_TEXEL_BYTES	4U
 
 /* A level of fewer bytes than this keeps OpenGL ES's own copy too (libGLESv2's GLES_LEVEL_KEEP). */
 #define TEXTURE_LEVEL_KEPT	(64U * 1024U)
@@ -33,7 +32,7 @@ static void texture_name_delete(struct webgl_context *context, struct webgl_text
 static GLint *texture_parameter_place(struct webgl_texture *texture, GLenum parameter);
 static int texture_parameter_valid(GLenum parameter, GLint value);
 static unsigned texture_face(GLenum target);
-static uint64_t texture_level_bytes(GLsizei width, GLsizei height);
+static uint64_t texture_level_bytes(GLsizei width, GLsizei height, GLenum type);
 static int texture_power_of_two(GLsizei side);
 static uint64_t texture_bytes_count(const struct webgl_texture *texture);
 static int texture_mipmap_check(struct webgl_context *context, const struct webgl_texture *texture, unsigned faces);
@@ -526,7 +525,8 @@ webgl_texture_bytes_with(
 	GLenum target,
 	GLint level,
 	GLsizei width,
-	GLsizei height)
+	GLsizei height,
+	GLenum type)
 {
 	const struct webgl_texture_level *old;
 	uint64_t bytes;
@@ -538,12 +538,12 @@ webgl_texture_bytes_with(
 	face = texture_face(target);
 	old = &texture->levels[face][level];
 	if (old->defined) {
-		made = texture_level_bytes(old->width, old->height);
+		made = texture_level_bytes(old->width, old->height, old->type);
 		bytes -= made;
 	}
 
 	/* The new one comes. */
-	made = texture_level_bytes(width, height);
+	made = texture_level_bytes(width, height, type);
 	bytes += made;
 
 	/* Succeeded: the count. */
@@ -1104,18 +1104,21 @@ texture_power_of_two(
 
 /*
  * About how many bytes OpenGL ES keeps of a level: the device's image, and,
- * for a level too small to be let go, its own copy.  The layer offers colour
- * textures of four bytes a texel there.
+ * for a level too small to be let go, its own copy.  A texel takes what its
+ * type keeps (webgl_texel_kept).
  */
 static uint64_t
 texture_level_bytes(
 	GLsizei width,
-	GLsizei height)
+	GLsizei height,
+	GLenum type)
 {
 	uint64_t bytes;
+	uint64_t texel;
 
 	/* The image's. */
-	bytes = (uint64_t)width * (uint64_t)height * TEXTURE_TEXEL_BYTES;
+	texel = webgl_texel_kept(type);
+	bytes = (uint64_t)width * (uint64_t)height * texel;
 
 	/* A small level's copy stays. */
 	if (bytes < TEXTURE_LEVEL_KEPT)
@@ -1143,7 +1146,7 @@ texture_bytes_count(
 			level = &texture->levels[face][index];
 			if (!level->defined)
 				continue;
-			made = texture_level_bytes(level->width, level->height);
+			made = texture_level_bytes(level->width, level->height, level->type);
 			bytes += made;
 		}
 	}
@@ -1154,8 +1157,9 @@ texture_bytes_count(
 
 /*
  * Checks that the texture has a level 0 to make a chain of: a size of powers
- * of two, and on a cube map the same size, format and type on every face.
- * Records the error and tells whether it has.
+ * of two, on a cube map the same size, format and type on every face, and
+ * for floats or half floats their linear extension, which the levels are made
+ * by.  Records the error and tells whether it has.
  */
 static int
 texture_mipmap_check(
@@ -1182,6 +1186,13 @@ texture_mipmap_check(
 		return 0;
 	}
 
+	/* Floats and half floats are filtered down to the levels only with their linear extension. */
+	if ((first->type == GL_FLOAT && !context->float_linear) ||
+	    (first->type == GL_HALF_FLOAT_OES && !context->half_linear)) {
+		webgl_error(context, "generateMipmap", GL_INVALID_OPERATION, "the type is not filtered linearly");
+		return 0;
+	}
+
 	/* The faces of a cube map are alike. */
 	for (face = 1U; face < faces; face++) {
 		other = &texture->levels[face][0];
@@ -1199,7 +1210,7 @@ texture_mipmap_check(
 	return 1;
 }
 
-/* Records the levels of a chain below level 0, each half the one above it, down to one texel; gives their bytes of four a texel. */
+/* Records the levels of a chain below level 0, each half the one above it, down to one texel; gives the bytes they keep. */
 static uint64_t
 texture_chain(
 	struct webgl_texture *texture,
@@ -1210,6 +1221,7 @@ texture_chain(
 	GLsizei width;
 	GLsizei height;
 	uint64_t texels;
+	uint64_t texel;
 	uint64_t made;
 	GLint level;
 	unsigned face;
@@ -1223,6 +1235,7 @@ texture_chain(
 		base = &texture->levels[face][0];
 		width = base->width;
 		height = base->height;
+		texel = webgl_texel_kept(base->type);
 
 		/* The sides halve, but never to nothing. */
 		for (level = 1; width > 1 || height > 1; level++) {
@@ -1234,7 +1247,7 @@ texture_chain(
 				height = 1;
 			webgl_texture_level_set(texture, target, level, width, height, base->format, base->type);
 			texels = (uint64_t)width * (uint64_t)height;
-			made += texels * 4U;
+			made += texels * texel;
 		}
 	}
 

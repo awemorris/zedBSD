@@ -301,7 +301,7 @@ static int i915_resolve_samples(struct i915_render_session *session, const struc
 static uint8_t *i915_resolve_plane(const struct i915_gfx_view *view, int stencil, uint32_t *pitch, uint32_t *texel_bytes);
 static uint64_t i915_ytile_offset(uint32_t pitch, uint32_t x_bytes, uint32_t y);
 static int i915_format_integer(uint32_t format);
-static int i915_draw_refusal_skipped(const struct i915_render_session *session, uint64_t sends, int error);
+static int i915_draw_refusal_skipped(int error);
 static int i915_fill_samples(struct i915_render_session *session, const struct i915_gfx_image *image, const struct i915_gfx_surface *surface, const struct i915_gfx_rect *rect, const uint32_t words[4]);
 static void i915_sample_rect(const struct i915_gfx_image *image, struct i915_gfx_rect *rect);
 static int i915_execute_buffer_copy(struct i915_render_session *session, const struct i915_gfx_op *op);
@@ -4369,22 +4369,21 @@ i915_execute_color_resolve(
 }
 
 /*
- * Turns a draw the path refused before any of it ran into a skipped draw:
- * EINVAL or ENOTSUP with no batch sent to the GPU during the draw (the
+ * Turns a draw the path refused into a skipped draw: EINVAL or ENOTSUP (the
  * refused draw was taken back out of the batch, or never went in) leaves
  * the draw out and lets the command buffer go on, so the operations
  * around it run and the session is not lost for one draw it cannot do.
- * The refusal was logged where it was made.  Any other error, or one after
- * a batch went to the GPU during the draw, is returned as it is.
+ * What the batch held may have run to its end during the draw, which
+ * changes nothing: a batch that fails on the GPU never reports these two.
+ * The refusal was logged where it was made.  Any other error is returned
+ * as it is.
  */
 static int
 i915_draw_refusal_skipped(
-	const struct i915_render_session *session,
-	uint64_t sends,
 	int error)
 {
 	/* A refusal of the draw alone: left out. */
-	if ((error == EINVAL || error == ENOTSUP) && session->gpu_sends == sends) {
+	if (error == EINVAL || error == ENOTSUP) {
 		kern_logf("i915: vk: the refused draw is left out; the command buffer goes on\n");
 		return 0;
 	}
@@ -5084,7 +5083,6 @@ i915_command_run_op(
 	struct i915_gfx_draw_state *state,
 	const struct i915_gfx_op *op)
 {
-	uint64_t sends;
 	int error;
 
 	error = 0;
@@ -5144,9 +5142,8 @@ i915_command_run_op(
 		break;
 	case I915_GFX_OP_DRAW:
 	case I915_GFX_OP_DRAW_INDEXED:
-		sends = session->gpu_sends;
 		error = i915_execute_views(session, state, op);
-		error = i915_draw_refusal_skipped(session, sends, error);
+		error = i915_draw_refusal_skipped(error);
 		break;
 	case I915_GFX_OP_BIND_INDEX_BUFFER:
 		state->index.buffer = op->u.index.buffer;
@@ -5192,9 +5189,8 @@ i915_command_run_op(
 		error = i915_execute_clear_depth_image(session, op);
 		break;
 	case I915_GFX_OP_DRAW_INDIRECT:
-		sends = session->gpu_sends;
 		error = i915_execute_views(session, state, op);
-		error = i915_draw_refusal_skipped(session, sends, error);
+		error = i915_draw_refusal_skipped(error);
 		break;
 	case I915_GFX_OP_FILL_BUFFER:
 		error = i915_execute_fill_buffer(session, op);
@@ -5279,7 +5275,6 @@ i915_command_buffer_execute(
 			break;
 		}
 		if (opcode == GPU_OP_CMD_DRAW_INDEXED) {
-			uint64_t sends;
 			scratch_ops[0].kind = I915_GFX_OP_DRAW_INDEXED;
 			scratch_ops[0].u.draw_indexed.index_count = drv_i915_wire_read_u32(&wire);
 			scratch_ops[0].u.draw_indexed.instance_count = drv_i915_wire_read_u32(&wire);
@@ -5290,13 +5285,11 @@ i915_command_buffer_execute(
 				error = EINVAL;
 				break;
 			}
-			sends = session->gpu_sends;
 			error = i915_execute_views(session, &state, &scratch_ops[0]);
-			error = i915_draw_refusal_skipped(session, sends, error);
+			error = i915_draw_refusal_skipped(error);
 			continue;
 		}
 		if (opcode == GPU_OP_CMD_DRAW) {
-			uint64_t sends;
 			scratch_ops[0].kind = I915_GFX_OP_DRAW;
 			scratch_ops[0].u.draw.vertex_count = drv_i915_wire_read_u32(&wire);
 			scratch_ops[0].u.draw.instance_count = drv_i915_wire_read_u32(&wire);
@@ -5306,9 +5299,8 @@ i915_command_buffer_execute(
 				error = EINVAL;
 				break;
 			}
-			sends = session->gpu_sends;
 			error = i915_execute_views(session, &state, &scratch_ops[0]);
-			error = i915_draw_refusal_skipped(session, sends, error);
+			error = i915_draw_refusal_skipped(error);
 			continue;
 		}
 		if (opcode == GPU_OP_CMD_PIPELINE_BARRIER) {

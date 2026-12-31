@@ -7,9 +7,10 @@
 
 /*
  * The host check of the composed text Home's search takes and draws: what it
- * keeps of a text longer than its room, and the segment it shows.  The real
- * home.c and compose-text.c, with the glass drawing faked; a character is 10
- * pixels wide.  The expected values are worked out by hand.
+ * keeps of a text longer than its room, and the segment it shows; and of the
+ * window Home finds of an application that runs.  The real home.c, icons.c
+ * and compose-text.c, with the glass drawing faked; a character is 10 pixels
+ * wide.  The expected values are worked out by hand.
  *
  *   sh tests/wayland-compose-text-host-test.sh
  */
@@ -40,6 +41,8 @@ static unsigned test_failed;
 static void test_check(int good, const char *name);
 static void test_kana(char *text, unsigned characters);
 static void test_block(void);
+static void test_shared_picture(void);
+static void test_app(unsigned app, const char *command, const char *picture);
 static const struct test_call *test_focus(void);
 
 int
@@ -85,6 +88,7 @@ main(void)
 	test_check(test_focus() == NULL && test_count == 2U, "home: the pill and the search only");
 
 	test_block();
+	test_shared_picture();
 
 	printf("wayland-compose-home: %u checks, %u failures\n", test_checks, test_failed);
 	if (test_failed != 0U) {
@@ -172,6 +176,76 @@ test_block(void)
 	home_draw_search(&test_server, NULL, 1.0f);
 	test_check(test_count == 2U, "home: an empty search draws no block");
 	test_server.ime = NULL;
+}
+
+/* The windows Home finds of applications that run, when Files and Remote Files share a picture. */
+static void
+test_shared_picture(void)
+{
+	static struct kwl_client client;
+	static struct kwl_object windows[2];
+	static struct kwl_object role;
+	unsigned count;
+	unsigned index;
+
+	/* A list of four: two of one picture, one started through another program, and one without a picture. */
+	count = home_app_count;
+	test_app(0U, "/usr/bin/files", "files");
+	test_app(1U, "/usr/bin/remotefiles", "files");
+	test_app(2U, "/usr/bin/klsudo -n installer", "installer");
+	test_app(3U, "/usr/bin/dispsink", "display");
+	home_app_count = 4U;
+
+	/* A client of two windows; the second is not mapped yet. */
+	for (index = 0U; index < 2U; index++) {
+		windows[index].kind = KWL_SURFACE;
+		windows[index].role = &role;
+		windows[index].map_order = index + 1U;
+	}
+	windows[0].mapped = 1;
+	windows[0].next = &windows[1];
+	client.objects = &windows[0];
+	test_server.clients = &client;
+
+	/* Files alone runs: Remote Files does not. */
+	(void)snprintf(windows[0].app_id, sizeof(windows[0].app_id), "files");
+	test_check(home_running_window(&test_server, 0U) == &windows[0], "home: Files runs");
+	test_check(home_running_window(&test_server, 1U) == NULL, "home: Files' window is not Remote Files'");
+
+	/* Remote Files alone runs: Files does not. */
+	(void)snprintf(windows[0].app_id, sizeof(windows[0].app_id), "remotefiles");
+	test_check(home_running_window(&test_server, 0U) == NULL, "home: Remote Files' window is not Files'");
+	test_check(home_running_window(&test_server, 1U) == &windows[0], "home: Remote Files runs");
+
+	/* Both run, Files the later: each has its own. */
+	(void)snprintf(windows[1].app_id, sizeof(windows[1].app_id), "files");
+	windows[1].mapped = 1;
+	test_check(home_running_window(&test_server, 0U) == &windows[1], "home: Files' own of the two");
+	test_check(home_running_window(&test_server, 1U) == &windows[0], "home: Remote Files' own of the two");
+
+	/* An application ID that is not the command's program is told by its picture. */
+	(void)snprintf(windows[0].app_id, sizeof(windows[0].app_id), "installer");
+	test_check(home_running_window(&test_server, 2U) == &windows[0], "home: Installer runs");
+
+	/* An application without a picture is told by its program. */
+	test_check(home_running_window(&test_server, 3U) == NULL, "home: no window without a picture");
+	(void)snprintf(windows[0].app_id, sizeof(windows[0].app_id), "dispsink");
+	test_check(home_running_window(&test_server, 3U) == &windows[0], "home: a window by its program");
+
+	/* The list and the clients as they were. */
+	test_server.clients = NULL;
+	home_app_count = count;
+}
+
+/* Puts an application at a place of Home's list. */
+static void
+test_app(
+	unsigned app,
+	const char *command,
+	const char *picture)
+{
+	(void)snprintf(home_apps[app].command, sizeof(home_apps[app].command), "%s", command);
+	home_apps[app].picture = kwl_icon_named(picture);
 }
 
 static void

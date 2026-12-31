@@ -8,8 +8,9 @@
 /*
  * What the virtual machine asks of an instance while its code runs
  * (struct vm_raw_host): the errors of its traps, the making and compiling of
- * its functions, and the instructions that change what it shares (a memory's
- * size, tables, global references and segments).  Also the functions of the
+ * its functions, the instructions that change what it shares (a memory's
+ * size, tables, global references and segments), and those that throw, test
+ * and take apart exceptions.  Also the functions of the
  * embedder's that a module imports, which are functions of WebAssembly's of
  * two instructions: the call of the host and the return.
  *
@@ -33,6 +34,10 @@ static int host_operation(struct vm_realm *realm, struct vm_raw_instance *instan
 static int host_memory_init(struct vm_realm *realm, struct wasm_instance *instance, const uint32_t *words, const uint64_t *registers);
 static int host_table(struct vm_realm *realm, struct wasm_instance *instance, const uint32_t *words, uint64_t *registers);
 static int host_table_init(struct vm_realm *realm, struct wasm_instance *instance, const uint32_t *words, const uint64_t *registers);
+static int host_throw(struct vm_realm *realm, struct wasm_instance *instance, const uint32_t *words, const uint64_t *registers);
+static int host_throw_ref(struct vm_realm *realm, vm_value value);
+static void host_tag_test(const struct wasm_instance *instance, const uint32_t *words, uint64_t *registers);
+static int host_tag_take(const struct wasm_instance *instance, const uint32_t *words, uint64_t *registers);
 static int host_call(struct vm_realm *realm, struct wasm_instance *instance, const struct vm_code *code, uint64_t *registers);
 static void host_note_results(struct wasm_instance *body, const struct wasm_function_type *type);
 
@@ -332,6 +337,18 @@ host_operation(
 	case VM_RAW_CALL_HOST:
 		status = host_call(realm, own, code, registers);
 		break;
+	case VM_RAW_THROW:
+		status = host_throw(realm, own, words, registers);
+		break;
+	case VM_RAW_THROW_REF:
+		status = host_throw_ref(realm, registers[a]);
+		break;
+	case VM_RAW_TAG_TEST:
+		host_tag_test(own, words, registers);
+		break;
+	case VM_RAW_TAG_TAKE:
+		status = host_tag_take(own, words, registers);
+		break;
 	default:
 		return EINVAL;
 	}
@@ -477,6 +494,194 @@ host_table_init(
 	}
 
 	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * THROW: the exception of a tag that carries what the registers hold, thrown;
+ * a script's tag throws the value itself.  Every allocation comes before the
+ * first register is read, for each may collect and move what a reference
+ * register refers to.  Returns VM_THROWN or an errno value.
+ */
+static int
+host_throw(
+	struct vm_realm *realm,
+	struct wasm_instance *instance,
+	const uint32_t *words,
+	const uint64_t *registers)
+{
+	struct vm_heap *heap;
+	const struct wasm_tag_body *tag;
+	struct wasm_exception *exception;
+	struct vm_object *prototype;
+	const vm_value *references;
+	vm_value *carried;
+	uint64_t *numbers;
+	vm_value tag_value;
+	vm_value prototype_value;
+	vm_value made;
+	uint32_t first;
+	uint32_t index;
+	size_t mark;
+	int status;
+
+	/* The tag, whose counts the instruction's must be. */
+	tag_value = instance->tag_values[words[3]];
+	tag = wasm_tag_of(tag_value);
+	if (tag == NULL || (words[1] & 0xFFFFU) != tag->numbers || (words[1] >> 16) != tag->references)
+		return EINVAL;
+	references = (const vm_value *)(const void *)registers + words[2];
+
+	/* A script's tag carries the value to be thrown, which is thrown as it is. */
+	if (tag->script != 0U) {
+		status = vm_throw(realm, references[0]);
+		return status;
+	}
+
+	/* The prototype of the realm's exceptions, or an object's where it has none. */
+	prototype = realm->intrinsics[VM_INTRINSIC_WASM_EXCEPTION_PROTOTYPE];
+	if (prototype == NULL)
+		prototype = realm->object_prototype;
+
+	/* The exception, its tag and prototype held while it is made. */
+	heap = realm->heap;
+	mark = vm_pin_enter(heap);
+	prototype_value = vm_value_cell(prototype);
+	vm_pin_argument(heap, &tag_value);
+	vm_pin_argument(heap, &prototype_value);
+	vm_pin_local(heap, &made);
+	status = wasm_exception_new(realm, &tag_value, &prototype_value, &made);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* What it carries, now that nothing more is allocated. */
+	exception = wasm_exception_of_object(made);
+	numbers = wasm_exception_numbers(exception);
+	first = words[0] >> 16;
+	for (index = 0U; index < exception->numbers; index++)
+		numbers[index] = registers[first + index];
+	carried = wasm_exception_references(exception);
+	for (index = 0U; index < exception->references; index++)
+		vm_native_write(heap, &exception->native, &carried[index], references[index]);
+
+	/* Thrown. */
+	status = vm_throw(realm, made);
+	return vm_pin_return(heap, mark, status);
+}
+
+/*
+ * THROW_REF: the exception in a reference register, thrown again.  A null is
+ * no exception and traps; a null a script threw and the code caught is
+ * VM_VALUE_EMPTY in the register, and is thrown as null.  Returns VM_THROWN or
+ * an errno value.
+ */
+static int
+host_throw_ref(
+	struct vm_realm *realm,
+	vm_value value)
+{
+	int status;
+
+	/* A null trapped. */
+	if (value == VM_VALUE_NULL) {
+		status = host_trap(realm, VM_RAW_TRAP_RETHROW_NULL);
+		return status;
+	}
+
+	/* The caught null is the script's again. */
+	if (value == VM_VALUE_EMPTY)
+		value = VM_VALUE_NULL;
+
+	/* Thrown. */
+	status = vm_throw(realm, value);
+	return status;
+}
+
+/*
+ * TAG_TEST: 1 when the exception is of the tag.  A script's tag is that of
+ * every value that is not an exception of a tag.
+ */
+static void
+host_tag_test(
+	const struct wasm_instance *instance,
+	const uint32_t *words,
+	uint64_t *registers)
+{
+	const struct wasm_tag_body *tag;
+	const struct wasm_exception *exception;
+	vm_value tag_value;
+	uint64_t answer;
+
+	/* The exception the value is, if any, and the tag asked about. */
+	exception = wasm_exception_of_object(registers[words[1] & 0xFFFFU]);
+	tag_value = instance->tag_values[words[2]];
+	tag = wasm_tag_of(tag_value);
+
+	/* One cell is one tag, which never moves. */
+	answer = 0U;
+	if (tag->script != 0U) {
+		if (exception == NULL)
+			answer = 1U;
+	} else if (exception != NULL && exception->tag == tag_value) {
+		answer = 1U;
+	}
+
+	registers[words[0] >> 16] = answer;
+}
+
+/*
+ * TAG_TAKE: what an exception of the tag carries, into the registers; a
+ * script's tag takes the value itself.  The exception is read before anything
+ * is written, for the first reference may land in its register, and nothing
+ * allocates.  Returns 0, or EINVAL for what is not of the tag.
+ */
+static int
+host_tag_take(
+	const struct wasm_instance *instance,
+	const uint32_t *words,
+	uint64_t *registers)
+{
+	const struct wasm_tag_body *tag;
+	struct wasm_exception *exception;
+	const uint64_t *numbers;
+	const vm_value *carried;
+	vm_value tag_value;
+	vm_value value;
+	uint32_t first;
+	uint32_t first_reference;
+	uint32_t index;
+
+	/* The tag, whose counts the instruction's must be. */
+	tag_value = instance->tag_values[words[3]];
+	tag = wasm_tag_of(tag_value);
+	if (tag == NULL || (words[1] & 0xFFFFU) != tag->numbers || (words[1] >> 16) != tag->references)
+		return EINVAL;
+	value = registers[words[2] >> 16];
+	first_reference = words[2] & 0xFFFFU;
+
+	/* A script's tag carries the value, a caught null as null. */
+	if (tag->script != 0U) {
+		if (value == VM_VALUE_EMPTY)
+			value = VM_VALUE_NULL;
+		registers[first_reference] = value;
+		return 0;
+	}
+
+	/* The exception, which is of the tag. */
+	exception = wasm_exception_of_object(value);
+	if (exception == NULL || exception->tag != tag_value)
+		return EINVAL;
+
+	/* The numbers, then the references. */
+	numbers = wasm_exception_numbers(exception);
+	first = words[0] >> 16;
+	for (index = 0U; index < exception->numbers; index++)
+		registers[first + index] = numbers[index];
+	carried = wasm_exception_references(exception);
+	for (index = 0U; index < exception->references; index++)
+		registers[first_reference + index] = carried[index];
+
+	/* Succeeded: the registers hold what it carried. */
 	return 0;
 }
 

@@ -79,7 +79,13 @@ where
 .I N
 is the time since the kernel's clock started, in milliseconds, so that a
 reader of the log can see where a boot spends its time.
-The line is logged whether the log is quiet or not.
+The line is a diagnostic record of the class
+.BR boot :
+it is kept in the log whether the log is quiet or not, and drawn on the
+console only with
+.B kmsg.debug=boot
+or
+.BR all .
 Before the clock runs,
 .I N
 is 0.

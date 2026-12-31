@@ -199,7 +199,7 @@ nvrtx_attach(
 	won = nvrtx_elect_won(&device.address);
 	if (won) {
 		device.elected = 1;
-		nvrtx_stage_mark("console done; %s elected: the firmware's picture is on no GPU a driver keeps", device.chip.name);
+		nvrtx_stage_note("console done; %s elected: the firmware's picture is on no GPU a driver keeps", device.chip.name);
 	}
 
 	choice = nvrtx_boot_choose(profile, device.gop_on_gpu, gsp_wanted, gsp_forced || won);
@@ -461,7 +461,7 @@ nvrtx_keep(
 	kern_thread_start_detached(thread);
 
 	/* Succeeded: the function is kept and the GSP boot runs in the background. */
-	nvrtx_stage_mark("console done; %s kept for the GSP boot", gpu->identity.chip.name);
+	nvrtx_stage_note("console done; %s kept for the GSP boot", gpu->identity.chip.name);
 	return 0;
 }
 

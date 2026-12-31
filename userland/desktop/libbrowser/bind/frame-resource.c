@@ -275,7 +275,59 @@ bind_frame_location(
 	struct wb_buffer *out)
 {
 	struct wb_buffer text;
-	struct net_url url;
+	int error;
+
+	/* A sandboxed frame's origin is opaque. */
+	if (part == BIND_LOCATION_ORIGIN && window->opaque)
+		return wb_buffer_append(out, "null", 4);
+
+	/* An about:blank or about:srcdoc frame has its parent's origin. */
+	if (part == BIND_LOCATION_ORIGIN && window->frame != NULL) {
+		struct bind_window *parent;
+		const char *shown;
+
+		wb_buffer_init(&text);
+		error = bind_document_url(window->document, 0, &text);
+		shown = error == 0 ? wb_buffer_string(&text) : "";
+		if (strncmp(shown, "about:srcdoc", 12) == 0 || strncmp(shown, "about:blank", 11) == 0) {
+			wb_buffer_release(&text);
+			parent = window->frame->node.document->view;
+			if (parent != NULL && !parent->detached) {
+				if (parent->owned)
+					return bind_frame_location(parent, part, out);
+				if (parent->host.location != NULL)
+					return parent->host.location(parent->host.context, part, out);
+			}
+			return 0;
+		}
+		wb_buffer_release(&text);
+	}
+
+	/* The document's URL, which the component is cut from. */
+	wb_buffer_init(&text);
+
+	/* Copy this Document's URL before parsing or selecting a location component. */
+	error = bind_document_url(window->document, 0, &text);
+	if (error == 0)
+		error = bind_location_text(wb_buffer_string(&text), part, out);
+	wb_buffer_release(&text);
+
+	/* The caller must not treat partial component text as a successful location. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the returned component describes this actual Document. */
+	return 0;
+}
+
+/* Appends one part (a BIND_LOCATION_) of an address. */
+int
+bind_location_text(
+	const char *url,
+	int part,
+	struct wb_buffer *out)
+{
+	struct net_url parsed;
 	int component;
 	int error;
 
@@ -310,58 +362,18 @@ bind_frame_location(
 		break;
 	}
 
-	/* A sandboxed frame's origin is opaque. */
-	if (part == BIND_LOCATION_ORIGIN && window->opaque)
-		return wb_buffer_append(out, "null", 4);
+	/* A zeroed URL can be released even when parsing it fails. */
+	memset(&parsed, 0, sizeof(parsed));
 
-	/* An about:blank or about:srcdoc frame has its parent's origin. */
-	if (part == BIND_LOCATION_ORIGIN && window->frame != NULL) {
-		struct bind_window *parent;
-		const char *shown;
-
-		wb_buffer_init(&text);
-		error = bind_document_url(window->document, 0, &text);
-		shown = error == 0 ? wb_buffer_string(&text) : "";
-		if (strncmp(shown, "about:srcdoc", 12) == 0 || strncmp(shown, "about:blank", 11) == 0) {
-			wb_buffer_release(&text);
-			parent = window->frame->node.document->view;
-			if (parent != NULL && !parent->detached) {
-				if (parent->owned)
-					return bind_frame_location(parent, part, out);
-				if (parent->host.location != NULL)
-					return parent->host.location(parent->host.context, part, out);
-			}
-			return 0;
-		}
-		wb_buffer_release(&text);
-	}
-
-	/* Prepare owned URL text separately from the independently released parsed record. */
-	wb_buffer_init(&text);
-
-	/* A zeroed URL can be released even when obtaining its source text fails. */
-	memset(&url, 0, sizeof(url));
-
-	/* Copy this Document's URL before parsing or selecting a location component. */
-	error = bind_document_url(window->document, 0, &text);
-
-	/* Parse only a complete source copy; a saved loaded owner needs no primary Page. */
+	/* The component of the address parsed. */
+	error = net_url_parse(url, strlen(url), NULL, &parsed);
 	if (error == 0)
-		error = net_url_parse(wb_buffer_string(&text), text.length, NULL, &url);
-
-	/* Append the requested component only when the complete URL parsed successfully. */
-	if (error == 0)
-		error = net_url_component(&url, component, out);
-
-	/* Both independent C records are released regardless of which operation failed. */
-	net_url_release(&url);
-	wb_buffer_release(&text);
-
-	/* The caller must not treat partial component text as a successful location. */
+		error = net_url_component(&parsed, component, out);
+	net_url_release(&parsed);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the returned component describes this actual Document. */
+	/* Succeeded: the part is appended. */
 	return 0;
 }
 

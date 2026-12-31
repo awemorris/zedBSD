@@ -437,7 +437,8 @@ choose_host_view(
 
 	/* Says which view the processor uses. */
 	if (bus->device.host_uncached)
-		kern_logf("ghci: host memory reached uncached (bus DMA %s)\n", coherent ? "coherent" : "not coherent");
+		kern_logf_debug(KERN_LOG_CLASS_GHCI,
+				"ghci: host memory reached uncached (bus DMA %s)\n", coherent ? "coherent" : "not coherent");
 }
 
 /* Reports whether bus mastering is on as the driver found the function: 1 when it is. */
@@ -502,7 +503,8 @@ interrupt_take(
 
 	/* Says when the GPU raises the INTx pin rather than a message. */
 	if (bus->irq.type == DRV_PCI_IRQ_INTX)
-		kern_logf("ghci: %s: interrupt on the INTx pin\n", device->name);
+		kern_logf_debug(KERN_LOG_CLASS_GHCI,
+				"ghci: %s: interrupt on the INTx pin\n", device->name);
 
 	/* Succeeded: the handler serves the GPU's interrupt. */
 	return 0;

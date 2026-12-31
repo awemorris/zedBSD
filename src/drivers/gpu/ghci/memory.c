@@ -551,11 +551,12 @@ ghci_memory_local_start(
 			error = local_reserve(device);
 		if (error == 0) {
 			device->local_ready = 1;
-			kern_logf("ghci: %s: discrete, %llu MiB of local memory at %llx%s\n",
-			    device->name,
-			    (unsigned long long)(device->caps.local_bytes >> 20),
-			    (unsigned long long)device->caps.local_base,
-			    walker ? "" : ", addressed physically");
+			kern_logf_debug(KERN_LOG_CLASS_GHCI,
+					"ghci: %s: discrete, %llu MiB of local memory at %llx%s\n",
+					device->name,
+					(unsigned long long)(device->caps.local_bytes >> 20),
+					(unsigned long long)device->caps.local_base,
+					walker ? "" : ", addressed physically");
 		} else {
 			kern_logf("ghci: %s: boot framebuffer not kept out (%d); local memory not used\n", device->name, error);
 			kern_free(device->local_extents);
@@ -840,10 +841,11 @@ boot_ranges(
 		boot_add(device, (uint32_t)fb_last, (uint32_t)(fw_last - fb_last));
 
 	/* Succeeded: the reservation is kept. */
-	kern_logf("ghci: %s: firmware VRAM at %llx (%u bytes) kept\n",
-	    device->name,
-	    (unsigned long long)device->caps.fw_base,
-	    (unsigned)length);
+	kern_logf_debug(KERN_LOG_CLASS_GHCI,
+			"ghci: %s: firmware VRAM at %llx (%u bytes) kept\n",
+			device->name,
+			(unsigned long long)device->caps.fw_base,
+			(unsigned)length);
 }
 
 /*

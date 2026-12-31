@@ -386,9 +386,10 @@ powervr_session_firmware_destroy(
 
 	/* Diagnostics: the session's firmware records go, which the firmware must no longer name. */
 	if (POWERVR_DEBUG)
-		kern_logf("powervr: session context 0x%x memory context 0x%x goes (render lost %u, session lost %u)\n",
-			  (unsigned)session->identity, (unsigned)powervr_object_address(&session->memory_context, 0),
-			  (unsigned)render->lost, (unsigned)session->lost);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: session context 0x%x memory context 0x%x goes (render lost %u, session lost %u)\n",
+				(unsigned)session->identity, (unsigned)powervr_object_address(&session->memory_context, 0),
+				(unsigned)render->lost, (unsigned)session->lost);
 
 	/* The render and transfer contexts first, with the memory the render's switch uses. */
 	powervr_render_context_destroy(render, session);
@@ -701,8 +702,9 @@ powervr_session_kick_render(
 			    trace_started - trace_last_kick >= trace_rate * TRACE_IDLE_MS / 1000U &&
 			    trace_idle_dumps < TRACE_IDLE_DUMPS) {
 				trace_idle_dumps++;
-				kern_logf("powervr: job trace: idle %llu ms before small job %llu\n",
-					  (unsigned long long)((trace_started - trace_last_kick) * 1000U / trace_rate), (unsigned long long)trace_small_jobs);
+				kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+						"powervr: job trace: idle %llu ms before small job %llu\n",
+						(unsigned long long)((trace_started - trace_last_kick) * 1000U / trace_rate), (unsigned long long)trace_small_jobs);
 				powervr_firmware_trace_mark(render->core);
 				trace_dumping = true;
 			}
@@ -811,7 +813,8 @@ powervr_session_kick_render(
 	if (POWERVR_JOB_TRACE) {
 		job_trace(render->core, context, marks, session->trace_pixels, trace_started);
 		if (trace_dumping) {
-			kern_logf("powervr: job trace: the firmware trace of small job %llu follows\n", (unsigned long long)trace_small_jobs);
+			kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+					"powervr: job trace: the firmware trace of small job %llu follows\n", (unsigned long long)trace_small_jobs);
 			powervr_firmware_trace_since_mark(render->core);
 			trace_dumping = false;
 		}
@@ -1811,9 +1814,10 @@ timing_report(
 
 		/* Its count, average and total. */
 		average = timing_us(timing_ticks[part]) / timing_count[part];
-		kern_logf("powervr: timing: %s: %llu, average %llu us, total %llu us, longest %llu us\n", names[part],
-			  (unsigned long long)timing_count[part], (unsigned long long)average,
-			  (unsigned long long)timing_us(timing_ticks[part]), (unsigned long long)timing_us(timing_most[part]));
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: timing: %s: %llu, average %llu us, total %llu us, longest %llu us\n", names[part],
+				(unsigned long long)timing_count[part], (unsigned long long)average,
+				(unsigned long long)timing_us(timing_ticks[part]), (unsigned long long)timing_us(timing_most[part]));
 		timing_ticks[part] = 0;
 		timing_count[part] = 0;
 		timing_most[part] = 0;
@@ -1827,9 +1831,10 @@ timing_report(
 		return;
 
 	/* The wakeups since the last report, then cleared for the next. */
-	kern_logf("powervr: timing: interrupts %llu, timeline waits %llu (%llu found after the guard), retires after the guard %llu\n",
-		  (unsigned long long)wake_interrupts, (unsigned long long)wake_waits,
-		  (unsigned long long)wake_waits_late, (unsigned long long)wake_retires_late);
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: timing: interrupts %llu, timeline waits %llu (%llu found after the guard), retires after the guard %llu\n",
+			(unsigned long long)wake_interrupts, (unsigned long long)wake_waits,
+			(unsigned long long)wake_waits_late, (unsigned long long)wake_retires_late);
 	wake_interrupts = 0;
 	wake_waits = 0;
 	wake_waits_late = 0;
@@ -3062,14 +3067,15 @@ describe_timelines(
 		waits = 0;
 		if (sequence->geometry_count != 0U && sequence->geometry_commands[0].type == POWERVR_CLIENT_FENCE_PARTIAL)
 			waits = sequence->geometry_commands[0].size / 8U;
-		kern_logf("powervr: reset timelines: geometry 0x%x at %u of %u, fragment 0x%x at %u of %u; the geometry waited for %u: 0x%x>=%u 0x%x>=%u 0x%x>=%u\n",
-			  (unsigned)powervr_object_address(&context->geometry.timeline, 0),
-			  (unsigned)powervr_object_get32(&context->geometry.timeline, POWERVR_SYNC_ADDRESS), (unsigned)context->geometry.submitted,
-			  (unsigned)powervr_object_address(&context->fragment.timeline, 0),
-			  (unsigned)powervr_object_get32(&context->fragment.timeline, POWERVR_SYNC_ADDRESS), (unsigned)context->fragment.submitted,
-			  waits, (unsigned)sequence->geometry_waits[0].address, (unsigned)sequence->geometry_waits[0].value,
-			  (unsigned)sequence->geometry_waits[1].address, (unsigned)sequence->geometry_waits[1].value,
-			  (unsigned)sequence->geometry_waits[2].address, (unsigned)sequence->geometry_waits[2].value);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: reset timelines: geometry 0x%x at %u of %u, fragment 0x%x at %u of %u; the geometry waited for %u: 0x%x>=%u 0x%x>=%u 0x%x>=%u\n",
+				(unsigned)powervr_object_address(&context->geometry.timeline, 0),
+				(unsigned)powervr_object_get32(&context->geometry.timeline, POWERVR_SYNC_ADDRESS), (unsigned)context->geometry.submitted,
+				(unsigned)powervr_object_address(&context->fragment.timeline, 0),
+				(unsigned)powervr_object_get32(&context->fragment.timeline, POWERVR_SYNC_ADDRESS), (unsigned)context->fragment.submitted,
+				waits, (unsigned)sequence->geometry_waits[0].address, (unsigned)sequence->geometry_waits[0].value,
+				(unsigned)sequence->geometry_waits[1].address, (unsigned)sequence->geometry_waits[1].value,
+				(unsigned)sequence->geometry_waits[2].address, (unsigned)sequence->geometry_waits[2].value);
 
 		/* The jobs around the value reached, the reset one among them (the newest job's note is not it when several were queued). */
 		powervr_session_describe_briefs(session, powervr_object_get32(&context->fragment.timeline, POWERVR_SYNC_ADDRESS));
@@ -3078,9 +3084,10 @@ describe_timelines(
 	/* The transfer context's timeline. */
 	transfer = session->transfer_context;
 	if (transfer != NULL) {
-		kern_logf("powervr: reset timelines: transfer 0x%x at %u of %u\n",
-			  (unsigned)powervr_object_address(&transfer->client.timeline, 0),
-			  (unsigned)powervr_object_get32(&transfer->client.timeline, POWERVR_SYNC_ADDRESS), (unsigned)transfer->client.submitted);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: reset timelines: transfer 0x%x at %u of %u\n",
+				(unsigned)powervr_object_address(&transfer->client.timeline, 0),
+				(unsigned)powervr_object_get32(&transfer->client.timeline, POWERVR_SYNC_ADDRESS), (unsigned)transfer->client.submitted);
 	}
 }
 
@@ -3325,21 +3332,23 @@ handle_notice(
 
 			/* The diagnostics: the target its newest render job kicked with, its buffers and its catalogues before the kick and now. */
 			if (POWERVR_DIAGNOSTICS && session->noted_target != NULL) {
-				kern_logf("powervr: noted target record 0x%x, data halves 0x%x 0x%x, session catalogue 0x%llx\n",
-					  (unsigned)powervr_target_record_address(session->noted_target),
-					  (unsigned)powervr_target_data_address(session->noted_target, 0),
-					  (unsigned)powervr_target_data_address(session->noted_target, 1),
-					  (unsigned long long)powervr_gpu_mmu_root(&session->mmu));
+				kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+						"powervr: noted target record 0x%x, data halves 0x%x 0x%x, session catalogue 0x%llx\n",
+						(unsigned)powervr_target_record_address(session->noted_target),
+						(unsigned)powervr_target_data_address(session->noted_target, 0),
+						(unsigned)powervr_target_data_address(session->noted_target, 1),
+						(unsigned long long)powervr_gpu_mmu_root(&session->mmu));
 				powervr_target_dump(session->noted_target);
 				powervr_target_catalogues(session->noted_target, session->noted_half, now_catalogues);
-				kern_logf("powervr: half %u catalogues before the kick: vce %llx %llx te %llx %llx alist %llx; now: vce %llx %llx te %llx %llx alist %llx\n",
-					  session->noted_half,
-					  (unsigned long long)session->noted_catalogues[0], (unsigned long long)session->noted_catalogues[1],
-					  (unsigned long long)session->noted_catalogues[4], (unsigned long long)session->noted_catalogues[5],
-					  (unsigned long long)session->noted_catalogues[8],
-					  (unsigned long long)now_catalogues[0], (unsigned long long)now_catalogues[1],
-					  (unsigned long long)now_catalogues[4], (unsigned long long)now_catalogues[5],
-					  (unsigned long long)now_catalogues[8]);
+				kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+						"powervr: half %u catalogues before the kick: vce %llx %llx te %llx %llx alist %llx; now: vce %llx %llx te %llx %llx alist %llx\n",
+						session->noted_half,
+						(unsigned long long)session->noted_catalogues[0], (unsigned long long)session->noted_catalogues[1],
+						(unsigned long long)session->noted_catalogues[4], (unsigned long long)session->noted_catalogues[5],
+						(unsigned long long)session->noted_catalogues[8],
+						(unsigned long long)now_catalogues[0], (unsigned long long)now_catalogues[1],
+						(unsigned long long)now_catalogues[4], (unsigned long long)now_catalogues[5],
+						(unsigned long long)now_catalogues[8]);
 			}
 			if (powervr_hwr_dump != NULL)
 				powervr_hwr_dump(render->core, kind == POWERVR_CONTEXT_RENDER ? &session->render_context->record :
@@ -3615,7 +3624,8 @@ job_trace(
 		/* Out of time: not counted (a dumped job says so). */
 		if (now >= limit) {
 			if (trace_dumping)
-				kern_logf("powervr: job trace: this job did not end in %u ms (ta %s)\n", TRACE_SPIN_MS, geometry_done ? "done" : "not done");
+				kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+						"powervr: job trace: this job did not end in %u ms (ta %s)\n", TRACE_SPIN_MS, geometry_done ? "done" : "not done");
 			return;
 		}
 	}
@@ -3629,9 +3639,10 @@ job_trace(
 
 	/* A job whose firmware trace is dumped says its own times too. */
 	if (trace_dumping) {
-		kern_logf("powervr: job trace: this job sent %llu us, ta %llu us, 3d %llu us\n",
-			  (unsigned long long)(times[0] * 1000000U / rate), (unsigned long long)(times[1] * 1000000U / rate),
-			  (unsigned long long)(times[2] * 1000000U / rate));
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: job trace: this job sent %llu us, ta %llu us, 3d %llu us\n",
+				(unsigned long long)(times[0] * 1000000U / rate), (unsigned long long)(times[1] * 1000000U / rate),
+				(unsigned long long)(times[2] * 1000000U / rate));
 	}
 	for (part = 0; part < TRACE_PARTS; part++) {
 		trace_sums[size][part] += times[part];
@@ -3672,10 +3683,11 @@ job_trace_report(
 			trace_sums[size][part] = 0;
 			trace_most[size][part] = 0;
 		}
-		kern_logf("powervr: job trace: %s %llu jobs, average sent %llu us, ta %llu us, 3d %llu us (most %llu, %llu, %llu)\n",
-			  sizes[size], (unsigned long long)trace_jobs[size],
-			  (unsigned long long)average[0], (unsigned long long)average[1], (unsigned long long)average[2],
-			  (unsigned long long)most[0], (unsigned long long)most[1], (unsigned long long)most[2]);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: job trace: %s %llu jobs, average sent %llu us, ta %llu us, 3d %llu us (most %llu, %llu, %llu)\n",
+				sizes[size], (unsigned long long)trace_jobs[size],
+				(unsigned long long)average[0], (unsigned long long)average[1], (unsigned long long)average[2],
+				(unsigned long long)most[0], (unsigned long long)most[1], (unsigned long long)most[2]);
 		trace_jobs[size] = 0;
 	}
 }
@@ -3686,14 +3698,16 @@ register_log(
 	struct powervr_core *core)
 {
 	/* The clocks, the system level cache, the bus and the MIPS wrapper. */
-	kern_logf("powervr: registers: CLK_CTRL 0x%016llx CLK_STATUS 0x%016llx CLK_CTRL2 0x%016llx SLC_CTRL_MISC 0x%016llx SLC_CTRL_BYPASS 0x%016llx AXI_ACE_LITE 0x%016llx MIPS_WRAPPER 0x%016llx\n",
-		  (unsigned long long)powervr_read64(core, 0x0000U), (unsigned long long)powervr_read64(core, 0x0008U),
-		  (unsigned long long)powervr_read64(core, 0xd200U), (unsigned long long)powervr_read64(core, 0x3800U),
-		  (unsigned long long)powervr_read64(core, 0x3828U), (unsigned long long)powervr_read64(core, 0x38c0U),
-		  (unsigned long long)powervr_read64(core, 0x0810U));
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: registers: CLK_CTRL 0x%016llx CLK_STATUS 0x%016llx CLK_CTRL2 0x%016llx SLC_CTRL_MISC 0x%016llx SLC_CTRL_BYPASS 0x%016llx AXI_ACE_LITE 0x%016llx MIPS_WRAPPER 0x%016llx\n",
+			(unsigned long long)powervr_read64(core, 0x0000U), (unsigned long long)powervr_read64(core, 0x0008U),
+			(unsigned long long)powervr_read64(core, 0xd200U), (unsigned long long)powervr_read64(core, 0x3800U),
+			(unsigned long long)powervr_read64(core, 0x3828U), (unsigned long long)powervr_read64(core, 0x38c0U),
+			(unsigned long long)powervr_read64(core, 0x0810U));
 
 	/* The bus interface, the ISP and the multicore controls. */
-	kern_logf("powervr: registers: BIF_CTRL 0x%08x ISP_RENDER 0x%08x ISP_CTL 0x%08x MULTICORE_FRAGMENT 0x%08x MULTICORE_GEOMETRY 0x%08x MULTICORE_COMPUTE 0x%08x\n",
-		  (unsigned)powervr_read32(core, 0x12a8U), (unsigned)powervr_read32(core, 0x0f08U), (unsigned)powervr_read32(core, 0x0f38U),
-		  (unsigned)powervr_read32(core, 0xf310U), (unsigned)powervr_read32(core, 0xf320U), (unsigned)powervr_read32(core, 0xf330U));
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: registers: BIF_CTRL 0x%08x ISP_RENDER 0x%08x ISP_CTL 0x%08x MULTICORE_FRAGMENT 0x%08x MULTICORE_GEOMETRY 0x%08x MULTICORE_COMPUTE 0x%08x\n",
+			(unsigned)powervr_read32(core, 0x12a8U), (unsigned)powervr_read32(core, 0x0f08U), (unsigned)powervr_read32(core, 0x0f38U),
+			(unsigned)powervr_read32(core, 0xf310U), (unsigned)powervr_read32(core, 0xf320U), (unsigned)powervr_read32(core, 0xf330U));
 }

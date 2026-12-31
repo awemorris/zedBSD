@@ -1651,10 +1651,11 @@ ghci_vm_mmu_start(
 	}
 
 	/* Succeeded: the MMU is on, with session 0's table. */
-	kern_logf("ghci: %s: MMU on (initial table %u bytes, tables %u bytes)\n",
-	    device->name,
-	    (unsigned)device->root_bytes,
-	    (unsigned)device->table_bytes);
+	kern_logf_debug(KERN_LOG_CLASS_GHCI,
+			"ghci: %s: MMU on (initial table %u bytes, tables %u bytes)\n",
+			device->name,
+			(unsigned)device->root_bytes,
+			(unsigned)device->table_bytes);
 	return 0;
 }
 

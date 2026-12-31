@@ -154,13 +154,24 @@ powervr_coherency_check(
 	}
 
 	/* Reports the outcome on one line; the sharing stays as it is whatever it says. */
-	kern_logf("powervr: coherency (firmware writes): %s, control %s, %u/%u rounds, %llu stale, %llu missing\n",
-		  verdict,
-		  control_word,
-		  counts.rounds_matched,
-		  (unsigned)CHECK_ROUNDS,
-		  (unsigned long long)counts.stale,
-		  (unsigned long long)counts.unwritten);
+	if (counts.unwritten == 0U && counts.rounds_matched == CHECK_ROUNDS && control == CONTROL_OK) {
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: coherency (firmware writes): %s, control %s, %u/%u rounds, %llu stale, %llu missing\n",
+				verdict,
+				control_word,
+				counts.rounds_matched,
+				(unsigned)CHECK_ROUNDS,
+				(unsigned long long)counts.stale,
+				(unsigned long long)counts.unwritten);
+	} else {
+		kern_logf("powervr: coherency (firmware writes): %s, control %s, %u/%u rounds, %llu stale, %llu missing\n",
+			  verdict,
+			  control_word,
+			  counts.rounds_matched,
+			  (unsigned)CHECK_ROUNDS,
+			  (unsigned long long)counts.stale,
+			  (unsigned long long)counts.unwritten);
+	}
 }
 
 /* Takes the run, its uncached alias, its cached view, and maps it for the firmware. */

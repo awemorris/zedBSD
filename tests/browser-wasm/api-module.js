@@ -262,6 +262,23 @@ var full = module(
 	is(17, 'none', W.Module.imports(new W.Module(empty)).length, 0);
 })();
 
+// A module's tags, imported and defined.
+(function () {
+	var tagged = module(
+		section(1, list([[0x60, 1, 0x7f, 0]])),
+		section(2, list([text('m').concat(text('t'), [4, 0, 0])])),
+		section(13, list([[0, 0]])),
+		section(7, list([text('t').concat([4, 0]), text('u').concat([4, 1])]))
+	);
+	var made = new W.Module(tagged);
+	is(16, 'tags', W.Module.exports(made).map(function (e) { return e.name + ':' + e.kind; }).join(), 't:tag,u:tag');
+	is(17, 'a tag imported', JSON.stringify(W.Module.imports(made)), '[{"module":"m","name":"t","kind":"tag"}]');
+	is(20, 'a module of tags', W.validate(tagged), true);
+	var result = module(section(1, list([[0x60, 0, 1, 0x7f]])), section(13, list([[0, 0]])));
+	is(20, 'a tag of a type with a result', W.validate(result), false);
+	throws(20, 'compiled, a tag of a type with a result', function () { new W.Module(result); }, W.CompileError);
+})();
+
 // Custom sections.
 (function () {
 	var bytes = module(

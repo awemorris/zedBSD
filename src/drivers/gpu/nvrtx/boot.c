@@ -324,7 +324,7 @@ nvrtx_region_tear_down(
 		return 0;
 
 	/* Runs FWSEC's SB command and reads its result. */
-	nvrtx_stage_mark("unload begin: FWSEC-SB");
+	nvrtx_stage_note("unload begin: FWSEC-SB");
 	error = nvrtx_fwsec_run(gpu, &gpu->memory.fwsec_sb);
 	if (error == ETIMEDOUT)
 		return error;
@@ -334,7 +334,7 @@ nvrtx_region_tear_down(
 		nvrtx_stage_mark("unload FWSEC-SB error %d result %04x", error, (unsigned)result);
 
 	/* Runs booter_unload with the plain-unload arguments. */
-	nvrtx_stage_mark("unload booter_unload");
+	nvrtx_stage_note("unload booter_unload");
 	error = nvrtx_booter_run(gpu, &gpu->unload, BOOT_UNLOAD_ARGUMENT, BOOT_UNLOAD_ARGUMENT);
 	if (error == ETIMEDOUT)
 		return error;
@@ -347,7 +347,7 @@ nvrtx_region_tear_down(
 	}
 
 	/* Succeeded: the region is torn down. */
-	nvrtx_stage_mark("unload ok: region torn down");
+	nvrtx_stage_note("unload ok: region torn down");
 	return 0;
 }
 
