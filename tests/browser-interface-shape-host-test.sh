@@ -26,7 +26,7 @@ cat > "$work/test.html" <<'HTML'
 var OWN = Object.prototype.hasOwnProperty, operations = 0, interfaces = 0, page = {}, constructed;
 // webkitURL is another name of the URL interface.
 var KNOWN = /^window\.webkitURL /;
-['OWN', 'operations', 'interfaces', 'page', 'KNOWN', 'constructed', 'kept', 'weak', 'check', 'members', 'hidden'].forEach(function (name) { page[name] = 1; });
+['OWN', 'operations', 'interfaces', 'page', 'KNOWN', 'constructed', 'kept', 'weak', 'check', 'members', 'hidden', 'getter'].forEach(function (name) { page[name] = 1; });
 function check(label, ok) { if (!ok && !KNOWN.test(label)) console.log('FAIL ' + label); return ok; }
 // The names that start with _ are the prelude's own; Object's (__proto__, __defineGetter__ and the rest) are ECMAScript's.
 function hidden(owner, object) {
@@ -106,6 +106,22 @@ location.hash = 'probe';
 check('location.hash is set', location.hash === '#probe' && location.href.slice(-6) === '#probe');
 var frame = document.documentElement.appendChild(document.createElement('iframe'));
 check('a frame\'s location', OWN.call(frame.contentWindow.location, 'href') && !OWN.call(frame.contentWindow.Location.prototype, 'href'));
+// A member of one window's interface works on the object of another window, and on no other object.
+function getter(owner, name) { return Object.getOwnPropertyDescriptor(owner.prototype, name).get; }
+var other = frame.contentWindow, address = new URL('https://host.test/a?b=1'), query = new URLSearchParams('c=2'), stop = new AbortController();
+check('another window reads a URL', getter(other.URL, 'href').call(address) === 'https://host.test/a?b=1' && other.URLSearchParams.prototype.get.call(query, 'c') === '2');
+check('another window reads a controller', getter(other.AbortController, 'signal').call(stop) === stop.signal && getter(AbortController, 'signal').call(new other.AbortController()) instanceof other.AbortSignal);
+address.searchParams.set('b', '3');
+check('a URL follows its parameters', address.search === '?b=3' && address.searchParams === address.searchParams);
+[['URL', function () { getter(URL, 'href').call(Object.create(URL.prototype)); }],
+ ['URLSearchParams', function () { URLSearchParams.prototype.append.call({}, 'a', 'b'); }],
+ ['AbortController', function () { AbortController.prototype.abort.call(Object.create(AbortController.prototype)); }]].forEach(function (entry) {
+	try { entry[1](); constructed = 'made'; } catch (error) { constructed = error.name; }
+	check('no ' + entry[0] + ': ' + constructed, constructed === 'TypeError');
+});
+var task = new TaskController();
+task.abort('done');
+check('a TaskController aborts its signal', task.signal.aborted && task.signal.reason === 'done' && task.signal instanceof TaskSignal);
 var heard = 0;
 navigator.clipboard.addEventListener('probe', function () { heard++; });
 navigator.clipboard.dispatchEvent(new Event('probe'));
@@ -236,10 +252,10 @@ check('supportedEntryTypes', PerformanceObserver.supportedEntryTypes.indexOf('ma
 		XMLHttpRequest: '_state _method _url _blob _async _headers _status _statusText _body _textCache _textEncoding _responseCache _responseHeaders ' +
 			'_responseUrl _responseType _timeout _withCredentials _id _sent _timer _mime _headed _chunks _received _contentLength _lastBeat _told _upload ' +
 			'_uploadLength _uploadTold _uploadBeat',
-		FormData: '_entries', Headers: '_list _index _guard', URL: '_r _sp', URLSearchParams: '_l _u', SearchParamsOfURL: '_l _u',
+		FormData: '_entries', Headers: '_list _index _guard',
 		Request: '_url _blob _method _headers _body _used _stream _owned _cloned _abort _credentials _mode _cache _integrity _redirect _referrer _referrerPolicy _signal _keepalive',
 		Response: '_body _used _stream _owned _cloned _abort _live _status _statusText _headers _url _redirected _type',
-		Blob: '_bytes _type', File: '_bytes _type _name _modified _path', FileReader: '_state _result _error _run', AbortController: '_s', TaskController: '_s',
+		Blob: '_bytes _type', File: '_bytes _type _name _modified _path', FileReader: '_state _result _error _run',
 		AnimationEvent: '_name _elapsed _pseudo', TransitionEvent: '_property _elapsed _pseudo', FormDataEvent: '_formData',
 		Animation: animation, ElementAnimate: animation, KeyframeEffect: '_target _keyframes _named _timing _composite _pseudo _anim',
 		DocumentTimeline: '_origin', Timeline: '_origin',
