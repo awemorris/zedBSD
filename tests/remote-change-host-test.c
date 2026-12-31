@@ -739,7 +739,7 @@ test_told_nothing(void)
 	CHECK(rf_changes_join(world.changes, NODE, &joined, &info, &descriptor) == 0);
 	spy_plan(0, 0, SPY_PASS, 0, 0);
 	(void)pthread_mutex_lock(&spy.lock);
-	spy.write_delay_ms = 300;
+	spy.write_delay_ms = 900;
 	(void)pthread_mutex_unlock(&spy.lock);
 	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
 	wait_calls(SPY_WRITE, 1);
@@ -779,7 +779,7 @@ test_told_waiting(void)
 	content_open(&world, "b.txt", &other);
 	spy_plan(0, 0, SPY_PASS, 0, 0);
 	(void)pthread_mutex_lock(&spy.lock);
-	spy.write_delay_ms = 300;
+	spy.write_delay_ms = 900;
 	(void)pthread_mutex_unlock(&spy.lock);
 	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
 	wait_calls(SPY_WRITE, 2);
@@ -5702,6 +5702,53 @@ test_halt_silent(void)
 }
 
 /*
+ * Waits until newer has taken the handle and no sender has it or the older one
+ * it holds, then keeps both from the senders, and notes that handle.  1 when
+ * done; 0 when it did not happen in time.
+ */
+static int
+keep_from_senders(
+	struct world *world,
+	struct rf_change *newer)
+{
+	int64_t until;
+	int done;
+
+	until = now_ms() + LONG_MS;
+	for (;;) {
+		(void)pthread_mutex_lock(&world->changes->lock);
+		done = newer->file != NULL && newer->busy == 0 && newer->over != NULL && newer->over->busy == 0;
+		if (done != 0) {
+			newer->wanted++;
+			newer->over->wanted++;
+			(void)pthread_mutex_lock(&spy.lock);
+			spy.watched = newer->file;
+			(void)pthread_mutex_unlock(&spy.lock);
+		}
+		(void)pthread_mutex_unlock(&world->changes->lock);
+		if (done != 0 || now_ms() >= until)
+			return done;
+		pause_ms(2);
+	}
+}
+
+/* Gives the senders back what keep_from_senders held; the test holds no other. */
+static void
+let_go_to_senders(
+	struct world *world)
+{
+	struct rf_change *change;
+
+	(void)pthread_mutex_lock(&world->changes->lock);
+	for (change = world->changes->list; change != NULL; change = change->next) {
+		if (change->wanted != 0)
+			change->wanted--;
+	}
+	(void)pthread_cond_broadcast(&world->changes->wake);
+	(void)pthread_mutex_unlock(&world->changes->lock);
+}
+
+/*
  * A truncating open that took the older one's handle, to send for an fsync,
  * and then is thrown away as unused: the older one goes on and knows its own
  * writing, whether the handle was closed (silent 0) or not yet (silent 1).
@@ -5757,18 +5804,18 @@ test_unused_takes_over(void)
 			CHECK(result_wait(&result, LONG_MS) == EACCES);
 			CHECK(spy_calls(SPY_CLOSE_FILE) >= 1U);
 		} else {
-			pause_ms(500);
-
-			/* The newer one still has the handle, not closed. */
+			/*
+			 * The newer one still has the handle, not closed.  Both are
+			 * kept from the senders until the newer one is thrown away: a
+			 * round that only looks at the silent server would otherwise
+			 * now and then be under way just then.
+			 */
+			CHECK(keep_from_senders(&world, newer));
 			CHECK(spy_calls(SPY_CLOSE_FILE) == closes);
-			(void)pthread_mutex_lock(&world.changes->lock);
-			CHECK(newer->file != NULL && newer->busy == 0);
-			(void)pthread_mutex_lock(&spy.lock);
-			spy.watched = newer->file;
-			(void)pthread_mutex_unlock(&spy.lock);
-			(void)pthread_mutex_unlock(&world.changes->lock);
 		}
 		rf_changes_leave(world.changes, newer, RF_CHANGE_UNUSED, NULL, NULL);
+		if (silent != 0)
+			let_go_to_senders(&world);
 		CHECK(result_wait(&result, LONG_MS) == (silent == 0 ? EACCES : EIO));
 		if (silent != 0) {
 			rf_fake_stall(world.host, 0);
