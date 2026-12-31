@@ -14,6 +14,7 @@ MAILSYNC_SOURCES := \
 	userland/desktop/mailsync/main.c \
 	userland/desktop/mailsync/round.c \
 	userland/desktop/mailsync/fetch.c \
+	userland/desktop/mailsync/tidy.c \
 	userland/desktop/mailsync/services.c \
 	userland/desktop/mailsync/keep.c \
 	userland/desktop/mailsync/arrive.c \
