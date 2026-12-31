@@ -149,6 +149,7 @@ video_visitor(
 	if (error != 0)
 		return -error;
 
+	/* Succeeded: the output is counted and the walk goes on. */
 	video_output_count++;
 	return 0;
 }
