@@ -550,6 +550,8 @@ css_intern_mark_style(
 		intern_mark(table, INTERN_OFFSET_PATH, style->offset_path, 1);
 		if (style->offset_path->kind == CSS_OFFSET_PATH_DATA && style->offset_path->data != NULL)
 			intern_mark(table, INTERN_OFFSET_DATA, style->offset_path->data, (int)(strlen(style->offset_path->data) + 1U));
+		if (style->offset_path->kind == CSS_OFFSET_SHAPE)
+			intern_mark_shape(table, style->offset_path->shape);
 	}
 }
 
