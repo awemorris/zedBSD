@@ -4285,6 +4285,7 @@ web_audio_activated(
 {
 	struct bind_window *window;
 	int activated;
+	int touched;
 
 	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
@@ -4294,7 +4295,8 @@ web_audio_activated(
 	wb_once_run(&web_audio_autoplay_once, web_audio_autoplay_read, NULL);
 	window = bind_window_of(realm);
 	activated = web_audio_autoplay;
-	if (window != NULL && window->activated)
+	touched = bind_window_activated(window);
+	if (touched)
 		activated = 1;
 
 	/* Succeeded: the answer. */
