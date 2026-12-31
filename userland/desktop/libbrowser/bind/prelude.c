@@ -3010,7 +3010,10 @@ prelude_press_extends(
 	return 0;
 }
 
-/* caretRect(node, offset): the caret's [x, y, height] in the viewport at a boundary point, or null when the page has none. */
+/*
+ * caretRect(node, offset): the caret's [x, y, height, width] in the viewport at a boundary point, or null when the
+ * page has none.  In a vertical line the caret lies across it, with a width and no height.
+ */
 static int
 prelude_caret_rect(
 	struct vm_realm *realm,
@@ -3026,7 +3029,7 @@ prelude_caret_rect(
 	double scroll_x;
 	double scroll_y;
 	double offset;
-	double part[3];
+	double part[4];
 	int index;
 	struct vm_object *made;
 	int status;
@@ -3052,11 +3055,12 @@ prelude_caret_rect(
 	part[0] = rect.x - scroll_x;
 	part[1] = rect.y - scroll_y;
 	part[2] = rect.height;
+	part[3] = rect.width;
 	status = bind_array_create(realm, &made);
 	if (status != 0)
 		return status;
 	array = vm_value_cell(made);
-	for (index = 0; index < 3; index++) {
+	for (index = 0; index < 4; index++) {
 		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(index), vm_value_number(part[index]), VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			return status;
