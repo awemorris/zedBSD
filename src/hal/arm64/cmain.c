@@ -92,6 +92,8 @@ arm64_cmain(
 	/* Brings up the framebuffer console, or stays on the UART without one. */
 	framebuffer = arm64_bsp_framebuffer_init();
 	if (framebuffer == 0) {
+		/* A quiet start keeps the screen black from here on. */
+		arm64_cons_attach_screen();
 		hal_puts("hal: framebuffer is ready\n");
 		arm64_framebuffer_describe();
 		arm64_led_stage(3);
