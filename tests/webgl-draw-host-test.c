@@ -38,6 +38,14 @@
 #define MANY_VERTICES		3000000
 #define MANY_DRAWS		20
 
+/* The vertices of the arrays that are spread, and the draws of three of them. */
+#define SPREAD_VERTICES		2000000
+#define SPREAD_DRAWS		12U
+
+/* The vertices of a small mesh, and the draws of it. */
+#define SMALL_VERTICES		36
+#define SMALL_DRAWS		30000U
+
 /* The side of the canvas of the draws of much work, and how often it is drawn whole. */
 #define LARGE_SIDE		1024U
 #define LARGE_DRAWS		1000U
@@ -139,6 +147,9 @@ static void test_divisors(struct gpu_share *share);
 static void test_stencil(struct gpu_share *share);
 static void test_discard(struct gpu_share *share);
 static void test_submit(struct gpu_share *share);
+static uint64_t draw_spent(struct webgl_context *context, GLint first, GLsizei count);
+static void test_spread(struct gpu_share *share);
+static void test_many_draws(struct gpu_share *share);
 static void test_work(struct gpu_share *share);
 static void test_large_bytes(struct gpu_share *share);
 static void test_lost(struct gpu_share *share);
@@ -286,6 +297,8 @@ main(
 	test_stencil(share);
 	test_discard(share);
 	test_submit(share);
+	test_spread(share);
+	test_many_draws(share);
 	test_work(share);
 	test_large_bytes(share);
 	test_lost(share);
@@ -1727,6 +1740,117 @@ test_submit(
 	begin(&page);
 	webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
 	check(drew_green(&page), "a draw after the submits");
+	page_close(&page);
+}
+
+/* What a draw of arrays adds to the bytes the recording holds, from an empty one. */
+static uint64_t
+draw_spent(
+	struct webgl_context *context,
+	GLint first,
+	GLsizei count)
+{
+	context->spent = 0U;
+	webgl_draw_arrays(context, GL_TRIANGLES, first, count);
+
+	/* Succeeded: the estimate. */
+	return context->spent;
+}
+
+/*
+ * An array that OpenGL ES may spread into its stream is counted by the
+ * elements the draw reaches, however few it draws; one of 32-bit floats is
+ * not.  Such draws without a present submit the recording.
+ */
+static void
+test_spread(
+	struct gpu_share *share)
+{
+	static const uint32_t far[3] = { 0U, 1U, SPREAD_VERTICES - 1U };
+	struct page page;
+	uint64_t plain;
+	uint64_t spent;
+	uint64_t before;
+	unsigned submits;
+	unsigned draw;
+	int error;
+
+	error = page_open(share, 2U, 0, &page);
+	if (error != 0)
+		return;
+	(void)program_tint(page.context);
+
+	/* Two arrays of floats: the same for three vertices anywhere. */
+	(void)array_make(page.context, 0U, 2, GL_FLOAT, 0, 0, NULL, (size_t)SPREAD_VERTICES * 8U);
+	(void)array_make(page.context, 1U, 4, GL_FLOAT, 0, 0, NULL, (size_t)SPREAD_VERTICES * 16U);
+	plain = draw_spent(page.context, 0, 3);
+	spent = draw_spent(page.context, SPREAD_VERTICES - 3, 3);
+	check(plain != 0U && spent == plain, "arrays of floats count no elements");
+
+	/* A tint of three bytes: every element up to the last vertex. */
+	(void)array_make(page.context, 1U, 3, GL_UNSIGNED_BYTE, 0, 0, NULL, (size_t)SPREAD_VERTICES * 3U);
+	spent = draw_spent(page.context, 0, 3);
+	check(spent == plain + 3U * 16U, "three elements of bytes");
+	spent = draw_spent(page.context, SPREAD_VERTICES - 3, 3);
+	check(spent == plain + (uint64_t)SPREAD_VERTICES * 16U, "the elements before the first vertex");
+
+	/* The largest index says how many. */
+	(void)elements_make(page.context, far, sizeof(far));
+	page.context->spent = 0U;
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_INT, 0);
+	check(page.context->spent == plain + (uint64_t)SPREAD_VERTICES * 16U, "the elements up to the largest index");
+
+	/* With a divisor of 1 or more, one an instance. */
+	webgl_vertex_attrib_divisor(page.context, 1U, 1U);
+	page.context->spent = 0U;
+	webgl_draw_arrays_instanced(page.context, GL_TRIANGLES, SPREAD_VERTICES - 3, 3, 5);
+	check(page.context->spent == plain + 5U * 16U, "an element an instance");
+	webgl_vertex_attrib_divisor(page.context, 1U, 0U);
+
+	/* Draws of three vertices without a present. */
+	page.context->spent = 0U;
+	submits = 0U;
+	for (draw = 0U; draw < SPREAD_DRAWS; draw++) {
+		before = page.context->spent;
+		webgl_draw_arrays(page.context, GL_TRIANGLES, SPREAD_VERTICES - 3, 3);
+		if (page.context->spent < before)
+			submits++;
+	}
+	check(submits >= 2U, "draws that spread much submit the recording");
+	check(webgl_get_error(page.context) == GL_NO_ERROR, "the spread draws run without an error");
+	page_close(&page);
+}
+
+/* Tens of thousands of draws of small meshes, floats and normalized bytes, are all taken, with few submits. */
+static void
+test_many_draws(
+	struct gpu_share *share)
+{
+	struct page page;
+	uint64_t before;
+	unsigned submits;
+	unsigned draw;
+	int error;
+
+	error = page_open(share, 1U, 0, &page);
+	if (error != 0)
+		return;
+	(void)program_tint(page.context);
+	(void)array_make(page.context, 0U, 2, GL_FLOAT, 0, 0, NULL, (size_t)SMALL_VERTICES * 8U);
+	(void)array_make(page.context, 1U, 4, GL_UNSIGNED_BYTE, 0, 0, NULL, (size_t)SMALL_VERTICES * 4U);
+
+	/* Each of the draws reaches OpenGL ES. */
+	page.calls = gles_draws;
+	submits = 0U;
+	for (draw = 0U; draw < SMALL_DRAWS; draw++) {
+		before = page.context->spent;
+		webgl_draw_arrays(page.context, GL_TRIANGLES, 0, SMALL_VERTICES);
+		if (page.context->spent < before)
+			submits++;
+	}
+	check(gles_draws == page.calls + SMALL_DRAWS, "every small draw is taken");
+	check(submits <= 2U, "the small draws submit seldom");
+	check(webgl_get_error(page.context) == GL_NO_ERROR, "the small draws run without an error");
 	page_close(&page);
 }
 

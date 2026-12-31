@@ -591,3 +591,144 @@ zbl6_framebuffer_geometry_check(
 	/* Succeeded: the HAL can map and draw the framebuffer. */
 	return ZBL6_FRAMEBUFFER_GEOMETRY_VALID;
 }
+
+/*
+ * Finds the loader's text screen record: at its offset in the bootstrap block,
+ * the UEFI loader's allocation that holds the bootstrap page tables, when that
+ * block reaches past the record and lies in the bootstrap's identity map.
+ */
+int
+zbl6_text_screen_address(
+	const struct zbl6_memory_handoff *memory,
+	const struct zbl6_boot_allocation *allocations,
+	uint64_t *address)
+{
+	const struct zbl6_boot_allocation *allocation;
+	uint64_t end;
+	uint32_t i;
+
+	/* Refuses a missing argument, a boot the UEFI loader did not make, or too many allocations. */
+	if (memory == NULL || allocations == NULL || address == NULL)
+		return 0;
+	if (memory->source != ZBL6_MEMORY_SOURCE_UEFI)
+		return 0;
+	if (memory->allocation_count > ZBL6_MAX_BOOT_ALLOCATIONS)
+		return 0;
+
+	/* The record ends this many bytes into the block. */
+	end = (uint64_t)ZBL6_TEXT_SCREEN_OFFSET + sizeof(struct zbl6_text_screen);
+
+	/* The bootstrap block is the one that holds the page tables the bootstrap runs on. */
+	for (i = 0; i < memory->allocation_count; i++) {
+		allocation = &allocations[i];
+		if (allocation->owner != ZBL6_BOOT_OWNER_BOOTSTRAP)
+			continue;
+		if (memory->bootstrap_cr3 < allocation->base)
+			continue;
+		if (memory->bootstrap_cr3 - allocation->base >= allocation->size)
+			continue;
+
+		/* A block too short for the record, or past what the bootstrap maps, holds none. */
+		if (allocation->size < end)
+			return 0;
+		if (allocation->base > ZBL6_BOOTSTRAP_LIMIT - end)
+			return 0;
+
+		*address = allocation->base + ZBL6_TEXT_SCREEN_OFFSET;
+
+		/* Succeeded: the record's place can be read whole. */
+		return 1;
+	}
+
+	/* No bootstrap block. */
+	return 0;
+}
+
+/*
+ * Checks every field of a copy of the text screen record against the
+ * framebuffer and the grid of the early console, and every character.  A
+ * record that fails is not used; nothing about it stops the boot.
+ */
+int
+zbl6_text_screen_valid(
+	const struct zbl6_text_screen *screen,
+	const struct zbl6_framebuffer *framebuffer,
+	const struct zbl6_text_grid *grid)
+{
+	const uint8_t *bytes;
+	uint8_t sum;
+	uint8_t character;
+	size_t index;
+	uint32_t row;
+	uint32_t column;
+
+	/* Refuses a missing argument. */
+	if (screen == NULL || framebuffer == NULL || grid == NULL)
+		return 0;
+
+	/* Refuses another record, version or size. */
+	if (screen->magic != ZBL6_TEXT_SCREEN_MAGIC)
+		return 0;
+	if (screen->version != ZBL6_TEXT_SCREEN_VERSION)
+		return 0;
+	if (screen->size != sizeof(*screen))
+		return 0;
+
+	/* Refuses a record whose bytes do not add up to zero. */
+	bytes = (const uint8_t *)screen;
+	sum = 0U;
+	for (index = 0; index < sizeof(*screen); index++)
+		sum = (uint8_t)(sum + bytes[index]);
+	if (sum != 0U)
+		return 0;
+
+	/* Refuses a screen drawn on another framebuffer. */
+	if (screen->framebuffer_base != framebuffer->physical_base)
+		return 0;
+	if (screen->width != framebuffer->width)
+		return 0;
+	if (screen->height != framebuffer->height)
+		return 0;
+	if (screen->stride != framebuffer->stride)
+		return 0;
+	if (screen->format != framebuffer->format)
+		return 0;
+
+	/* Refuses a grid the record cannot hold. */
+	if (grid->columns != ZBL6_TEXT_SCREEN_COLUMNS)
+		return 0;
+	if (grid->rows == 0U || grid->rows > ZBL6_TEXT_SCREEN_ROWS)
+		return 0;
+
+	/* Refuses another grid. */
+	if (screen->scale != grid->scale)
+		return 0;
+	if (screen->columns != grid->columns)
+		return 0;
+	if (screen->rows != grid->rows)
+		return 0;
+	if (screen->left != grid->left)
+		return 0;
+	if (screen->top != grid->top)
+		return 0;
+
+	/* Refuses a cursor outside the grid. */
+	if (screen->cursor_row >= grid->rows)
+		return 0;
+	if (screen->cursor_column >= grid->columns)
+		return 0;
+
+	/* Refuses a character the console does not draw. */
+	for (row = 0; row < ZBL6_TEXT_SCREEN_ROWS; row++) {
+		for (column = 0; column < ZBL6_TEXT_SCREEN_COLUMNS; column++) {
+			character = screen->text[row][column];
+			if (character == 0U)
+				continue;
+			if (character < 0x20U || character > 0x7eU)
+				return 0;
+		}
+	}
+
+	/* Succeeded: the record names what the early console draws. */
+	return 1;
+}
