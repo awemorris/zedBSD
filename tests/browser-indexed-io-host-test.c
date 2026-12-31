@@ -10,6 +10,10 @@
  * removes that wait for a flush and the reads, over the crash store and the
  * real storage queue (tests/browser-indexed-rig.h).
  *
+ * Built three times by tests/browser-indexed-io-host-test.sh: with ASan and
+ * UBSan, with INDEXED_TEST_ALLOC_HOOK and a wrapped allocator (every N-th
+ * allocation failing), and with TSan.
+ *
  * The expected orders, answers and timings are written here from the rules
  * of the layer, not taken from the code under test.
  */
@@ -45,6 +49,33 @@
 #define NAME_D		"a-00000000000000aa-00000000000000bb-1-4"
 #define NAME_E		"a-00000000000000aa-00000000000000bb-1-5"
 
+#ifdef INDEXED_TEST_ALLOC_HOOK
+extern void *__real_malloc(size_t size);
+extern void *__real_calloc(size_t nmemb, size_t size);
+extern void *__real_realloc(void *ptr, size_t size);
+extern void __real_free(void *ptr);
+
+/* The most allocations alive at once. */
+#define ALLOC_LIVE_MAX	65536U
+
+/*
+ * The wrapped allocator: the live pointers (to count leaks), the number of
+ * allocations since it was armed, and which one of them fails.  The queue's
+ * thread allocates too, so a mutex covers it all.
+ */
+static pthread_mutex_t alloc_lock = PTHREAD_MUTEX_INITIALIZER;
+static void *alloc_live[ALLOC_LIVE_MAX];
+static size_t alloc_live_count;
+static size_t alloc_calls;
+static size_t alloc_fail_at;
+static int alloc_fired;
+
+void *__wrap_malloc(size_t size);
+void *__wrap_calloc(size_t nmemb, size_t size);
+void *__wrap_realloc(void *ptr, size_t size);
+void __wrap_free(void *ptr);
+#endif
+
 /* What the done of a batch saw. */
 struct done_seen {
 	unsigned calls;
@@ -72,6 +103,7 @@ static int failing_list(void *context, unsigned space, int (*each)(void *each_co
 static void test_list_failure(void);
 static void test_queue_full(void);
 static void test_close(void);
+static void test_no_backend(void);
 static void make_record(struct wb_buffer *out, uint32_t kind, const char *body);
 static uint64_t record_sum(const struct wb_buffer *record);
 static void write_one(struct rig *rig, const char *name, enum wb_idb_result expected);
@@ -90,6 +122,17 @@ static uint64_t fnv_of_record(const unsigned char *bytes, size_t length);
 /* Records one check and names the failing line. */
 #define CHECK(ok) test_check((ok), #ok, __LINE__)
 
+#ifdef INDEXED_TEST_ALLOC_HOOK
+static int alloc_take(void);
+static void alloc_note(void *ptr);
+static void alloc_forget(void *ptr);
+static size_t alloc_live_now(void);
+static void alloc_arm(size_t fail_at);
+static void fill_buffer(struct wb_buffer *buffer, size_t length, unsigned char fill);
+static void alloc_scenario(size_t fail_at, int *fired);
+static void test_alloc_failures(void);
+#endif
+
 int
 main(void)
 {
@@ -102,6 +145,9 @@ main(void)
 		return 1;
 	}
 
+#ifdef INDEXED_TEST_ALLOC_HOOK
+	test_alloc_failures();
+#else
 	/* Batches, names and dispatch. */
 	test_batch_order();
 	test_batch_failure();
@@ -111,6 +157,7 @@ main(void)
 	test_list_failure();
 	test_queue_full();
 	test_close();
+	test_no_backend();
 
 	/* Waiting writes, removes that wait for a flush and the read-back. */
 	test_waiting_writes();
@@ -122,6 +169,7 @@ main(void)
 	test_read_names();
 	test_given_up();
 	test_given_up_others();
+#endif
 
 	/* Reports the counts; the last line says whether all passed. */
 	printf("checks=%u failures=%u\n", test_checks, test_failures);
@@ -642,6 +690,44 @@ test_list_failure(void)
 	wb_idb_io_close(io);
 	wb_storage_queue_close(queue);
 	wb_crash_store_destroy(store);
+}
+
+/* With no backend the done runs before the queue's call returns; what waits behind is still sent. */
+static void
+test_no_backend(void)
+{
+	struct wb_storage_queue *queue;
+	struct wb_idb_io *io;
+	struct done_seen seen;
+	struct wb_idb_batch *batch;
+	unsigned char bytes[16];
+	unsigned round;
+
+	/* A queue with nowhere to write, as without a profile. */
+	CHECK(wb_storage_queue_open(NULL, NULL, &queue) == 0);
+	CHECK(wb_idb_io_open(queue, NULL, &io) == WB_IDB_OK);
+
+	/* Three writes that do not fit the window together. */
+	memset(&seen, 0, sizeof(seen));
+	CHECK(wb_idb_batch_open(io, done_count, &seen, &batch) == WB_IDB_OK);
+	CHECK(batch_put(batch, NAME_A, 5 * MIB, 1) == WB_IDB_OK);
+	CHECK(batch_put(batch, NAME_B, 5 * MIB, 2) == WB_IDB_OK);
+	CHECK(batch_put(batch, NAME_C, 5 * MIB, 3) == WB_IDB_OK);
+	wb_idb_batch_close(batch);
+
+	/* Each pump sends the next of them. */
+	for (round = 0; round < 8; round++)
+		wb_idb_io_pump(io);
+	CHECK(seen.calls == 1);
+	CHECK(seen.result == WB_IDB_OK);
+	CHECK(wb_idb_io_waiting(io) == 0);
+
+	/* A write that must be done now comes back too. */
+	memset(bytes, 7, sizeof(bytes));
+	CHECK(wb_idb_io_write_now(io, NAME_D, bytes, sizeof(bytes)) == WB_IDB_OK);
+
+	wb_idb_io_close(io);
+	wb_storage_queue_close(queue);
 }
 
 /* A full queue is tried again and the write is not failed. */
@@ -1315,3 +1401,274 @@ test_given_up_others(void)
 		rig_close(&rig);
 	}
 }
+
+#ifdef INDEXED_TEST_ALLOC_HOOK
+/* Counts an allocation and tells whether it is the one that fails. */
+static int
+alloc_take(void)
+{
+	int fail;
+
+	/* One count for every thread. */
+	pthread_mutex_lock(&alloc_lock);
+
+	fail = 0;
+	if (alloc_fail_at != 0) {
+		alloc_calls++;
+		if (alloc_calls == alloc_fail_at) {
+			fail = 1;
+			alloc_fired = 1;
+		}
+	}
+
+	pthread_mutex_unlock(&alloc_lock);
+
+	return fail;
+}
+
+/* Remembers a live pointer. */
+static void
+alloc_note(
+	void *ptr)
+{
+	/* A null pointer is nothing. */
+	if (ptr == NULL)
+		return;
+	pthread_mutex_lock(&alloc_lock);
+
+	if (alloc_live_count < ALLOC_LIVE_MAX)
+		alloc_live[alloc_live_count++] = ptr;
+
+	pthread_mutex_unlock(&alloc_lock);
+}
+
+/* Forgets a freed pointer; one the wrapper never gave is left alone. */
+static void
+alloc_forget(
+	void *ptr)
+{
+	size_t i;
+
+	/* Finds it from the newest. */
+	if (ptr == NULL)
+		return;
+	pthread_mutex_lock(&alloc_lock);
+
+	for (i = alloc_live_count; i > 0; i--) {
+		if (alloc_live[i - 1U] == ptr) {
+			alloc_live[i - 1U] = alloc_live[--alloc_live_count];
+			break;
+		}
+	}
+
+	pthread_mutex_unlock(&alloc_lock);
+}
+
+void *
+__wrap_malloc(
+	size_t size)
+{
+	void *ptr;
+
+	if (alloc_take())
+		return NULL;
+	ptr = __real_malloc(size);
+	alloc_note(ptr);
+	return ptr;
+}
+
+void *
+__wrap_calloc(
+	size_t nmemb,
+	size_t size)
+{
+	void *ptr;
+
+	if (alloc_take())
+		return NULL;
+	ptr = __real_calloc(nmemb, size);
+	alloc_note(ptr);
+	return ptr;
+}
+
+void *
+__wrap_realloc(
+	void *old,
+	size_t size)
+{
+	void *ptr;
+
+	if (alloc_take())
+		return NULL;
+	alloc_forget(old);
+	ptr = __real_realloc(old, size);
+	alloc_note(ptr);
+	return ptr;
+}
+
+void
+__wrap_free(
+	void *ptr)
+{
+	alloc_forget(ptr);
+	__real_free(ptr);
+}
+
+/* The live allocations now. */
+static size_t
+alloc_live_now(void)
+{
+	size_t count;
+
+	pthread_mutex_lock(&alloc_lock);
+
+	count = alloc_live_count;
+
+	pthread_mutex_unlock(&alloc_lock);
+
+	return count;
+}
+
+/* Makes the fail_at-th allocation from now fail (0 for none). */
+static void
+alloc_arm(
+	size_t fail_at)
+{
+	pthread_mutex_lock(&alloc_lock);
+
+	alloc_calls = 0;
+	alloc_fail_at = fail_at;
+	alloc_fired = 0;
+
+	pthread_mutex_unlock(&alloc_lock);
+}
+
+/* Fills a buffer with length bytes of fill. */
+static void
+fill_buffer(
+	struct wb_buffer *buffer,
+	size_t length,
+	unsigned char fill)
+{
+	/* Before the failures are armed. */
+	wb_buffer_init(buffer);
+	CHECK(wb_buffer_reserve(buffer, length + 1U) == 0);
+	memset(buffer->data, fill, length);
+	buffer->length = length;
+}
+
+/* A run through the layer with one allocation failing. */
+static void
+alloc_scenario(
+	size_t fail_at,
+	int *fired)
+{
+	struct rig rig;
+	struct done_seen seen;
+	struct wb_idb_batch *batch;
+	struct wb_buffer record;
+	struct wb_buffer first;
+	struct wb_buffer large;
+	struct wb_buffer last;
+	enum wb_idb_read read;
+	int opened;
+	int all_added;
+	int error;
+	unsigned second;
+
+	/* The bench with two records. */
+	CHECK(rig_open(&rig) == 0);
+	put_record(&rig, NAME_A, WB_IDB_RECORD_LOG, "a");
+	put_record(&rig, NAME_CATALOGUE, WB_IDB_RECORD_CATALOGUE, "c");
+	make_record(&record, WB_IDB_RECORD_LOG, "e");
+	fill_buffer(&first, 100, 1);
+	fill_buffer(&large, 9 * MIB, 2);
+	fill_buffer(&last, 100, 3);
+	alloc_arm(fail_at);
+
+	/* A batch of writes, a window's worth and more. */
+	memset(&seen, 0, sizeof(seen));
+	opened = 0;
+	all_added = 0;
+	error = wb_idb_batch_open(rig.io, done_count, &seen, &batch);
+	if (error == WB_IDB_OK) {
+		opened = 1;
+		all_added = 1;
+		if (wb_idb_batch_write(batch, NAME_B, &first) != WB_IDB_OK)
+			all_added = 0;
+		if (wb_idb_batch_write(batch, NAME_C, &large) != WB_IDB_OK)
+			all_added = 0;
+		if (wb_idb_batch_write(batch, NAME_D, &last) != WB_IDB_OK)
+			all_added = 0;
+		if (wb_idb_batch_remove(batch, NAME_E) != WB_IDB_OK)
+			all_added = 0;
+		wb_idb_batch_close(batch);
+	}
+
+	/* The other ways of writing and removing. */
+	wb_idb_io_remove_later(rig.io, NAME_B);
+	(void)wb_idb_io_write_now(rig.io, NAME_E, record.data, record.length);
+	wb_idb_io_remove(rig.io, NAME_D);
+	rig_settle(&rig);
+	(void)wb_idb_io_placed(rig.io, NAME_B, 0, 0);
+
+	/* A record that exists is never absent or damaged for lack of memory. */
+	read = read_name(&rig, NAME_A);
+	CHECK(read == WB_IDB_FOUND || read == WB_IDB_UNKNOWN);
+	CHECK(wb_crash_store_read_fault(rig.store, NAME_A, EIO, 4) == 0);
+	read = read_name(&rig, NAME_A);
+	CHECK(read == WB_IDB_UNKNOWN || read == WB_IDB_FOUND);
+	for (second = 1; second <= 43; second++)
+		rig_advance(&rig, 1000);
+	read = read_name(&rig, NAME_A);
+	CHECK(read != WB_IDB_DAMAGED && read != WB_IDB_ABSENT);
+	rig_settle(&rig);
+
+	/* The done came once, and said OK only when everything was written. */
+	if (opened != 0) {
+		CHECK(seen.calls == 1);
+		if (seen.result == WB_IDB_OK) {
+			CHECK(all_added != 0);
+			CHECK(store_has(&rig, NAME_C) == 1);
+		}
+	} else {
+		CHECK(seen.calls == 0);
+	}
+
+	/* Everything goes. */
+	wb_buffer_release(&record);
+	wb_buffer_release(&first);
+	wb_buffer_release(&large);
+	wb_buffer_release(&last);
+	rig_close(&rig);
+	pthread_mutex_lock(&alloc_lock);
+
+	*fired = alloc_fired;
+	alloc_fail_at = 0;
+
+	pthread_mutex_unlock(&alloc_lock);
+}
+
+/* Every N-th allocation fails once, until a run has fewer allocations than N. */
+static void
+test_alloc_failures(void)
+{
+	size_t before;
+	size_t n;
+	int fired;
+
+	/* The first run sets up what is allocated once. */
+	alloc_scenario(0, &fired);
+	before = alloc_live_now();
+
+	/* Each allocation in turn. */
+	for (n = 1; n < 3000; n++) {
+		alloc_scenario(n, &fired);
+		CHECK(alloc_live_now() == before);
+		if (fired == 0)
+			break;
+	}
+	CHECK(n < 3000);
+	printf("allocation failures tried: %zu\n", n);
+}
+#endif

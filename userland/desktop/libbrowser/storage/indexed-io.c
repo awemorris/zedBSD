@@ -85,8 +85,9 @@ enum io_kind {
  * for it, which frees it once settled.
  */
 struct io_op {
-	struct io_op *next;
+	struct io_op *next;		/* of the waiting list or the later list */
 	struct io_op *previous;
+	struct io_op *landed;		/* the next completion; done may run before the queue's call returns */
 	struct io_op *older;
 	struct io_op *newer;
 	struct wb_idb_io *io;
@@ -319,7 +320,7 @@ wb_idb_io_close(
 
 	/* Frees the operations that landed and were not handled. */
 	for (op = io->arrived_head; op != NULL; op = next) {
-		next = op->next;
+		next = op->landed;
 		io_op_free(op);
 	}
 
@@ -1411,9 +1412,9 @@ io_arrived(
 	wb_mutex_lock(&io->lock);
 
 	op->error = error;
-	op->next = NULL;
+	op->landed = NULL;
 	if (io->arrived_tail != NULL)
-		io->arrived_tail->next = op;
+		io->arrived_tail->landed = op;
 	else
 		io->arrived_head = op;
 	io->arrived_tail = op;
@@ -1452,7 +1453,7 @@ io_take_arrived(
 
 	/* Handles each in the order the storage thread did them. */
 	for (; op != NULL; op = next) {
-		next = op->next;
+		next = op->landed;
 
 		/* Its bytes left the queue, which may have room now. */
 		io->flying_bytes -= op->length;

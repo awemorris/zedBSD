@@ -72,5 +72,15 @@ build asan -fsanitize=address,undefined -fno-omit-frame-pointer
 export UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
 run asan
 
+echo "== Part 2: every N-th allocation fails"
+build alloc -DINDEXED_TEST_ALLOC_HOOK -Wno-unused-function \
+	-Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free
+run alloc
+
+echo "== Part 3: TSan"
+build tsan -fsanitize=thread
+export TSAN_OPTIONS=halt_on_error=1:exitcode=66
+run tsan
+
 echo "$name: PASS"
 exit 0
