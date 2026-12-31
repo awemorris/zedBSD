@@ -10,6 +10,11 @@
  * libssl, librdp protocol state machine, and H.264 decoding via
  * libmedia's media_decoder (vkvideo or h264sw fallback).
  *
+ * For a connection the user chose, librdp composes the whole screen and the
+ * thread decodes H.264 into each surface, one decoder per surface.  The
+ * other connections (Display Sink) receive one H.264 stream of the whole
+ * desktop, scaled to the desktop's size.
+ *
  * The server's certificate is judged after the TLS handshake and before the
  * user's name and password are sent.  The thread keeps the first cause that
  * ends it, sets ended and posts END.  Every wait watches the waker too, so
@@ -60,6 +65,9 @@
 #define RDP_REACTIVATE_TIMEOUT_MS	30000
 #endif
 
+/* The surfaces that keep an H.264 decoder at once; the one used longest ago gives way. */
+#define RDP_SURFACE_DECODERS	4U
+
 /* The longest the thread sleeps before it looks at its inputs again. */
 #define RDP_POLL_MS		200
 
@@ -97,6 +105,18 @@ struct rdp_in_event {
 };
 
 /*
+ * The H.264 decoder of one surface; decoder is NULL when the entry is free.
+ * The thread opens it at the surface's first picture and closes it when the
+ * surface goes, when another surface needs the entry, or at the session's end.
+ */
+struct surface_decoder {
+	uint16_t surface_id;
+	uint64_t used;			/* The order of its last use. */
+	struct media_decoder *decoder;
+	struct media_scaler *scaler;
+};
+
+/*
  * Shared state between the main libkeiland UI thread and the RDP thread.
  */
 struct rdp_app_session {
@@ -111,8 +131,10 @@ struct rdp_app_session {
 	SSL *ssl;
 	int tls_active;
 	struct rdp_client *client;
-	struct media_decoder *decoder;
+	struct media_decoder *decoder;	/* Of a Display Sink connection. */
 	struct media_scaler *scaler;
+	struct surface_decoder surfaces[RDP_SURFACE_DECODERS];	/* The thread's. */
+	uint64_t surface_uses;		/* The thread's: counts the uses of surfaces. */
 	uint32_t width;
 	uint32_t height;
 	uint32_t *fb;
@@ -159,6 +181,11 @@ static struct media_frame *decoder_last_picture(struct media_decoder *decoder, c
 static int session_grow_scratch(struct rdp_app_session *s, size_t need);
 static int session_store_frame(struct rdp_app_session *s, const uint32_t *pixels, size_t stride, uint32_t width, uint32_t height);
 static void session_on_avc_frame(void *user, uint32_t frame_id, uint16_t codec_id, const struct rdp_avc_stream *avc);
+static int session_on_gfx_avc(void *user, uint16_t surface_id, const uint8_t *data, size_t len, uint32_t *pixels, size_t stride, uint32_t width, uint32_t height);
+static void session_on_gfx_avc_release(void *user, uint16_t surface_id);
+static int session_on_gfx_frame(void *user, uint32_t frame_id, const uint32_t *pixels, size_t stride, uint32_t width, uint32_t height);
+static struct surface_decoder *session_surface_decoder(struct rdp_app_session *s, uint16_t surface_id, uint32_t width, uint32_t height);
+static void session_close_surface(struct surface_decoder *slot);
 static void session_on_resize(void *user, uint32_t width, uint32_t height);
 static void session_on_disconnect(void *user, uint32_t error_info);
 static void session_drain_inputs(struct rdp_app_session *s);
@@ -234,11 +261,15 @@ void
 rdp_app_session_stop(
 	struct rdp_app_session *session)
 {
+	unsigned i;
+
 	if (session == NULL)
 		return;
 	rdp_app_session_cancel(session);
 	if (session->thread != NULL)
 		(void)kl_thread_join(session->thread);
+	for (i = 0U; i < RDP_SURFACE_DECODERS; i++)
+		session_close_surface(&session->surfaces[i]);
 	if (session->scaler != NULL)
 		media_scaler_free(session->scaler);
 	if (session->decoder != NULL)
@@ -500,16 +531,22 @@ session_run(
 	int stopping;
 	int error;
 
-	/* Opens libmedia H.264 decoder (vkvideo or h264sw fallback). */
-	memset(&track, 0, sizeof(track));
-	track.kind = MEDIA_TRACK_VIDEO;
-	track.codec = MEDIA_CODEC_H264;
-	track.width = s->width;
-	track.height = s->height;
-	error = media_decoder_open(&track, &s->decoder);
-	if (error != 0) {
-		session_end(s, RDP_END_DECODER, 0U, NULL);
-		return;
+	/*
+	 * A Display Sink connection has one H.264 stream of the whole desktop,
+	 * whose decoder (vkvideo or h264sw fallback) is opened before anything
+	 * is sent.  A connection the user chose opens one for each surface later.
+	 */
+	if (s->target.verify != RDP_VERIFY_PIN) {
+		memset(&track, 0, sizeof(track));
+		track.kind = MEDIA_TRACK_VIDEO;
+		track.codec = MEDIA_CODEC_H264;
+		track.width = s->width;
+		track.height = s->height;
+		error = media_decoder_open(&track, &s->decoder);
+		if (error != 0) {
+			session_end(s, RDP_END_DECODER, 0U, NULL);
+			return;
+		}
 	}
 
 	/* The TCP connection, with its own reason when it fails. */
@@ -522,9 +559,17 @@ session_run(
 	cb.send_bytes = session_send_bytes;
 	cb.on_tls_required = session_on_tls;
 	cb.on_connected = session_on_connected;
-	cb.on_avc_frame = session_on_avc_frame;
 	cb.on_resize = session_on_resize;
 	cb.on_disconnect = session_on_disconnect;
+
+	/* The whole screen for a connection the user chose, one stream for Display Sink. */
+	if (s->target.verify == RDP_VERIFY_PIN) {
+		cb.on_gfx_avc = session_on_gfx_avc;
+		cb.on_gfx_avc_release = session_on_gfx_avc_release;
+		cb.on_gfx_frame = session_on_gfx_frame;
+	} else {
+		cb.on_avc_frame = session_on_avc_frame;
+	}
 	s->client = rdp_client_create(&cb, s);
 	if (s->client == NULL) {
 		session_end(s, RDP_END_MEMORY, 0U, NULL);
@@ -1364,6 +1409,212 @@ session_on_avc_frame(
 		media_frame_free(&last);
 	}
 	(void)rdp_client_send_frame_ack(s->client, frame_id, 0U);
+}
+
+/*
+ * Decodes one surface's H.264 picture into the pixels of the surface, from the
+ * top left without scaling.  A picture that does not come leaves them as they are.
+ */
+static int
+session_on_gfx_avc(
+	void *user,
+	uint16_t surface_id,
+	const uint8_t *data,
+	size_t len,
+	uint32_t *pixels,
+	size_t stride,
+	uint32_t width,
+	uint32_t height)
+{
+	struct rdp_app_session *s;
+	struct surface_decoder *slot;
+	struct media_frame *frame;
+	int picture_width;
+	int picture_height;
+	uint32_t copy_width;
+	uint32_t copy_height;
+	uint32_t y;
+	int error;
+
+	/* A message without a stream has no picture, and opens no decoder. */
+	s = (struct rdp_app_session *)user;
+	if (data == NULL || len == 0U)
+		return RDP_OK;
+
+	/* The surface's decoder, opened at its first picture. */
+	slot = session_surface_decoder(s, surface_id, width, height);
+	if (slot == NULL) {
+		session_end(s, RDP_END_DECODER, 0U, NULL);
+		return RDP_ERR_IO;
+	}
+
+	/* A picture of an unusable size is skipped like one that does not come. */
+	frame = decoder_last_picture(slot->decoder, data, len);
+	if (frame == NULL)
+		return RDP_OK;
+	media_frame_size(frame, &picture_width, &picture_height);
+	if (picture_width < 1 || picture_width > (int)RDP_MAX_DIMENSION ||
+	    picture_height < 1 || picture_height > (int)RDP_MAX_DIMENSION) {
+		media_frame_free(&frame);
+		return RDP_OK;
+	}
+
+	/* The picture is made into pixels at its own size. */
+	error = session_grow_scratch(s, (size_t)picture_width * (size_t)picture_height);
+	if (error != 0) {
+		media_frame_free(&frame);
+		session_end(s, RDP_END_MEMORY, 0U, NULL);
+		return RDP_ERR_NOMEM;
+	}
+	error = media_frame_scale(frame, &slot->scaler, s->scratch,
+				  (size_t)picture_width * sizeof(*s->scratch),
+				  picture_width, picture_height);
+	media_frame_free(&frame);
+	if (error != 0)
+		return RDP_OK;
+
+	/* A decoder rounds a size up to a multiple of 16: only the surface's part is copied. */
+	copy_width = (uint32_t)picture_width;
+	if (copy_width > width)
+		copy_width = width;
+	copy_height = (uint32_t)picture_height;
+	if (copy_height > height)
+		copy_height = height;
+	for (y = 0U; y < copy_height; y++) {
+		memcpy(pixels + (size_t)y * stride,
+		       s->scratch + (size_t)y * (size_t)picture_width,
+		       (size_t)copy_width * sizeof(*pixels));
+	}
+
+	/* Succeeded: the surface has the picture. */
+	return RDP_OK;
+}
+
+/* Closes the decoder of a surface that has gone. */
+static void
+session_on_gfx_avc_release(
+	void *user,
+	uint16_t surface_id)
+{
+	struct rdp_app_session *s;
+	struct surface_decoder *slot;
+	unsigned i;
+
+	s = (struct rdp_app_session *)user;
+	for (i = 0U; i < RDP_SURFACE_DECODERS; i++) {
+		slot = &s->surfaces[i];
+		if (slot->decoder != NULL && slot->surface_id == surface_id)
+			session_close_surface(slot);
+	}
+}
+
+/* Shows the whole screen at the end of a frame; the protocol acknowledges it. */
+static int
+session_on_gfx_frame(
+	void *user,
+	uint32_t frame_id,
+	const uint32_t *pixels,
+	size_t stride,
+	uint32_t width,
+	uint32_t height)
+{
+	struct rdp_app_session *s;
+	int error;
+
+	/* An old picture is never kept on screen: without memory the session ends. */
+	UNUSED_PARAMETER(frame_id);
+	s = (struct rdp_app_session *)user;
+	error = session_store_frame(s, pixels, stride, width, height);
+	if (error != 0) {
+		session_end(s, RDP_END_MEMORY, 0U, NULL);
+		return RDP_ERR_NOMEM;
+	}
+
+	/* Succeeded: the window has the new frame. */
+	return RDP_OK;
+}
+
+/*
+ * Returns the decoder of the surface, opening one in a free entry, or in the
+ * entry used longest ago after closing its decoder; NULL when none can open.
+ */
+static struct surface_decoder *
+session_surface_decoder(
+	struct rdp_app_session *s,
+	uint16_t surface_id,
+	uint32_t width,
+	uint32_t height)
+{
+	struct surface_decoder *slot;
+	struct surface_decoder *oldest;
+	struct media_track track;
+	unsigned i;
+	int error;
+
+	/* The surface's own decoder, when it has one. */
+	for (i = 0U; i < RDP_SURFACE_DECODERS; i++) {
+		slot = &s->surfaces[i];
+		if (slot->decoder != NULL && slot->surface_id == surface_id) {
+			s->surface_uses++;
+			slot->used = s->surface_uses;
+			return slot;
+		}
+	}
+
+	/* A free entry, or else the one used longest ago. */
+	slot = NULL;
+	oldest = &s->surfaces[0];
+	for (i = 0U; i < RDP_SURFACE_DECODERS; i++) {
+		if (s->surfaces[i].decoder == NULL) {
+			slot = &s->surfaces[i];
+			break;
+		}
+		if (s->surfaces[i].used < oldest->used)
+			oldest = &s->surfaces[i];
+	}
+	if (slot == NULL) {
+		session_close_surface(oldest);
+		slot = oldest;
+	}
+
+	/*
+	 * A stream that names no colours is BT.709 full range (MS-RDPEGFX
+	 * 3.3.8.3.1); one that names them is read as it says.
+	 */
+	memset(&track, 0, sizeof(track));
+	track.kind = MEDIA_TRACK_VIDEO;
+	track.codec = MEDIA_CODEC_H264;
+	track.width = width;
+	track.height = height;
+	track.colour_present = 1;
+	track.colour_matrix = MEDIA_COLOUR_709;
+	track.full_range = 1;
+	error = media_decoder_open(&track, &slot->decoder);
+	if (error != 0) {
+		slot->decoder = NULL;
+		return NULL;
+	}
+
+	/* Succeeded: the entry is the surface's. */
+	slot->surface_id = surface_id;
+	s->surface_uses++;
+	slot->used = s->surface_uses;
+	return slot;
+}
+
+/* Closes an entry's decoder and scaler and frees the entry. */
+static void
+session_close_surface(
+	struct surface_decoder *slot)
+{
+	if (slot->scaler != NULL) {
+		media_scaler_free(slot->scaler);
+		slot->scaler = NULL;
+	}
+	if (slot->decoder != NULL) {
+		media_decoder_close(slot->decoder);
+		slot->decoder = NULL;
+	}
 }
 
 /* Updates target dimensions when the server confirms resize. */
