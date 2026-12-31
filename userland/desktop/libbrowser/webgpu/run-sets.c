@@ -13,8 +13,9 @@
  * A bind group remembers the sets made with it, by the shape, by the set
  * number and by the ids of the lower groups the set looks into, so that the
  * same combination is bound again without making or writing anything.  It
- * remembers eight; the oldest goes to the retire queue.  A set is written
- * once, when it is made, and is never rewritten while it may be bound.
+ * remembers eight; the one used longest ago goes to the retire queue.  A set
+ * is written once, when it is made, and is never rewritten while it may be
+ * bound.
  *
  * The sets come from pools of 64 that count what they have left, so that a
  * pool is never asked for more than it was made with.
@@ -35,6 +36,12 @@
 
 /* The sets a bind group remembers. */
 #define RUN_REMEMBERED		8U
+
+/*
+ * One dispatch takes at most one set of each number, and those are the ones a
+ * group used last, so none of them goes before the dispatch binds it.
+ */
+_Static_assert(WEBGPU_FORM_SETS <= RUN_REMEMBERED, "a group remembers every set of one dispatch");
 
 /* The sets of one pool, and the descriptors of each type it starts with. */
 #define RUN_POOL_SETS		64U
@@ -84,7 +91,7 @@ struct run_set {
 struct run_group {
 	struct run_group *next, *previous;
 	struct webgpu_object *object;
-	struct run_set *sets[RUN_REMEMBERED];	/* the oldest first */
+	struct run_set *sets[RUN_REMEMBERED];	/* the one used longest ago first */
 	uint32_t count;
 };
 
@@ -265,6 +272,10 @@ webgpu_run_set(
 		if (differs != 0)
 			continue;
 
+		/* It becomes the one used last. */
+		memmove(&kept->sets[index], &kept->sets[index + 1U], (kept->count - index - 1U) * sizeof(kept->sets[0]));
+		kept->sets[kept->count - 1U] = record;
+
 		*made = record->set;
 		return 0;
 	}
@@ -296,7 +307,7 @@ webgpu_run_set(
 		return error;
 	}
 
-	/* The oldest goes when the group remembers too many. */
+	/* The one used longest ago goes when the group remembers too many. */
 	if (kept->count == RUN_REMEMBERED) {
 		run_set_give_up(run, kept->sets[0]);
 		memmove(&kept->sets[0], &kept->sets[1], (RUN_REMEMBERED - 1U) * sizeof(kept->sets[0]));
