@@ -825,6 +825,12 @@ enum css_text_orientation {
 	CSS_TEXT_ORIENTATION_SIDEWAYS
 };
 
+/* text-combine-upright (inherited): whether the text of a vertical line stands side by side in the room of one character. */
+enum css_text_combine {
+	CSS_TEXT_COMBINE_NONE,
+	CSS_TEXT_COMBINE_ALL
+};
+
 /* The values of overflow-x and overflow-y. */
 enum css_overflow {
 	CSS_OVERFLOW_VISIBLE,
@@ -2224,7 +2230,7 @@ enum css_table_layout {
 #define CSS_COLOR_SCHEME_ONLY 4
 
 /* The bytes of a style's bits of the properties an !important declaration sets (css_style.animation_held). */
-#define CSS_STYLE_HELD_BYTES 48
+#define CSS_STYLE_HELD_BYTES 56
 
 /*
  * The inherited SVG properties a transition moves, without the values running transitions show: what an element's own
@@ -2842,6 +2848,8 @@ struct css_style {
 	/* sideways-lr (1) or sideways-rl (2), reported as written; writing_mode is then vertical-lr or vertical-rl. */
 	int writing_sideways;
 	int text_orientation;
+	/* text-combine-upright (enum css_text_combine). */
+	int text_combine;
 	int container_type;
 	/* container-name: none (NULL) or the names joined by spaces (an atom). */
 	struct vm_string *container_name;
@@ -3219,6 +3227,8 @@ size_t css_rule_model_count(const struct css_rule_model *model);
 uint32_t css_rule_model_id(const struct css_rule_model *model, size_t index);
 int css_rule_model_source(const struct css_rule_model *model, uint32_t id, const uint16_t **units, size_t *length, int *type, int *present);
 int css_rule_model_text(const struct css_rule_model *model, struct wb_units *units);
+/* Gives the @namespace rules of a model, joined, as the text to be put before a rule that is parsed alone (nothing when it has none). */
+int css_rule_model_namespaces(const struct css_rule_model *model, struct wb_units *out);
 int css_rule_model_insert(struct css_rule_model *model, const uint16_t *units, size_t length, size_t index);
 int css_rule_model_delete(struct css_rule_model *model, size_t index);
 unsigned css_rule_model_closing(const struct css_rule_model *model, uint32_t id);

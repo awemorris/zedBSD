@@ -2538,10 +2538,12 @@ geometry_scroll_place(
 	double y,
 	int laid_out)
 {
-	/* The boxes that stay with the viewport (fixed ones) move with the scroll now, and the display list is built again. */
-	if (laid_out && layout_sticky_apply(&page->layout, layout_from_px((float)x), layout_from_px((float)y)) && page->painted) {
-		/* The list the boxes were painted into goes (a list a scene took holds nothing here). */
-		page_paint_drop(page);
+	int moved;
+
+	/* The boxes that stay with the viewport (fixed ones) move with the scroll now; the display list is kept or dropped. */
+	if (laid_out) {
+		moved = layout_sticky_apply(&page->layout, layout_from_px((float)x), layout_from_px((float)y));
+		page_paint_scrolled(page, moved);
 	}
 
 	/* A validation bubble is placed again, and closes when its control was scrolled away. */

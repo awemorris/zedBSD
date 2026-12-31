@@ -77,6 +77,7 @@ main(
 {
 	const char *directory;
 
+	/* The cases made by hand. */
 	test_synthesis_unvoiced();
 	test_synthesis_filter();
 	test_synthesis_voiced();
@@ -93,6 +94,8 @@ main(
 		test_vector(directory, 3, TEST_QUALITY_LEAST);
 		test_vector(directory, 4, TEST_QUALITY_LEAST);
 	}
+
+	/* Damaged packets, with the vectors or without. */
 	test_damage(directory);
 
 	/* The verdict. */
@@ -100,8 +103,11 @@ main(
 		printf("opus-silk-host-test: FAIL (%lu of %lu checks)\n", test_failures, test_checks);
 		return 1;
 	}
+
+	/* Every check held. */
 	printf("opus-silk-host-test: PASS (%lu checks)\n", test_checks);
 
+	/* Succeeded: the test passed. */
 	return 0;
 }
 
@@ -116,6 +122,8 @@ test_check(
 	test_checks++;
 	if (ok != 0)
 		return;
+
+	/* Counts it and shows the first ones. */
 	test_failures++;
 	if (test_failures <= 20)
 		printf("FAIL %s: %.10g, wanted %.10g\n", what, got, want);
@@ -130,6 +138,7 @@ test_random(
 	test_seed ^= test_seed >> 17;
 	test_seed ^= test_seed << 5;
 
+	/* The next of the sequence. */
 	return test_seed;
 }
 
@@ -151,16 +160,23 @@ test_synthesis_unvoiced(
 	frame.subframes = 4;
 	for (index = 0; index < 4U; index++)
 		frame.gain[index] = 2 * 65536;
+
+	/* A quarter everywhere. */
 	for (index = 0; index < 160U; index++)
 		frame.excitation[index] = 1 << 21;
+
+	/* Three quarters at sample 7. */
 	frame.excitation[7] = 3 << 21;
 	media_opus_silk_synthesize(&past, 8000, &frame, output);
 
+	/* Every other sample is half of a full step. */
 	exact = 1;
 	for (index = 0; index < 160U; index++) {
 		if (index != 7U && output[index] != 16384)
 			exact = 0;
 	}
+
+	/* The gain of 2 makes a quarter a half; sample 7 is held at the largest. */
 	test_check(exact != 0, "unvoiced samples", output[0], 16384.0);
 	test_check(output[7] == 32767, "unvoiced limit", output[7], 32767.0);
 }
@@ -179,6 +195,7 @@ test_synthesis_filter(
 	double want;
 	unsigned index;
 
+	/* A frame of nothing but what is set here. */
 	memset(&past, 0, sizeof(past));
 	memset(&frame, 0, sizeof(frame));
 	frame.coded = 1;
@@ -219,6 +236,7 @@ test_synthesis_voiced(
 	unsigned index;
 	unsigned k;
 
+	/* A frame of nothing but what is set here. */
 	memset(&past, 0, sizeof(past));
 	memset(&frame, 0, sizeof(frame));
 	frame.coded = 1;
@@ -229,6 +247,8 @@ test_synthesis_voiced(
 		frame.lag[k] = 16;
 		frame.ltp[k][2] = 64;
 	}
+
+	/* One pulse at the start. */
 	frame.ltp_scale = 8192;
 	frame.excitation[0] = 1 << 22;
 	media_opus_silk_synthesize(&past, 8000, &frame, output);
@@ -238,6 +258,8 @@ test_synthesis_voiced(
 		want = 0.0;
 		if (index % 16U == 0U)
 			want = pow(0.5, (double)(index / 16U) + 1.0) * 32768.0;
+
+		/* The sample is an echo of the pulse, or nothing. */
 		test_check(fabs(output[index] - want) <= 1.0, "pitch pulses", output[index], want);
 	}
 
@@ -275,20 +297,42 @@ test_synthesis_extreme(
 	unsigned round;
 	unsigned k;
 	unsigned n;
+	unsigned step;
 
+	/* The longest frame, from nothing. */
 	memset(&past, 0, sizeof(past));
 	memset(&frame, 0, sizeof(frame));
 	frame.coded = 1;
 	frame.subframes = 4;
 	frame.ltp_scale = 15565;
-	for (k = 0; k < MEDIA_OPUS_SILK_SAMPLES; k++)
-		frame.excitation[k] = (k % 3U == 0U) ? INT32_MIN : INT32_MAX;
+
+	/* The largest excitations of both signs. */
+	for (k = 0; k < MEDIA_OPUS_SILK_SAMPLES; k++) {
+		frame.excitation[k] = INT32_MAX;
+		if (k % 3U == 0U)
+			frame.excitation[k] = INT32_MIN;
+	}
+
+	/* The largest coefficients, their signs in turn in the second filter. */
 	for (k = 0; k < MEDIA_OPUS_SILK_ORDER_WIDE; k++) {
 		frame.lpc[0][k] = 32767;
-		frame.lpc[1][k] = (k % 2U == 0U) ? -32767 : 32767;
+
+		/* The other sign on every other one. */
+		frame.lpc[1][k] = 32767;
+		if (k % 2U == 0U)
+			frame.lpc[1][k] = -32767;
 	}
+
+	/* Each subframe's gain and pitch taps. */
 	for (k = 0; k < MEDIA_OPUS_SILK_SUBFRAMES; k++) {
-		frame.gain[k] = media_opus_silk_gain((k % 2U == 0U) ? 0U : 63U);
+		step = 63U;
+		if (k % 2U == 0U)
+			step = 0U;
+
+		/* The subframe's gain. */
+		frame.gain[k] = media_opus_silk_gain(step);
+
+		/* The largest taps. */
 		for (n = 0; n < MEDIA_OPUS_SILK_TAPS; n++)
 			frame.ltp[k][n] = 127;
 	}
@@ -297,12 +341,27 @@ test_synthesis_extreme(
 	for (which = 0; which < TEST_RATES; which++) {
 		memset(&past, 0, sizeof(past));
 		for (round = 0; round < 8U; round++) {
-			frame.voiced = (round % 4U != 3U);
-			frame.interpolated = (round % 2U != 0U);
-			for (k = 0; k < MEDIA_OPUS_SILK_SUBFRAMES; k++)
-				frame.lag[k] = (int)((round % 3U == 0U) ? rates[which] / 500U : rates[which] * 18U / 1000U);
+			frame.voiced = 0;
+			if (round % 4U != 3U)
+				frame.voiced = 1;
+
+			/* Interpolated in every other round. */
+			frame.interpolated = 0;
+			if (round % 2U != 0U)
+				frame.interpolated = 1;
+
+			/* The longest lag, or the shortest every third round. */
+			for (k = 0; k < MEDIA_OPUS_SILK_SUBFRAMES; k++) {
+				frame.lag[k] = (int)(rates[which] * 18U / 1000U);
+				if (round % 3U == 0U)
+					frame.lag[k] = (int)(rates[which] / 500U);
+			}
+
+			/* The synthesis has to take them. */
 			media_opus_silk_synthesize(&past, rates[which], &frame, output);
 		}
+
+		/* The last gain is kept for the next frame. */
 		test_check(past.gain == frame.gain[3], "extreme frames", past.gain, frame.gain[3]);
 	}
 }
@@ -337,6 +396,7 @@ test_resampler(
 	double least;
 	double most;
 
+	/* Each of the three rates. */
 	for (which = 0; which < TEST_RATES; which++) {
 		rate = rates[which];
 		samples = rate / 50U;
@@ -345,16 +405,24 @@ test_resampler(
 		memset(&resampler, 0, sizeof(resampler));
 		for (index = 0; index < samples; index++)
 			input[index] = INT16_MAX;
+
+		/* Resamples them, block after block. */
 		for (block = 0; block < TEST_BLOCKS; block++)
 			media_opus_silk_resample(&resampler, rate, input, samples, output + block * 960U, 1);
+
+		/* The least and the most after the start. */
 		least = 2.0;
 		most = -2.0;
 		for (index = 960U * 2U; index < 960U * TEST_BLOCKS; index++) {
 			if (output[index] < least)
 				least = output[index];
+
+			/* And the most. */
 			if (output[index] > most)
 				most = output[index];
 		}
+
+		/* A constant keeps its level. */
 		test_check(least >= 0.99 && most <= 1.01, "constant level", most, 1.0);
 
 		/* A tone of 1 kHz at half of a full step. */
@@ -365,6 +433,8 @@ test_resampler(
 				input[index] = (int16_t)lround(16384.0 * sin(2.0 * TEST_PI * 1000.0 * (double)place / (double)rate));
 				place++;
 			}
+
+			/* Resamples the block. */
 			media_opus_silk_resample(&resampler, rate, input, samples, output + block * 960U, 1);
 		}
 
@@ -377,11 +447,15 @@ test_resampler(
 			in_phase += output[index] * sin(angle);
 			quadrature += output[index] * cos(angle);
 		}
+
+		/* The tone's level and delay. */
 		level = 2.0 * sqrt(in_phase * in_phase + quadrature * quadrature) / (double)window / 0.5;
 		decibel = 20.0 * log10(level);
 		delay = atan2(-quadrature, in_phase) * 48000.0 / (2.0 * TEST_PI * 1000.0);
 		if (delay < 0.0)
 			delay += 48.0;
+
+		/* The delay the format gives the rate, at 48 kHz. */
 		want = delays[which] * 48.0;
 		printf("resampler %u Hz: level %+.4f dB, delay %.2f samples (format %.2f)\n", rate, decibel, delay, want);
 		test_check(fabs(decibel) <= 0.1, "tone level", decibel, 0.0);
@@ -402,8 +476,11 @@ test_decode_random(
 	struct media_opus_range coder;
 	unsigned index;
 
+	/* Random bytes. */
 	for (index = 0; index < sizeof(bytes); index++)
 		bytes[index] = (unsigned char)test_random();
+
+	/* Decodes them. */
 	media_opus_range_start(&coder, bytes, sizeof(bytes));
 	media_opus_silk_decode(silk, &coder, rate, channels, milliseconds, stereo);
 }
@@ -426,6 +503,7 @@ test_states(
 	int made;
 	int same;
 
+	/* Two decoders. */
 	made = media_opus_silk_create(&used);
 	test_check(made == 0, "create", made, 0);
 	made = media_opus_silk_create(&fresh);
@@ -451,6 +529,8 @@ test_states(
 		if (used_sound[2U * index] != used_sound[2U * index + 1U])
 			same = 0;
 	}
+
+	/* Both channels hold the same sound. */
 	test_check(same != 0, "mono after stereo", same, 1);
 
 	/* A new rate: the first mono frame already has equal channels. */
@@ -461,8 +541,11 @@ test_states(
 		if (used_sound[2U * index] != used_sound[2U * index + 1U])
 			same = 0;
 	}
+
+	/* And again after the rate changed. */
 	test_check(same != 0, "mono after a new rate", same, 1);
 
+	/* Done with both decoders. */
 	media_opus_silk_free(used);
 	media_opus_silk_free(fresh);
 }
@@ -474,9 +557,12 @@ test_rate(
 {
 	if (bandwidth == MEDIA_OPUS_NARROW)
 		return 8000;
+
+	/* And the medium band's. */
 	if (bandwidth == MEDIA_OPUS_MEDIUM)
 		return 12000;
 
+	/* The wide band's rate. */
 	return 16000;
 }
 
@@ -519,10 +605,13 @@ test_vector(
 	int shift;
 	size_t different;
 
+	/* The vector's files. */
 	opened = opus_vector_open(&vector, directory, number);
 	test_check(opened == 0, "vector opens", number, 0);
 	if (opened != 0)
 		return;
+
+	/* The decoder, and room for its sound. */
 	media_opus_silk_create(&silk);
 	mine = calloc(vector.frames * 2U + 1U, sizeof(mine[0]));
 	frames = 0;
@@ -536,12 +625,16 @@ test_vector(
 		have = opus_vector_next(&vector, &data, &size, &range);
 		if (have == 0)
 			break;
+
+		/* Counts the packet. */
 		packets++;
 		read = media_opus_packet_read(data, size, &packet);
 		if (read != 0 || packet.mode != MEDIA_OPUS_SILK) {
 			other++;
 			continue;
 		}
+
+		/* Its frames' length. */
 		milliseconds = packet.samples / 48U;
 		last_redundant = 0;
 		for (frame = 0; frame < packet.count; frame++) {
@@ -556,27 +649,42 @@ test_vector(
 					last_redundant = 1;
 				}
 			}
+
+			/* The frame's samples as 16 bits, rounded and held in range. */
 			got = packet.samples;
 			for (index = 0; index < got * 2U && frames * 2U + index < vector.frames * 2U; index++) {
 				value = floor((double)sound[index] * 32768.0 + 0.5);
 				if (value > 32767.0)
 					value = 32767.0;
+
+				/* And above the least. */
 				if (value < -32768.0)
 					value = -32768.0;
+
+				/* The sample. */
 				mine[frames * 2U + index] = (short)value;
 			}
+
+			/* The next frame's place. */
 			frames += got;
 		}
-		if (last_redundant == 0 && packet.length[packet.count - 1U] > 1U && coder.range != range)
+
+		/* The packet's final range has to be the reference's, unless redundancy followed. */
+		if (last_redundant == 0 &&
+		    packet.length[packet.count - 1U] > 1U &&
+		    coder.range != range)
 			ranges++;
 	}
 
+	/* The quality of the whole sound. */
 	quality = opus_vector_quality(vector.reference, mine, vector.frames);
 	different = 0;
 	for (index = 0; index < vector.frames * 2U; index++) {
 		if (mine[index] != vector.reference[index])
 			different++;
 	}
+
+	/* Reports the vector. */
 	printf("vector %02u: quality %.2f, %zu samples differ, %lu packets, %lu frames with redundancy\n", number, quality, different, packets, redundant);
 	test_check(other == 0, "packets of SILK alone", (double)other, 0);
 	test_check(frames == vector.frames, "samples", (double)frames, (double)vector.frames);
@@ -586,6 +694,7 @@ test_vector(
 	shift = test_shift(vector.reference, mine, vector.frames);
 	test_check(shift == 0, "time shift", shift, 0);
 
+	/* Done with the vector. */
 	free(mine);
 	media_opus_silk_free(silk);
 	opus_vector_close(&vector);
@@ -622,6 +731,7 @@ test_shift(
 		}
 	}
 
+	/* The best shift. */
 	return best;
 }
 
@@ -639,6 +749,7 @@ test_damage_one(
 	struct media_opus_range coder;
 	unsigned char *copy;
 	unsigned index;
+	float level;
 	int good;
 
 	/* A copy of exactly the size, so that reading past it is seen. */
@@ -647,11 +758,15 @@ test_damage_one(
 	media_opus_range_start(&coder, copy, size);
 	media_opus_silk_decode(silk, &coder, rate, channels, milliseconds, sound);
 
+	/* Every sample stays within four times full scale. */
 	good = 1;
 	for (index = 0; index < milliseconds * 48U * 2U; index++) {
-		if (!(fabsf(sound[index]) <= 4.0f))
+		level = fabsf(sound[index]);
+		if (!(level <= 4.0f))
 			good = 0;
 	}
+
+	/* No sample left the range. */
 	test_check(good != 0, "damaged sound", good, 1);
 	free(copy);
 }
@@ -678,17 +793,23 @@ test_damage(
 	int have;
 	int opened;
 
+	/* One decoder, and the packets of vector 2 when they are given. */
 	media_opus_silk_create(&silk);
 	opened = -1;
 	if (directory != NULL)
 		opened = opus_vector_open(&vector, directory, 2);
 
+	/* Each damaged or made-up packet. */
 	for (round = 0; round < TEST_DAMAGED; round++) {
 		/* A packet of the vector with some bytes changed, or bytes made up. */
 		have = 0;
 		if (opened == 0 && round % 2U == 0U)
 			have = opus_vector_next(&vector, &data, &size, &range);
-		if (have != 0 && size > 1U && size <= TEST_BYTES) {
+
+		/* The packet without its first byte, with some bytes changed. */
+		if (have != 0 &&
+		    size > 1U &&
+		    size <= TEST_BYTES) {
 			memcpy(bytes, data + 1, size - 1U);
 			size--;
 			changes = 1U + test_random() % 8U;
@@ -699,10 +820,15 @@ test_damage(
 			for (index = 0; index < size; index++)
 				bytes[index] = (unsigned char)test_random();
 		}
+
+		/* Decodes it in a rate, channel count and length drawn at random. */
 		test_damage_one(silk, bytes, size, rates[test_random() % TEST_RATES], 1U + test_random() % 2U, lengths[test_random() % 4U]);
 	}
 
+	/* Done with the vector. */
 	if (opened == 0)
 		opus_vector_close(&vector);
+
+	/* And with the decoder. */
 	media_opus_silk_free(silk);
 }

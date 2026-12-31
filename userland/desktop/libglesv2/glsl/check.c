@@ -195,6 +195,9 @@ static int check_lvalue(struct glsl_shader *shader, struct glsl_node *node, cons
 static void check_type_error(struct glsl_shader *shader, unsigned line, const char *format, const struct glsl_type *first, const struct glsl_type *second);
 static void check_mark_side_effects(struct glsl_node *node);
 static void check_use(struct glsl_shader *shader, struct glsl_node *node);
+static void check_use_initializers(struct glsl_shader *shader);
+static int check_global_initializer(struct glsl_shader *shader, struct glsl_node *node);
+static int check_initializer_node(const struct glsl_node *node);
 static struct glsl_symbol *check_block_array(struct glsl_node *node);
 static uint32_t check_all_elements(const struct glsl_type *type);
 static void check_use_function(struct glsl_shader *shader, struct glsl_function *function, unsigned line);
@@ -212,6 +215,7 @@ glsl_check(
 	struct glsl_symbol *symbol;
 	struct glsl_function *function;
 	unsigned mask;
+	int es100;
 
 	/* A compute shader needs GLSL 4.30 or OpenGL ES 3.10. */
 	mask = glsl_version_mask(shader);
@@ -257,6 +261,15 @@ glsl_check(
 	/* gl_FragColor and gl_FragData are not both written. */
 	check_fragment_colors(shader);
 
+	/* A web page's 1.00 vertex shader that asked for it makes every output invariant, the built-ins too. */
+	es100 = check_es100(shader);
+	if (shader->webgl != 0U && es100 && shader->invariant_all && shader->stage == GLSL_STAGE_VERTEX) {
+		for (symbol = shader->globals; symbol != NULL; symbol = symbol->next_global) {
+			if (symbol->where == GLSL_VAR_OUTPUT)
+				symbol->invariant = 1U;
+		}
+	}
+
 	/* A compute shader says its workgroup size (ws101-p008). */
 	if (shader->stage == GLSL_STAGE_COMPUTE && shader->local_size[0] == 0U)
 		glsl_error(shader, 0U, "a compute shader needs its workgroup size ('layout(local_size_x = 64) in;')");
@@ -279,9 +292,11 @@ glsl_check(
 			glsl_error(shader, 0U, "a geometry shader with vertex streams other than 0 must output points");
 	}
 
-	/* The code main reaches: the globals it uses, and the functions it calls. */
-	if (shader->errors == 0U)
+	/* The code main reaches: the globals it uses, and the functions it calls, then what those globals start from. */
+	if (shader->errors == 0U) {
 		check_use_function(shader, function, function->line);
+		check_use_initializers(shader);
+	}
 }
 
 /*
@@ -612,8 +627,10 @@ check_precision(
 
 /*
  * Checks "invariant NAME, ..." at global scope: each name an output of
- * the vertex shader; or "precise NAME, ...": each name a variable (the
- * parser already made the shader's operations uncontracted).
+ * the vertex shader (or, in a web page's 1.00 fragment shader, a varying
+ * it reads, gl_FragCoord or gl_PointCoord); or "precise NAME, ...": each
+ * name a variable (the parser already made the shader's operations
+ * uncontracted).
  */
 static void
 check_invariant(
@@ -622,6 +639,12 @@ check_invariant(
 {
 	struct glsl_node *name;
 	struct glsl_symbol *symbol;
+	int allowed;
+	int es100;
+
+	/* Whether a web page's 1.00 fragment shader is the one naming them. */
+	es100 = check_es100(shader);
+	es100 = es100 && shader->webgl != 0U && shader->stage == GLSL_STAGE_FRAGMENT;
 
 	/* Each name. */
 	for (name = node->child[0]; name != NULL; name = name->next) {
@@ -635,8 +658,16 @@ check_invariant(
 		if (node->precise)
 			continue;
 
-		/* Only outputs can be invariant. */
-		if (symbol->where != GLSL_VAR_OUTPUT) {
+		/* Outputs can be invariant, and what a web page's 1.00 fragment shader reads of the vertex shader; the link compares it. */
+		allowed = symbol->where == GLSL_VAR_OUTPUT;
+		if (es100 && symbol->where == GLSL_VAR_INPUT) {
+			allowed = symbol->builtin == GLSL_BUILTIN_NONE ||
+				  symbol->builtin == GLSL_BUILTIN_FRAG_COORD ||
+				  symbol->builtin == GLSL_BUILTIN_POINT_COORD;
+		}
+
+		/* Nothing else. */
+		if (!allowed) {
 			glsl_error(shader, name->line, "'%s' is not an output and cannot be invariant", name->name);
 			continue;
 		}
@@ -1900,6 +1931,14 @@ check_struct(
 			/* The field. */
 			type->fields[index].name = variable->name;
 			type->fields[index].type = field_type;
+
+			/* A web page's programs compare their uniform structs' members by precision too. */
+			if (shader->webgl != 0U) {
+				type->fields[index].precision = member->child[0]->precision;
+				if (type->fields[index].precision == GLSL_PRECISION_NONE)
+					type->fields[index].precision = check_default_precision(shader, field_type);
+			}
+
 			index++;
 
 			/* A struct of too many values is no type. */
@@ -2486,6 +2525,7 @@ check_initializer(
 {
 	struct glsl_node *initializer;
 	int same;
+	int allowed;
 
 	/* A const variable must have one. */
 	initializer = variable->child[1];
@@ -2533,6 +2573,28 @@ check_initializer(
 
 	/* The converted initializer replaces the original. */
 	variable->child[1] = initializer;
+
+	/*
+	 * A web page's 1.00 shader may start a global from other globals and
+	 * uniforms; the value is computed where main starts.
+	 */
+	if (symbol->where == GLSL_VAR_GLOBAL &&
+	    initializer->constant == NULL &&
+	    shader->webgl != 0U &&
+	    shader->version == GLSL_VERSION_ES100) {
+		allowed = check_global_initializer(shader, initializer);
+		if (!allowed) {
+			glsl_error(shader, variable->line, "the initializer of '%s' can read globals, uniforms and built-in functions other than texture lookups only", symbol->name);
+			return;
+		}
+
+		/* Its subscripts are held to what a function's are. */
+		glsl_limits_expression(shader, initializer);
+
+		/* The expression the global starts from. */
+		symbol->initializer = initializer;
+		return;
+	}
 
 	/* A const variable, a global and a uniform take a constant value. */
 	if (symbol->where == GLSL_VAR_CONST || global) {
@@ -5757,6 +5819,152 @@ check_use(
 			}
 		}
 	}
+}
+
+/*
+ * Marks what the initializers of the used globals read, from the last
+ * global to the first: an initializer reads only globals declared before
+ * its own, so one pass is enough.
+ */
+static void
+check_use_initializers(
+	struct glsl_shader *shader)
+{
+	struct glsl_symbol **globals;
+	struct glsl_symbol *symbol;
+	size_t count;
+	size_t index;
+
+	/* The globals, counted. */
+	count = 0U;
+	for (symbol = shader->globals; symbol != NULL; symbol = symbol->next_global)
+		count++;
+
+	/* The globals in declaration order. */
+	globals = glsl_alloc(&shader->arena, (count + 1U) * sizeof(*globals));
+	index = 0U;
+	for (symbol = shader->globals; symbol != NULL; symbol = symbol->next_global) {
+		globals[index] = symbol;
+		index++;
+	}
+
+	/* From the last: each used global's initializer. */
+	for (index = count; index > 0U; index--) {
+		symbol = globals[index - 1U];
+		if (symbol->used && symbol->initializer != NULL)
+			check_use(shader, symbol->initializer);
+	}
+}
+
+/*
+ * Reports whether a web page's 1.00 global initializer that is not constant
+ * reads only globals, uniforms and constants, writes nothing, and calls only
+ * constructors and built-in functions other than texture lookups.  The nodes
+ * still to read are kept on a stack of the walk's own, as a chain may be
+ * long.
+ */
+static int
+check_global_initializer(
+	struct glsl_shader *shader,
+	struct glsl_node *node)
+{
+	struct glsl_node *first[64];
+	struct glsl_node **stack;
+	struct glsl_node **grown;
+	struct glsl_node *child;
+	unsigned capacity;
+	unsigned depth;
+	unsigned index;
+	unsigned from;
+	int allowed;
+
+	/* The initializer alone, to start. */
+	stack = first;
+	capacity = 64U;
+	depth = 0U;
+	stack[depth] = node;
+	depth++;
+
+	/* Each node, then its children. */
+	while (depth > 0U) {
+		depth--;
+		node = stack[depth];
+		allowed = check_initializer_node(node);
+		if (!allowed)
+			return 0;
+
+		/* A call's first child names what it calls, which is judged above. */
+		from = 0U;
+		if (node->kind == GLSL_N_CALL)
+			from = 1U;
+
+		/* Each child and the rest of its list (a call's arguments). */
+		for (index = from; index < 4U; index++) {
+			for (child = node->child[index]; child != NULL; child = child->next) {
+				/* A larger stack when it is full. */
+				if (depth == capacity) {
+					grown = glsl_alloc(&shader->arena, (size_t)capacity * 2U * sizeof(*grown));
+					memcpy(grown, stack, depth * sizeof(*grown));
+					stack = grown;
+					capacity *= 2U;
+				}
+
+				/* The child on top. */
+				stack[depth] = child;
+				depth++;
+			}
+		}
+	}
+
+	/* Succeeded: nothing the initializer may not do. */
+	return 1;
+}
+
+/* Reports whether one node of a global initializer is allowed in it. */
+static int
+check_initializer_node(
+	const struct glsl_node *node)
+{
+	const struct glsl_node *argument;
+	int sampler;
+
+	/* What the node does. */
+	switch (node->kind) {
+	case GLSL_N_ASSIGN:
+	case GLSL_N_PREINC:
+	case GLSL_N_PREDEC:
+	case GLSL_N_POSTINC:
+	case GLSL_N_POSTDEC:
+		return 0;
+	case GLSL_N_IDENTIFIER:
+		/* A global, a constant or a uniform; not an input, an output or anything else. */
+		if (node->symbol == NULL)
+			return 1;
+		if (node->symbol->where == GLSL_VAR_GLOBAL)
+			return 1;
+		if (node->symbol->where == GLSL_VAR_CONST)
+			return 1;
+		if (node->symbol->where == GLSL_VAR_UNIFORM)
+			return 1;
+		return 0;
+	case GLSL_N_CALL:
+		/* A constructor or a built-in; not the shader's own function, nor a built-in that takes a sampler (a texture lookup). */
+		if ((node->flags & GLSL_NODE_CONSTRUCTOR) != 0U)
+			return 1;
+		if (node->function != NULL)
+			return 0;
+		for (argument = node->child[1]; argument != NULL; argument = argument->next) {
+			sampler = glsl_type_contains_sampler(argument->type);
+			if (sampler)
+				return 0;
+		}
+		return 1;
+	default:
+		break;
+	}
+
+	/* The other operators read their operands. */
+	return 1;
 }
 
 /* Returns the array of uniform blocks a subscript indexes (b[i] of uniform B { ... } b[N]), or NULL for any other node. */

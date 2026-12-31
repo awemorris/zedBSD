@@ -255,7 +255,7 @@ page_open(
 	wanted.preserve_drawing_buffer = preserve;
 
 	/* The session and the context in it. */
-	error = webgl_session_open(share, "https://a.example", &page->session);
+	error = webgl_session_open(share, share, "https://a.example", &page->session);
 	if (error != 0) {
 		check(0, "a session");
 		return error;

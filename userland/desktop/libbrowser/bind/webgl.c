@@ -13,13 +13,14 @@
  *
  * The context's object has a body that never moves, which keeps its canvas
  * and the picture the page shows of it.  What the layer gave (the context,
- * whose calls are made on one thread) is kept apart in a record on a list of
- * the process, for a finalizer cannot close a context: it only parts the
- * record from its body, and the record's thread closes it at its next break
- * (bind_webgl_process, or the next context it makes).  A window or a page
- * that goes closes its records at once.  A context that drew gives the page
- * its picture at the next rendering update, as a shared image the canvas
- * shows without its pixels passing through the processor.
+ * whose calls are made on one thread at a time) is kept apart in a record on
+ * a list of the process, for a finalizer cannot close a context: it only
+ * parts the record from its body, and the thread that runs the heap's scripts
+ * closes it at its next break (bind_webgl_process, or the next context it
+ * makes).  A window or a page that goes closes its records at once.  A
+ * context that drew gives the page its picture at the next rendering update,
+ * as a shared image the canvas shows without its pixels passing through the
+ * processor.
  *
  * An OffscreenCanvas is not composited: its drawing buffer goes on as it is,
  * and only one with a placeholder gives it away at a rendering update
@@ -52,9 +53,9 @@
 #define WEBGL_ORIGIN_TEXT	(BIND_ORIGIN_TEXT_MAX + 32)
 
 /*
- * Every context's record of the process, from its making until its thread
- * closes it, and the count of the calls of bind_webgl_deliver, both under
- * this lock.  No EGL is called and nothing is allocated in a heap under it.
+ * Every context's record of the process, from its making until it is closed,
+ * and the count of the calls of bind_webgl_deliver, both under this lock.  No
+ * EGL is called and nothing is allocated in a heap under it.
  */
 static struct wb_static_mutex webgl_lock = WB_STATIC_MUTEX_INIT;
 static struct webgl_record *webgl_records;
@@ -94,7 +95,7 @@ static void webgl_finalize(struct vm_heap *heap, struct vm_cell *cell);
 #endif
 static void webgl_part(struct bind_webgl *webgl);
 static void webgl_record_close(struct webgl_record *record);
-static void webgl_close_dead(void);
+static void webgl_close_dead(const struct vm_heap *heap);
 static void webgl_close_matching(const struct bind_window *window, const void *host);
 static void webgl_report_call(void *owner, const char *function, GLenum error, const char *message);
 static const char *webgl_error_name(GLenum error);
@@ -488,16 +489,15 @@ bind_webgl_deliver(
 }
 
 /*
- * Closes the contexts the collector let go, on their thread.
+ * Closes the contexts of a heap that the collector let go, on the thread that
+ * runs the heap's scripts.
  */
 void
 bind_webgl_process(
-	void *host)
+	struct vm_heap *heap)
 {
-	UNUSED_PARAMETER(host);
-
-	/* Every one of this thread's, of whichever page. */
-	webgl_close_dead();
+	/* Every one of the heap's, of whichever page or frame. */
+	webgl_close_dead(heap);
 }
 
 /*
@@ -662,7 +662,7 @@ webgl_context_make(
 		return 0;
 
 	/* The contexts the collector let go are closed first, which frees their sessions. */
-	webgl_close_dead();
+	webgl_close_dead(realm->heap);
 
 	/* The layer's context and its record, at the size the canvas has. */
 	webgl_owner_size(element, offscreen, &width, &height);
@@ -877,7 +877,7 @@ webgl_record_make(
 		return ENOMEM;
 	}
 	record->context = context;
-	record->thread = pthread_self();
+	record->heap = window->realm->heap;
 	record->host = window->host.context;
 	record->window = window;
 	record->width = (uint32_t)width;
@@ -909,12 +909,12 @@ webgl_context_open(
 	int error;
 	int retry;
 
-	/* The session of the origin on this thread. */
+	/* The session of the origin for the agent, which its heap stands for. */
 	webgl_origin_write(window, origin, sizeof(origin));
-	error = webgl_session_open(share, origin, &session);
+	error = webgl_session_open(share, window->realm->heap, origin, &session);
 	retry = bind_reclaim_retry(window->host.canvas_reclaim, error);
 	if (retry) {
-		error = webgl_session_open(share, origin, &session);
+		error = webgl_session_open(share, window->realm->heap, origin, &session);
 		bind_reclaim_retried(window->host.canvas_reclaim, error);
 	}
 	if (error != 0)
@@ -1098,7 +1098,7 @@ webgl_finalize(
 }
 #endif
 
-/* Parts a body from its record, which its thread closes later, and lets its pictures go. */
+/* Parts a body from its record, which is closed later, and lets its pictures go. */
 static void
 webgl_part(
 	struct bind_webgl *webgl)
@@ -1116,7 +1116,7 @@ webgl_part(
 	webgl_picture_drop(webgl);
 }
 
-/* Closes a record that is off the list, on its thread. */
+/* Closes a record that is off the list, on the thread that runs its heap's scripts. */
 static void
 webgl_record_close(
 	struct webgl_record *record)
@@ -1127,25 +1127,22 @@ webgl_record_close(
 	free(record);
 }
 
-/* Closes this thread's records whose bodies the collector let go. */
+/* Closes a heap's records whose bodies the collector let go. */
 static void
-webgl_close_dead(void)
+webgl_close_dead(
+	const struct vm_heap *heap)
 {
 	struct webgl_record **link;
 	struct webgl_record *record;
-	pthread_t self;
-	int same;
 	int error;
 
 	/* One at a time, each closed with the lock let go. */
-	self = pthread_self();
 	for (;;) {
 		error = wb_static_mutex_lock(&webgl_lock);
 		if (error != 0)
 			return;
 		for (link = &webgl_records; *link != NULL; link = &(*link)->next) {
-			same = pthread_equal((*link)->thread, self);
-			if ((*link)->body == NULL && same)
+			if ((*link)->body == NULL && (*link)->heap == heap)
 				break;
 		}
 		record = *link;

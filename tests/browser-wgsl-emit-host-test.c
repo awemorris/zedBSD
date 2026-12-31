@@ -37,6 +37,7 @@
 /* The most allocations one translation is tried with, and the most bindings it is given. */
 #define HOST_ALLOCATIONS	10000L
 #define HOST_BINDINGS		64U
+#define HOST_SETTINGS		32U
 
 /* A source read, checked and validated. */
 struct host_source {
@@ -56,7 +57,9 @@ static void (*const host_cases[])(void) = {
 	emit_call_cases,
 	emit_value_cases,
 	emit_flow_cases,
-	emit_sync_cases
+	emit_sync_cases,
+	emit_sample_cases,
+	emit_override_cases
 };
 
 /* The directory of the modules kept for spirv-val and the one of glslc's, from the command line. */
@@ -84,6 +87,14 @@ static long host_failed_allocations;
 /* The seconds the last translation took. */
 static double host_seconds;
 
+/* The values the next translation gives overrides, by their names. */
+static const char *host_setting_names[HOST_SETTINGS];
+static double host_setting_values[HOST_SETTINGS];
+static unsigned host_setting_count;
+
+/* Whether the translations are given the places wgsl_emit_bindings numbers. */
+static int host_listed;
+
 void *wgsl_test_malloc(size_t size);
 void *wgsl_test_calloc(size_t count, size_t size);
 void *wgsl_test_realloc(void *pointer, size_t size);
@@ -93,6 +104,8 @@ static int host_open(const char *name, const char *source, struct host_source *o
 static void host_close(struct host_source *opened);
 static const struct wgsl_entry *host_entry(const struct host_source *opened, const char *name);
 static int host_stage(const struct wgsl_entry *entry);
+static uint32_t host_settings(const char *name, const struct host_source *opened, struct wgsl_setting *settings);
+static size_t host_places(const char *name, const struct host_source *opened, const struct wgsl_entry *entry, struct wgsl_binding *bindings);
 static int host_emit(const char *name, const struct host_source *opened, const struct wgsl_entry *entry, uint32_t flags, struct wgsl_emitted *emitted, const char **why);
 static int host_compute(const char *name, const char *source, const uint32_t *input, uint32_t input_words, uint32_t *output, uint32_t output_words);
 
@@ -437,29 +450,98 @@ host_stage(
 }
 
 /*
- * Translates an entry point: first once for each of its allocations failing,
- * which must give ENOMEM and no words, then with none failing.
+ * Gives a value the next translation gives the override of this name.
  */
-static int
-host_emit(
+void
+emit_setting(
+	const char *name,
+	double value)
+{
+	/* Kept until a translation takes them. */
+	if (host_setting_count >= HOST_SETTINGS) {
+		emit_check(name, 0, "too many settings");
+		return;
+	}
+	host_setting_names[host_setting_count] = name;
+	host_setting_values[host_setting_count] = value;
+	host_setting_count++;
+}
+
+/* The settings given, by the OVERRIDE nodes of their names; they are then forgotten. */
+static uint32_t
+host_settings(
+	const char *name,
+	const struct host_source *opened,
+	struct wgsl_setting *settings)
+{
+	const struct wgsl_node *nodes;
+	const char *text;
+	size_t length;
+	uint32_t node;
+	uint32_t count;
+	unsigned index;
+	int differs;
+
+	/* Each name among the module's override declarations. */
+	nodes = opened->module->nodes;
+	count = 0U;
+	for (index = 0U; index < host_setting_count; index++) {
+		differs = 1;
+		for (node = nodes[opened->module->root].b; node != 0U; node = nodes[node].next) {
+			if (nodes[node].kind != WGSL_NODE_OVERRIDE)
+				continue;
+			text = wgsl_module_text(opened->module, nodes[node].token, &length);
+			if (length != strlen(host_setting_names[index]))
+				continue;
+			differs = memcmp(text, host_setting_names[index], length);
+			if (differs == 0)
+				break;
+		}
+		if (differs != 0) {
+			emit_check(name, 0, "no override of the name set");
+			continue;
+		}
+		settings[count].override = node;
+		settings[count].value = host_setting_values[index];
+		count++;
+	}
+	host_setting_count = 0U;
+
+	/* Succeeded: how many. */
+	return count;
+}
+
+/*
+ * The places of the resources: each at the group and binding its attributes
+ * give, or in the rows of wgsl_emit_bindings; how many.
+ */
+static size_t
+host_places(
 	const char *name,
 	const struct host_source *opened,
 	const struct wgsl_entry *entry,
-	uint32_t flags,
-	struct wgsl_emitted *emitted,
-	const char **why)
+	struct wgsl_binding *bindings)
 {
 	const struct wgsl_resource *resources;
-	struct wgsl_binding bindings[HOST_BINDINGS];
-	struct wgsl_emit_request request;
-	struct timespec before;
-	struct timespec after;
-	const char *unheld;
+	struct wb_vector rows;
 	size_t index;
 	size_t count;
-	long which;
 	int status;
-	int failed;
+
+	/* The rows the translation's own list gives, outside the failing of allocations. */
+	if (host_listed) {
+		wb_vector_init(&rows, sizeof(*bindings));
+		status = wgsl_emit_bindings(opened->validated, entry, &rows);
+		count = rows.count;
+		if (status != 0 || count > HOST_BINDINGS) {
+			emit_check(name, 0, "the bindings are not listed");
+			count = 0U;
+		}
+		if (count != 0U)
+			memcpy(bindings, rows.items, count * sizeof(*bindings));
+		wb_vector_release(&rows);
+		return count;
+	}
 
 	/* Each resource at the place its attributes give. */
 	resources = (const struct wgsl_resource *)opened->validated->resources.items;
@@ -473,6 +555,37 @@ host_emit(
 		bindings[index].binding = resources[index].binding;
 	}
 
+	/* Succeeded: the places. */
+	return count;
+}
+
+/*
+ * Translates an entry point: first once for each of its allocations failing,
+ * which must give ENOMEM and no words, then with none failing.
+ */
+static int
+host_emit(
+	const char *name,
+	const struct host_source *opened,
+	const struct wgsl_entry *entry,
+	uint32_t flags,
+	struct wgsl_emitted *emitted,
+	const char **why)
+{
+	struct wgsl_binding bindings[HOST_BINDINGS];
+	struct wgsl_setting settings[HOST_SETTINGS];
+	struct wgsl_emit_request request;
+	struct timespec before;
+	struct timespec after;
+	const char *unheld;
+	size_t count;
+	long which;
+	int status;
+	int failed;
+
+	/* The places of the resources. */
+	count = host_places(name, opened, entry, bindings);
+
 	/* What to translate. */
 	memset(&request, 0, sizeof(request));
 	request.validated = opened->validated;
@@ -480,6 +593,8 @@ host_emit(
 	request.bindings = bindings;
 	request.binding_count = (uint32_t)count;
 	request.flags = flags;
+	request.settings = settings;
+	request.setting_count = host_settings(name, opened, settings);
 
 	/* Each allocation failed once, until a translation makes fewer than the countdown. */
 	for (which = 1L; which < HOST_ALLOCATIONS; which++) {
@@ -513,6 +628,18 @@ host_emit(
 
 	/* Succeeded or not: what the translation gave. */
 	return status;
+}
+
+/*
+ * Gives the translations the places wgsl_emit_bindings numbers, or those of
+ * the attributes again.
+ */
+void
+emit_list_bindings(
+	int listed)
+{
+	/* Read by host_places. */
+	host_listed = listed;
 }
 
 /*

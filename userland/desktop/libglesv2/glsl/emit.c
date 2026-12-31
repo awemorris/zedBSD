@@ -53,6 +53,7 @@ static uint32_t emit_constant_part(struct emit_state *state, const struct glsl_t
 static uint32_t emit_zero(struct emit_state *state, const struct glsl_type *type);
 static uint32_t emit_variable(struct emit_state *state, const struct glsl_type *type);
 static void emit_globals(struct emit_state *state);
+static void emit_initializers(struct emit_state *state);
 static void emit_block(struct emit_state *state);
 static uint32_t emit_sampler(struct emit_state *state, unsigned uniform);
 static void emit_image(struct emit_state *state, struct glsl_symbol *symbol);
@@ -1234,6 +1235,35 @@ emit_globals(
 
 	/* gl_FragCoord and gl_PointCoord in GL's directions (ws068-p004). */
 	emit_directions(state);
+
+	/* The globals that start from other globals or uniforms, computed now. */
+	emit_initializers(state);
+}
+
+/*
+ * Stores, in declaration order, the values of the used globals whose
+ * initializers are not constant (a web page's 1.00 shader): main's first
+ * statements, after every global, uniform and sampler is declared.
+ */
+static void
+emit_initializers(
+	struct emit_state *state)
+{
+	struct glsl_symbol *symbol;
+	struct emit_value value;
+	uint32_t operands[2];
+
+	/* Each such global the code uses. */
+	for (symbol = state->shader->globals; symbol != NULL; symbol = symbol->next_global) {
+		if (!symbol->used || symbol->where != GLSL_VAR_GLOBAL || symbol->initializer == NULL)
+			continue;
+
+		/* The expression's value stored in the global's variable. */
+		value = glsl_emit_expression(state, symbol->initializer);
+		operands[0] = symbol->id;
+		operands[1] = value.id;
+		glsl_words_add(state->module, &state->module->body, SPV_OP_STORE, operands, 2U);
+	}
 }
 
 /* Loads the hidden uniform gl_ZedFragment (a, b, c, d) from the default block. */
@@ -1586,6 +1616,7 @@ emit_interface_decorations(
 	uint32_t variable)
 {
 	uint32_t value;
+	unsigned invariant;
 
 	/* The built-ins (gl_FragColor and gl_FragData are colour output 0). */
 	value = 0xffffffffU;
@@ -1683,10 +1714,15 @@ emit_interface_decorations(
 	if (symbol->builtin == GLSL_BUILTIN_SAMPLE_ID || symbol->builtin == GLSL_BUILTIN_SAMPLE_MASK_IN)
 		glsl_module_decorate(state->module, variable, SPV_DECORATION_FLAT, NULL, 0U);
 
+	/* A web page's fragment shader may call an input invariant, which the link compares and the module need not say. */
+	invariant = symbol->invariant;
+	if (state->shader->webgl != 0U && symbol->where == GLSL_VAR_INPUT)
+		invariant = 0U;
+
 	/* A built-in has no location, only its built-in and invariance (the levels are one per patch). */
 	if (value != 0xffffffffU) {
 		glsl_module_decorate(state->module, variable, SPV_DECORATION_BUILT_IN, &value, 1U);
-		if (symbol->invariant)
+		if (invariant)
 			glsl_module_decorate(state->module, variable, SPV_DECORATION_INVARIANT, NULL, 0U);
 		if (symbol->builtin == GLSL_BUILTIN_TESS_LEVEL_OUTER || symbol->builtin == GLSL_BUILTIN_TESS_LEVEL_INNER)
 			glsl_module_decorate(state->module, variable, SPV_DECORATION_PATCH, NULL, 0U);
@@ -1733,7 +1769,7 @@ emit_interface_decorations(
 	/* Centroid and invariance. */
 	if (symbol->centroid)
 		glsl_module_decorate(state->module, variable, SPV_DECORATION_CENTROID, NULL, 0U);
-	if (symbol->invariant)
+	if (invariant)
 		glsl_module_decorate(state->module, variable, SPV_DECORATION_INVARIANT, NULL, 0U);
 }
 

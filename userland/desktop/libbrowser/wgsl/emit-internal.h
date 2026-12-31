@@ -25,6 +25,7 @@
 
 #include "base/base.h"
 #include "wgsl/emit.h"
+#include "wgsl/value.h"
 
 /* The texts of the refusals that more than one file gives. */
 #define WGSL_EMIT_LATER		"this part of the shading language is not translated yet"
@@ -70,6 +71,15 @@ struct wgsl_path {
 #define WGSL_EFFECT_SAMPLE	0x04U	/* it reads a texture */
 #define WGSL_EFFECT_BARRIER	0x08U	/* it, or a function it calls, waits for the workgroup */
 
+/* One variable for a picture: a texture with a sampler, or alone (emit-sample.c). */
+struct wgsl_picture {
+	uint32_t texture;	/* the VAR node */
+	uint32_t sampler;	/* the VAR node, or 0 */
+	uint32_t variable;	/* its OpVariable */
+	uint32_t sampled;	/* the type of the sampled image */
+	uint32_t image;		/* the type of the image */
+};
+
 /* What a call's argument gives (emit-call.c). */
 struct wgsl_argument;
 
@@ -91,12 +101,19 @@ struct wgsl_frame {
 	struct wgsl_target *target;	/* the loop or switch that was open at the call */
 };
 
+/* The values an entry point's overrides make (override.c). */
+struct wgsl_overridden {
+	struct wgsl_values values;	/* the values made here: the module's are not changed */
+	uint32_t *numbers;		/* by node: its value's number in values, or 0 */
+};
+
 /* The state of one translation, from wgsl_emit until it returns. */
 struct wgsl_emitter {
 	const struct wgsl_emit_request *request;
 	const struct wgsl_validated *validated;
 	const struct wgsl_checked *checked;
 	const struct wgsl_module *tree;
+	struct wgsl_overridden overridden;	/* worked out before the translation */
 	struct glsl_arena arena;
 	struct glsl_module module;
 	int status;			/* what wgsl_emit returns when the emitter gives up */
@@ -151,6 +168,10 @@ struct wgsl_emitter {
 	 */
 	uint32_t **uniform_members;
 
+	/* The combined variables of the textures the entry point uses, and how many (emit-sample.c). */
+	struct wgsl_picture *pictures;
+	uint32_t picture_count;
+
 	/* The workgroup's size of a compute shader, all 0 for the other stages. */
 	uint32_t size[3];
 
@@ -159,6 +180,10 @@ struct wgsl_emitter {
 	uint32_t workgroup_count;
 	uint64_t shared;
 };
+
+/* The values of the overrides (override.c): 0, EINVAL or ENOTSUP with a static text in *why, or ENOMEM. */
+int wgsl_override_evaluate(const struct wgsl_emit_request *request, struct wgsl_overridden *overridden, const char **why);
+void wgsl_overridden_release(struct wgsl_overridden *overridden);
 
 /* The instructions and the blocks (emit.c). */
 PORTABLE_NORETURN void wgsl_emit_refuse(struct wgsl_emitter *emitter, int status, const char *why);
@@ -182,6 +207,7 @@ uint32_t wgsl_emit_int(struct wgsl_emitter *emitter, int32_t value);
 uint32_t wgsl_emit_float(struct wgsl_emitter *emitter, float value);
 uint32_t wgsl_emit_bool(struct wgsl_emitter *emitter, int value);
 uint32_t wgsl_emit_constant(struct wgsl_emitter *emitter, uint32_t number, uint32_t type);
+uint32_t wgsl_emit_override_constant(struct wgsl_emitter *emitter, uint32_t number);
 uint32_t wgsl_emit_zero(struct wgsl_emitter *emitter, uint32_t type);
 uint32_t wgsl_emit_splat(struct wgsl_emitter *emitter, uint32_t id, uint32_t type);
 uint32_t wgsl_emit_pointer_type(struct wgsl_emitter *emitter, uint32_t storage, uint32_t type_id);
@@ -214,6 +240,16 @@ void wgsl_emit_store(struct wgsl_emitter *emitter, const struct wgsl_path *path,
 
 /* The buffers and the workgroup variables (emit-resource.c). */
 void wgsl_emit_resources(struct wgsl_emitter *emitter);
+
+/* The variables of the textures, and the picture of a texture with a sampler; with 0, any one of the texture (emit-sample.c). */
+void wgsl_emit_pictures(struct wgsl_emitter *emitter);
+const struct wgsl_picture *wgsl_emit_picture(struct wgsl_emitter *emitter, uint32_t texture, uint32_t sampler);
+
+/* The functions that take a sampler: the arguments are not written yet, for some are handles (emit-sample.c). */
+uint32_t wgsl_emit_sample(struct wgsl_emitter *emitter, uint32_t node, uint32_t name);
+
+/* The coordinates of a sample or a load with the layer after them (emit-sample.c). */
+uint32_t wgsl_emit_coordinates(struct wgsl_emitter *emitter, uint32_t coordinates, uint32_t layer, uint32_t type);
 
 /* The inputs, the outputs and the entry point (emit-stage.c). */
 void wgsl_emit_inputs(struct wgsl_emitter *emitter);

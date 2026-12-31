@@ -952,3 +952,32 @@ for (var i = 0; i < 600; i++) { make(i % 2 ? 'urn:b' : 'urn:a'); mark(i % 2 ? 'u
 function tally(list) { var n = [0, 0]; list.forEach(function (e, i) { if (getComputedStyle(e).color !== 'rgb(0, 0, 0)') n[i % 2]++ }); return n.join(',') }
 t(tally(all), tally(att))</script>
 = 300,0 300,0
+@@ namespace-cssom
+<style>@namespace svg url(http://www.w3.org/2000/svg);@namespace "http://www.w3.org/1999/xhtml";svg|a , *|b,|i,svg|*,c,*|*,*{color:red}nope|i{color:red}[svg|href],[*|x],[|y]{color:red}p{svg|u,*|s,|b{color:red}}</style><script>var S=document.styleSheets[document.styleSheets.length-1];for(var i=0;i<S.cssRules.length;i++)t(S.cssRules[i].constructor.name,S.cssRules[i].cssText.replace(/\s+/g,' '));var r=S.cssRules[2];r.selectorText='svg|q';t(r.selectorText);r.selectorText='zz|q';t(r.selectorText);t(why(function(){return S.insertRule('svg|k{}',3)}),why(function(){return S.insertRule('zz|k{}',3)}),why(function(){return S.insertRule('@namespace f "x"',0)}));t(S.cssRules[0].prefix,S.cssRules[0].namespaceURI,S.cssRules[1].prefix===''?'empty':S.cssRules[1].prefix)</script>
+= CSSNamespaceRule @namespace svg url("http://www.w3.org/2000/svg");
+= CSSNamespaceRule @namespace url("http://www.w3.org/1999/xhtml");
+= CSSStyleRule svg|a, *|b, |i, svg|*, c, *|*, * { color: red; }
+= CSSStyleRule [svg|href], [*|x], [y] { color: red; }
+= CSSStyleRule p { & svg|u, & *|s, & |b { color: red; } }
+= svg|q
+= svg|q
+= 3 SyntaxError InvalidStateError
+= svg http://www.w3.org/2000/svg empty
+@@ namespace-cssom-probe
+<style>@namespace svg url(http://www.w3.org/2000/svg);@media all{}</style><script>var M=document.styleSheets[document.styleSheets.length-1].cssRules[1];function add(s){t(why(function(){M.insertRule(s+'{}',M.cssRules.length);return 'ok'}))}add('[title="zz|q"] svg|a');add('[zz|=x]');add('/*zz|q*/svg|a');add('s\\76g|a');add('[svg|href]');add('zz|a');add('[zz|href]');add('SVG|a');add('svg\\7c a|b');add('svg||a')</script>
+= ok
+= ok
+= ok
+= ok
+= ok
+= SyntaxError
+= SyntaxError
+= SyntaxError
+= SyntaxError
+= SyntaxError
+@@ namespace-cssom-undeclared
+<style>@namespace svg url(http://www.w3.org/2000/svg);p{svg|a{color:red}zz|b{color:red}}@media all{}</style><script>var S=document.styleSheets[document.styleSheets.length-1],P=S.cssRules[1],n=P.cssRules[0];t(P.cssRules.length,n.selectorText);n.selectorText='zz|q';t(n.selectorText);t(why(function(){return S.cssRules[2].insertRule('zz|k{}')}));t(why(function(){return S.insertRule('zz|k{}',1)}),S.cssRules.length)</script>
+= 1 & svg|a
+= & svg|a
+= SyntaxError
+= SyntaxError 3

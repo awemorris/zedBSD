@@ -178,9 +178,9 @@ bind_webgl_deliver(
  */
 void
 bind_webgl_process(
-	void *host)
+	struct vm_heap *heap)
 {
-	UNUSED_PARAMETER(host);
+	UNUSED_PARAMETER(heap);
 }
 
 /*

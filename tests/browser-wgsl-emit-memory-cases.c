@@ -58,7 +58,6 @@ static void memory_nested(void);
 static void memory_uniform(void);
 static void memory_wrapped(void);
 static void memory_draw(void);
-static void memory_refused(void);
 static void memory_unbound(void);
 
 /*
@@ -93,7 +92,6 @@ emit_memory_cases(void)
 	memory_draw();
 
 	/* What is not translated yet, and a resource with no place. */
-	memory_refused();
 	memory_unbound();
 }
 
@@ -873,18 +871,6 @@ memory_draw(void)
 			break;
 	}
 	emit_check("uniform-draw pixels", index == 256U, "not green");
-}
-
-/* What is left for the bundles that follow. */
-static void
-memory_refused(void)
-{
-	/* A workgroup array sized by an override comes later. */
-	emit_refused("workgroup",
-		"override n: u32 = 2u;\n"
-		"var<workgroup> w: array<u32, n>;\n"
-		"@compute @workgroup_size(1) fn main() { w[0] = 1u; }\n",
-		ENOTSUP, WGSL_EMIT_LATER);
 }
 
 /* A shader whose buffer the caller gave no place is refused with its own text. */

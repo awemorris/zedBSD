@@ -196,7 +196,7 @@ context_new(
 {
 	int error;
 
-	error = webgl_session_open(share, "https://a.example", session);
+	error = webgl_session_open(share, share, "https://a.example", session);
 	if (error != 0)
 		return error;
 	error = context_make(*session, version, context);
