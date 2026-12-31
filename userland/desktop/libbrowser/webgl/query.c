@@ -37,6 +37,7 @@ static int query_framebuffer_bits(const struct webgl_context *context, GLenum na
 static int query_read_pair(struct webgl_context *context, GLenum name, struct webgl_value *value);
 static int query_limit(const struct webgl_context *context, GLenum name, struct webgl_value *value);
 static int query_string(const struct webgl_context *context, GLenum name, struct webgl_value *value);
+static int query_draw_buffers(const struct webgl_context *context, GLenum name, struct webgl_value *value);
 static void answer_bool(struct webgl_value *value, int on);
 static void answer_int(struct webgl_value *value, GLint number);
 static void answer_uint(struct webgl_value *value, GLuint number);
@@ -89,6 +90,8 @@ webgl_get_parameter(
 		answered = query_limit(context, parameter, value);
 	if (!answered)
 		answered = query_string(context, parameter, value);
+	if (!answered)
+		answered = query_draw_buffers(context, parameter, value);
 
 	if (!answered)
 		webgl_error(context, "getParameter", GL_INVALID_ENUM, "pname is not a parameter");
@@ -451,6 +454,47 @@ query_binding(
 
 	/* Not one of these. */
 	return 0;
+}
+
+/* The names of WEBGL_draw_buffers, once it is on. */
+static int
+query_draw_buffers(
+	const struct webgl_context *context,
+	GLenum name,
+	struct webgl_value *value)
+{
+	const struct webgl_framebuffer *framebuffer;
+	unsigned index;
+
+	/* Without the extension there are no such names. */
+	if (context->colours == 1U)
+		return 0;
+
+	/* The counts. */
+	if (name == GL_MAX_COLOR_ATTACHMENTS || name == GL_MAX_DRAW_BUFFERS) {
+		answer_int(value, (GLint)context->colours);
+		return 1;
+	}
+	if (name < GL_DRAW_BUFFER0 || name >= GL_DRAW_BUFFER0 + context->colours)
+		return 0;
+	index = name - GL_DRAW_BUFFER0;
+
+	/* The drawing buffer's one. */
+	if (context->bindings.framebuffer == NULL) {
+		answer_uint(value, GL_NONE);
+		if (index == 0U && context->back_drawn)
+			answer_uint(value, GL_BACK);
+		return 1;
+	}
+
+	/* The page's own framebuffer's. */
+	framebuffer = (const struct webgl_framebuffer *)context->bindings.framebuffer;
+	answer_uint(value, GL_NONE);
+	if ((framebuffer->drawn & (1U << index)) != 0U)
+		answer_uint(value, GL_COLOR_ATTACHMENT0 + index);
+
+	/* Succeeded: answered. */
+	return 1;
 }
 
 /* The bits and samples of what is drawn to: the drawing buffer's from its attributes, else the framebuffer's. */

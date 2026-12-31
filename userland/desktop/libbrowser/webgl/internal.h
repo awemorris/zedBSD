@@ -114,6 +114,9 @@ struct webgl_limits {
 	/* The largest index a draw of an indexed buffer may name. */
 	uint32_t largest_index;
 
+	/* The most colours WEBGL_draw_buffers may give a framebuffer, at most WEBGL_COLOURS; 0 without OpenGL ES 3. */
+	GLint draw_buffers;
+
 	/* The most anisotropy a texture takes, on a device that filters so. */
 	GLfloat anisotropy;
 };
@@ -128,7 +131,8 @@ struct webgl_dead {
 /*
  * The bits of device_extensions: anisotropic filtering, float and half float
  * textures and their linear filtering, drawing into floats (found by a try,
- * not by a name) and into half floats, and blending into floats.
+ * not by a name) and into half floats, blending into floats, and colour
+ * attachments that blend and mask each alone.
  */
 #define WEBGL_DEVICE_ANISOTROPY		0x01U
 #define WEBGL_DEVICE_FLOAT		0x02U
@@ -138,6 +142,7 @@ struct webgl_dead {
 #define WEBGL_DEVICE_COLOR_FLOAT	0x20U
 #define WEBGL_DEVICE_COLOR_HALF		0x40U
 #define WEBGL_DEVICE_FLOAT_BLEND	0x80U
+#define WEBGL_DEVICE_INDEPENDENT_BLEND	0x100U
 
 /* The most levels a texture has (a side of 16384), and the faces. */
 #define WEBGL_LEVELS	15
@@ -173,13 +178,20 @@ struct webgl_texture {
 	int chain_whole;
 };
 
-/* The four places of a framebuffer. */
+/* The most colour places of a framebuffer; all after the first are of WEBGL_draw_buffers. */
+#define WEBGL_COLOURS	8U
+
+/*
+ * The places of a framebuffer.  The colour places after the first come last,
+ * so that the others keep their numbers; WEBGL_PLACE_COLOR_1 is colour 1.
+ */
 enum webgl_place {
 	WEBGL_PLACE_COLOR,
 	WEBGL_PLACE_DEPTH,
 	WEBGL_PLACE_STENCIL,
 	WEBGL_PLACE_DEPTH_STENCIL,
-	WEBGL_PLACES
+	WEBGL_PLACE_COLOR_1,
+	WEBGL_PLACES = WEBGL_PLACE_COLOR_1 + 7
 };
 
 /* What is attached to one place: object (held) is NULL, a texture or a renderbuffer; face is the texture's target. */
@@ -197,6 +209,10 @@ struct webgl_framebuffer {
 	struct webgl_object object;
 	int bound_once;
 	struct webgl_attachment places[WEBGL_PLACES];
+
+	/* A bit for each colour (bit i colour i): in coloured when its place has something, in drawn when draw buffer i is not NONE. */
+	unsigned coloured;
+	unsigned drawn;
 };
 
 /*
@@ -454,6 +470,14 @@ struct webgl_context {
 	/* Whether WebGL 1's extension of depth textures is on. */
 	int depth_textures;
 
+	/*
+	 * The colours a framebuffer of the page's may hold: 1 until
+	 * WEBGL_draw_buffers is on, then the device's most.  back_drawn says
+	 * whether the drawing buffer's one draw buffer is BACK (else NONE).
+	 */
+	unsigned colours;
+	int back_drawn;
+
 	/* What the device's OpenGL ES lists that an extension of the page needs (WEBGL_DEVICE_*), read once when the context is made. */
 	unsigned device_extensions;
 
@@ -552,6 +576,7 @@ struct webgl_inputs {
 struct webgl_link {
 	uint64_t serial;
 	int linked;
+	unsigned outputs;	/* bit i draw buffer i: what the fragment shader writes */
 	struct webgl_uniform *uniforms;
 	unsigned uniform_count;
 	struct webgl_attribute *attributes;
@@ -703,6 +728,8 @@ void webgl_framebuffer_extent(const struct webgl_context *context, GLsizei *widt
 GLenum webgl_framebuffer_colour(const struct webgl_context *context);
 GLenum webgl_framebuffer_colour_type(const struct webgl_context *context);
 void webgl_framebuffer_forget(struct webgl_context *context, const struct webgl_object *object);
+unsigned webgl_framebuffer_targets(const struct webgl_context *context);
+int webgl_framebuffer_floats_drawn(const struct webgl_context *context);
 void webgl_framebuffer_end(struct webgl_object *object);
 
 /* The bits of red, green, blue, alpha, depth and stencil of a renderbuffer's format (type 0) or a texture's format and type (renderbuffer.c). */

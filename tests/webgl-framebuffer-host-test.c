@@ -80,6 +80,23 @@ static const char *const quad_fragment =
 /* A triangle over the whole canvas. */
 static const float triangle[6] = { -1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f };
 
+/* The shaders of the draw buffers: two colours written apart, one broadcast to all, and a texture read into both. */
+static const char *const two_fragment =
+	"#extension GL_EXT_draw_buffers : require\n"
+	"precision mediump float;\n"
+	"uniform vec4 colour;\n"
+	"void main() { gl_FragData[0] = colour; gl_FragData[1] = colour.gbra; }\n";
+static const char *const broadcast_fragment =
+	"#extension GL_EXT_draw_buffers : require\n"
+	"precision mediump float;\n"
+	"uniform vec4 colour;\n"
+	"void main() { gl_FragColor = colour; }\n";
+static const char *const sampling_fragment =
+	"#extension GL_EXT_draw_buffers : require\n"
+	"precision mediump float;\n"
+	"uniform sampler2D image;\n"
+	"void main() { gl_FragColor = texture2D(image, vec2(0.5)); }\n";
+
 /* The program of the case that draws, and its two uniforms. */
 static struct webgl_uniform_location *colour_place;
 static struct webgl_uniform_location *depth_place;
@@ -118,6 +135,12 @@ static void test_lost(struct gpu_share *share);
 static void test_float_targets(struct gpu_share *share);
 static void test_float_blend(struct gpu_share *share);
 static void test_depth_textures(struct gpu_share *share);
+static void test_draw_buffers(struct gpu_share *share);
+static void test_draw_buffers_back(struct gpu_share *share);
+static void program_use(struct webgl_context *context, const char *source);
+static int texture_is(struct webgl_context *context, struct webgl_object *texture, unsigned red, unsigned green, unsigned blue);
+static void draw_buffers_two(struct webgl_context *context, GLenum first, GLenum second);
+static GLint draw_buffer_of(struct webgl_context *context, unsigned index);
 static GLint component_of(struct webgl_context *context);
 static GLint read_type_of(struct webgl_context *context);
 static int float_is(struct webgl_context *context, float red, float green, float blue, float alpha);
@@ -187,6 +210,8 @@ main(
 	test_float_targets(share);
 	test_float_blend(share);
 	test_depth_textures(share);
+	test_draw_buffers(share);
+	test_draw_buffers_back(share);
 
 	/* The end. */
 	gpu_share_close(share);
@@ -1938,5 +1963,341 @@ test_depth_textures(
 		expect(context, GL_NO_ERROR, name);
 	}
 	check(framebuffer != NULL, "the framebuffer was made");
+	page_close(&page);
+}
+
+/* Links the triangle's vertex shader with a fragment shader, uses it and takes the places of its uniforms. */
+static void
+program_use(
+	struct webgl_context *context,
+	const char *source)
+{
+	struct webgl_object *vertex;
+	struct webgl_object *fragment;
+	struct webgl_object *program;
+	struct webgl_value value;
+
+	/* The places of the last program go first. */
+	if (colour_place != NULL)
+		webgl_uniform_location_free(colour_place);
+	if (depth_place != NULL)
+		webgl_uniform_location_free(depth_place);
+
+	/* The program, with the extension the context has on. */
+	vertex = keep(webgl_create_shader(context, GL_VERTEX_SHADER));
+	webgl_shader_source(context, vertex, quad_vertex, strlen(quad_vertex));
+	webgl_compile_shader(context, vertex);
+	fragment = keep(webgl_create_shader(context, GL_FRAGMENT_SHADER));
+	webgl_shader_source(context, fragment, source, strlen(source));
+	webgl_compile_shader(context, fragment);
+	program = keep(webgl_create_program(context));
+	webgl_attach_shader(context, program, vertex);
+	webgl_attach_shader(context, program, fragment);
+	webgl_bind_attrib_location(context, program, 0U, "position");
+	webgl_link_program(context, program);
+	webgl_get_program_parameter(context, program, GL_LINK_STATUS, &value);
+	check(value.as.integers[0] == 1, "a program of draw buffers links");
+	webgl_use_program(context, program);
+	colour_place = webgl_get_uniform_location(context, program, "colour");
+	depth_place = webgl_get_uniform_location(context, program, "depth");
+}
+
+/* Whether a texture's first pixel is a colour (with alpha 1), read through a framebuffer of its own; the framebuffer in use stays. */
+static int
+texture_is(
+	struct webgl_context *context,
+	struct webgl_object *texture,
+	unsigned red,
+	unsigned green,
+	unsigned blue)
+{
+	struct webgl_object *held;
+	struct webgl_object *reader;
+	int right;
+
+	held = context->bindings.framebuffer;
+	reader = framebuffer_make(context);
+	give_texture(context, texture);
+	right = pixel_is(0, 0, red, green, blue, 255U);
+	webgl_bind_framebuffer(context, GL_FRAMEBUFFER, held);
+	webgl_delete_framebuffer(context, reader);
+
+	/* Succeeded: what was read. */
+	return right;
+}
+
+/* drawBuffersWEBGL with a list of two. */
+static void
+draw_buffers_two(
+	struct webgl_context *context,
+	GLenum first,
+	GLenum second)
+{
+	GLenum list[2];
+
+	list[0] = first;
+	list[1] = second;
+	webgl_draw_buffers(context, "drawBuffersWEBGL", list, 2);
+}
+
+/* What getParameter gives of a draw buffer. */
+static GLint
+draw_buffer_of(
+	struct webgl_context *context,
+	unsigned index)
+{
+	struct webgl_value value;
+
+	webgl_get_parameter(context, GL_DRAW_BUFFER0 + index, &value);
+
+	/* Succeeded: the answer. */
+	return (GLint)value.as.unsigneds[0];
+}
+
+/* WEBGL_draw_buffers on framebuffers of the page's: places, completeness, clears, draws and reads. */
+static void
+test_draw_buffers(
+	struct gpu_share *share)
+{
+	struct page page;
+	struct webgl_context *context;
+	struct webgl_object *framebuffer;
+	struct webgl_object *first;
+	struct webgl_object *second;
+	struct webgl_object *wide;
+	struct webgl_object *floats;
+	struct webgl_value value;
+	GLenum list[16];
+	GLint most;
+	unsigned char bytes[4];
+	unsigned index;
+	int offered;
+	int right;
+	int error;
+
+	error = page_open(share, &page, 1, 0, 0, 1);
+	if (error != 0)
+		return;
+	context = page.context;
+	program_make(context);
+	offered = webgl_extension_offered(context, WEBGL_EXT_DRAW_BUFFERS);
+	check(offered, "lavapipe offers draw buffers");
+	if (!offered) {
+		page_close(&page);
+		return;
+	}
+
+	/* Before the extension there are neither the points nor the names. */
+	framebuffer = framebuffer_make(context);
+	first = texture_make(context, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE);
+	webgl_framebuffer_texture_2d(context, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + 1U, GL_TEXTURE_2D, first, 0);
+	expect(context, GL_INVALID_ENUM, "no second colour point before the extension");
+	webgl_get_parameter(context, GL_MAX_DRAW_BUFFERS, &value);
+	expect(context, GL_INVALID_ENUM, "no count of draw buffers before the extension");
+	webgl_get_parameter(context, GL_DRAW_BUFFER0, &value);
+	expect(context, GL_INVALID_ENUM, "no draw buffer name before the extension");
+
+	/* With it: at least four of each. */
+	webgl_extension_enable(context, WEBGL_EXT_DRAW_BUFFERS);
+	webgl_get_parameter(context, GL_MAX_DRAW_BUFFERS, &value);
+	most = value.as.integers[0];
+	check(most >= 4 && most <= 8, "four to eight draw buffers");
+	webgl_get_parameter(context, GL_MAX_COLOR_ATTACHMENTS, &value);
+	check(value.as.integers[0] == most, "as many colour attachments");
+	webgl_get_parameter(context, GL_DRAW_BUFFER0 + (GLenum)most, &value);
+	expect(context, GL_INVALID_ENUM, "no name past the last draw buffer");
+
+	/* A new framebuffer writes its first colour alone, and draw buffer i takes its own colour or none. */
+	check(draw_buffer_of(context, 0U) == GL_COLOR_ATTACHMENT0, "draw buffer 0 starts on its colour");
+	check(draw_buffer_of(context, 1U) == GL_NONE, "draw buffer 1 starts off");
+	list[0] = GL_BACK;
+	webgl_draw_buffers(context, "drawBuffersWEBGL", list, 1);
+	expect(context, GL_INVALID_OPERATION, "BACK is not a framebuffer's");
+	draw_buffers_two(context, GL_COLOR_ATTACHMENT0 + 1U, GL_COLOR_ATTACHMENT0);
+	expect(context, GL_INVALID_OPERATION, "colours out of order");
+	for (index = 0U; index < 16U; index++)
+		list[index] = GL_NONE;
+	webgl_draw_buffers(context, "drawBuffersWEBGL", list, most + 1);
+	expect(context, GL_INVALID_VALUE, "more draw buffers than there are");
+	draw_buffers_two(context, GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT0 + 1U);
+	expect(context, GL_NO_ERROR, "both colours chosen");
+	check(draw_buffer_of(context, 1U) == GL_COLOR_ATTACHMENT0 + 1, "draw buffer 1 reads back");
+
+	/* Two colours attached: complete, and each is asked about. */
+	second = texture_make(context, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE);
+	give_texture(context, first);
+	webgl_framebuffer_texture_2d(context, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + 1U, GL_TEXTURE_2D, second, 0);
+	expect(context, GL_NO_ERROR, "a second colour attaches");
+	check(status_of(context) == GL_FRAMEBUFFER_COMPLETE, "two colours are complete");
+	value = attachment_answer(context, GL_COLOR_ATTACHMENT0 + 1U, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE);
+	check(value.as.unsigneds[0] == GL_TEXTURE, "the second colour is a texture");
+
+	/* A clear reaches every colour chosen, through the colour mask. */
+	webgl_clear_color(context, 1.0f, 0.0f, 0.0f, 1.0f);
+	webgl_clear(context, GL_COLOR_BUFFER_BIT);
+	right = texture_is(context, first, 255U, 0U, 0U);
+	check(right, "the clear reached colour 0");
+	right = texture_is(context, second, 255U, 0U, 0U);
+	check(right, "the clear reached colour 1");
+	draw_buffers_two(context, GL_NONE, GL_COLOR_ATTACHMENT0 + 1U);
+	webgl_clear_color(context, 0.0f, 0.0f, 1.0f, 1.0f);
+	webgl_clear(context, GL_COLOR_BUFFER_BIT);
+	right = texture_is(context, first, 255U, 0U, 0U);
+	check(right, "NONE kept colour 0 from the clear");
+	right = texture_is(context, second, 0U, 0U, 255U);
+	check(right, "colour 1 was cleared alone");
+
+	/* A draw writes each output into its colour, and NONE nothing. */
+	draw_buffers_two(context, GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT0 + 1U);
+	program_use(context, two_fragment);
+	paint(context, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f);
+	expect(context, GL_NO_ERROR, "a draw of two outputs");
+	right = texture_is(context, first, 0U, 255U, 0U);
+	check(right, "output 0 in colour 0");
+	right = texture_is(context, second, 255U, 0U, 0U);
+	check(right, "output 1 in colour 1");
+	draw_buffers_two(context, GL_COLOR_ATTACHMENT0, GL_NONE);
+	paint(context, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f);
+	right = texture_is(context, first, 0U, 0U, 255U);
+	check(right, "colour 0 is drawn with colour 1 off");
+	right = texture_is(context, second, 255U, 0U, 0U);
+	check(right, "NONE kept colour 1 from the draw");
+
+	/* A colour written that the shader has no output for is refused, unless every channel is masked. */
+	draw_buffers_two(context, GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT0 + 1U);
+	program_use(context, quad_fragment);
+	paint(context, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f);
+	expect(context, GL_INVALID_OPERATION, "gl_FragColor without the extension writes colour 0 alone");
+	webgl_color_mask(context, GL_FALSE, GL_TRUE, GL_FALSE, GL_FALSE);
+	paint(context, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f);
+	expect(context, GL_INVALID_OPERATION, "a channel masked changes nothing");
+	webgl_color_mask(context, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+	paint(context, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f);
+	expect(context, GL_NO_ERROR, "every channel masked draws nothing and no error");
+	webgl_color_mask(context, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	right = texture_is(context, first, 0U, 0U, 255U);
+	check(right, "the refused draws wrote nothing");
+	draw_buffers_two(context, GL_NONE, GL_NONE);
+	paint(context, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f);
+	expect(context, GL_NO_ERROR, "no colour chosen asks no output");
+
+	/* The broadcast writes gl_FragColor into every colour. */
+	draw_buffers_two(context, GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT0 + 1U);
+	program_use(context, broadcast_fragment);
+	paint(context, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f);
+	expect(context, GL_NO_ERROR, "the broadcast");
+	right = texture_is(context, first, 255U, 255U, 0U);
+	check(right, "the broadcast reached colour 0");
+	right = texture_is(context, second, 255U, 255U, 0U);
+	check(right, "the broadcast reached colour 1");
+
+	/* A texture drawn into at any colour is not sampled. */
+	program_use(context, sampling_fragment);
+	webgl_bind_texture(context, GL_TEXTURE_2D, second);
+	webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	paint(context, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+	expect(context, GL_INVALID_OPERATION, "colour 1's texture is not sampled");
+	webgl_bind_texture(context, GL_TEXTURE_2D, NULL);
+
+	/* The reads take colour 0, and without it there is nothing to read. */
+	program_use(context, two_fragment);
+	webgl_framebuffer_texture_2d(context, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, NULL, 0);
+	check(status_of(context) == GL_FRAMEBUFFER_COMPLETE, "colour 1 alone is complete");
+	webgl_read_pixels(context, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, bytes, sizeof(bytes), GL_UNSIGNED_BYTE);
+	expect(context, GL_INVALID_OPERATION, "nothing to read without colour 0");
+	paint(context, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f);
+	expect(context, GL_NO_ERROR, "a draw with colour 1 alone attached");
+	right = texture_is(context, second, 0U, 255U, 0U);
+	check(right, "output 1 in the only colour");
+
+	/* One image in two colours, and colours of two sizes. */
+	give_texture(context, second);
+	check(status_of(context) == GL_FRAMEBUFFER_UNSUPPORTED, "one image in two colours is unsupported");
+	give_texture(context, first);
+	wide = texture_make(context, 8, 4, GL_RGBA, GL_UNSIGNED_BYTE);
+	webgl_framebuffer_texture_2d(context, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + 1U, GL_TEXTURE_2D, wide, 0);
+	check(status_of(context) == GL_FRAMEBUFFER_INCOMPLETE_DIMENSIONS, "colours of two sizes");
+
+	/* A float colour written blends only with EXT_float_blend. */
+	webgl_extension_enable(context, WEBGL_EXT_FLOAT);
+	context->float_blend = 0;
+	floats = texture_make(context, 4, 4, GL_RGBA, GL_FLOAT);
+	webgl_framebuffer_texture_2d(context, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + 1U, GL_TEXTURE_2D, floats, 0);
+	webgl_enable(context, GL_BLEND);
+	paint(context, 0.5f, 0.5f, 0.5f, 0.5f, 0.0f);
+	expect(context, GL_INVALID_OPERATION, "a float colour written does not blend");
+	draw_buffers_two(context, GL_COLOR_ATTACHMENT0, GL_NONE);
+	paint(context, 0.5f, 0.5f, 0.5f, 0.5f, 0.0f);
+	expect(context, GL_NO_ERROR, "a float colour not written blends nothing");
+	webgl_disable(context, GL_BLEND);
+
+	/* Deleting the framebuffer leaves the drawing buffer's BACK. */
+	webgl_delete_framebuffer(context, framebuffer);
+	check(draw_buffer_of(context, 0U) == GL_BACK, "the drawing buffer's BACK after the delete");
+	page_close(&page);
+}
+
+/* drawBuffersWEBGL of the drawing buffer: BACK or NONE, which the layer's own clears do not obey. */
+static void
+test_draw_buffers_back(
+	struct gpu_share *share)
+{
+	struct page page;
+	struct webgl_context *context;
+	struct paint_shared_image *image;
+	GLenum list[2];
+	int right;
+	int error;
+
+	error = page_open(share, &page, 1, 0, 0, 0);
+	if (error != 0)
+		return;
+	context = page.context;
+	webgl_extension_enable(context, WEBGL_EXT_DRAW_BUFFERS);
+	check(draw_buffer_of(context, 0U) == GL_BACK, "the drawing buffer writes BACK");
+	check(draw_buffer_of(context, 1U) == GL_NONE, "and no second one");
+
+	/* The drawing buffer takes one, BACK or NONE. */
+	webgl_draw_buffers(context, "drawBuffersWEBGL", NULL, 0);
+	expect(context, GL_INVALID_OPERATION, "an empty list");
+	draw_buffers_two(context, GL_NONE, GL_NONE);
+	expect(context, GL_INVALID_OPERATION, "two of the drawing buffer's");
+	list[0] = GL_COLOR_ATTACHMENT0;
+	webgl_draw_buffers(context, "drawBuffersWEBGL", list, 1);
+	expect(context, GL_INVALID_OPERATION, "a colour attachment is not the drawing buffer's");
+
+	/* NONE keeps a clear off. */
+	webgl_clear_color(context, 1.0f, 1.0f, 0.0f, 1.0f);
+	webgl_clear(context, GL_COLOR_BUFFER_BIT);
+	list[0] = GL_NONE;
+	webgl_draw_buffers(context, "drawBuffersWEBGL", list, 1);
+	expect(context, GL_NO_ERROR, "NONE of the drawing buffer");
+	check(draw_buffer_of(context, 0U) == GL_NONE, "NONE reads back");
+	webgl_clear_color(context, 1.0f, 0.0f, 1.0f, 1.0f);
+	webgl_clear(context, GL_COLOR_BUFFER_BIT);
+	right = pixel_is(0, 0, 255U, 255U, 0U, 255U);
+	check(right, "NONE kept the drawing buffer");
+
+	/* The picture given to the page is cleared after, NONE or not. */
+	error = webgl_context_present(context, &image);
+	check(error == 0, "a picture");
+	if (error == 0)
+		paint_shared_image_drop(image);
+	webgl_clear(context, GL_COLOR_BUFFER_BIT);
+	right = pixel_is(0, 0, 0U, 0U, 0U, 0U);
+	check(right, "the presented buffer was cleared with NONE set");
+
+	/* A new size is cleared and keeps the page's NONE. */
+	error = webgl_context_resize(context, SIDE * 2U, SIDE);
+	check(error == 0, "a resize");
+	webgl_clear(context, GL_COLOR_BUFFER_BIT);
+	right = pixel_is(0, 0, 0U, 0U, 0U, 0U);
+	check(right, "the new buffer keeps NONE");
+	list[0] = GL_BACK;
+	webgl_draw_buffers(context, "drawBuffersWEBGL", list, 1);
+	webgl_clear(context, GL_COLOR_BUFFER_BIT);
+	right = pixel_is(0, 0, 255U, 0U, 255U, 255U);
+	check(right, "BACK writes again");
+	expect(context, GL_NO_ERROR, "no error at the end");
 	page_close(&page);
 }
