@@ -11,7 +11,14 @@
  *
  * One native serves every operation and one every attribute.  The number of
  * the member that runs finds its entry in a table made once from the
- * interface's members, so no name is compared at a call.
+ * interface's members, so no name is compared at a call.  This file holds the
+ * dispatch, the conversions and the members about the context itself; the
+ * state's operations are in webgl-state.c and those of buffers, attributes and
+ * draws in webgl-buffer.c.
+ *
+ * A call converts its arguments in order, which may run script and collect,
+ * and only then takes the addresses of the bytes and lists it was given; from
+ * there to the layer's calls nothing runs that could move or take them.
  */
 
 #include "bind/webgl-internal.h"
@@ -22,21 +29,42 @@
 #include "js/js.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* The most members of the interface, its prototype's and its constants. */
 #define WEBGL_MEMBERS		1024U
 
+/* The most numbers an iterable may give a list, and the room a list starts with. */
+#define WEBGL_LIST_MOST		(1U << 28)
+#define WEBGL_LIST_FIRST	16U
+
+/* 2^64 and 2^63, the range of WebIDL's long long. */
+#define WEBGL_TWO_64		18446744073709551616.0
+#define WEBGL_TWO_63		9223372036854775808.0
+
+/* What a source of no bytes is read from, for the layer takes NULL for the page's null alone. */
+static const unsigned char webgl_no_bytes = 0U;
+
 static void webgl_methods_fill(void *argument);
 static int webgl_dispatch(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int webgl_argument_read(struct vm_realm *realm, char letter, vm_value value, union webgl_argument *argument);
+static int webgl_call_run(struct webgl_call *call, const struct webgl_method *method, size_t needed, vm_value *result);
+static void webgl_call_release(struct webgl_call *call);
+static int webgl_argument_read(struct webgl_call *call, char letter, size_t at);
+static void webgl_argument_reach(struct webgl_call *call, char letter, size_t at);
+static int webgl_object_read(struct webgl_call *call, size_t at, int nullable);
+static int webgl_floats_read(struct webgl_call *call, size_t at);
+static int webgl_list_read(struct webgl_call *call, size_t at);
+static int webgl_list_append(struct webgl_call *call, size_t at, size_t count, size_t *room, GLfloat number);
+static int webgl_source_read(struct webgl_call *call, size_t at);
+static int webgl_data_read(struct webgl_call *call, size_t at);
+static int64_t webgl_offset(double number);
+static int webgl_argument_type(struct webgl_call *call, size_t at, const char *type);
 static int webgl_arguments_short(struct vm_realm *realm, const char *name, unsigned needed, unsigned count);
 static vm_value webgl_boolean(int flag);
 static int webgl_member_set(struct vm_realm *realm, const vm_value *object, const char *name, const vm_value *value);
-static int webgl_clear_run(struct webgl_call *call, vm_value *result);
-static int webgl_clear_color_run(struct webgl_call *call, vm_value *result);
-static int webgl_viewport_run(struct webgl_call *call, vm_value *result);
 static int webgl_get_error_run(struct webgl_call *call, vm_value *result);
 static int webgl_context_attributes_run(struct webgl_call *call, vm_value *result);
 static int webgl_context_lost_run(struct webgl_call *call, vm_value *result);
@@ -46,20 +74,25 @@ static int webgl_canvas_run(struct webgl_call *call, vm_value *result);
 static int webgl_width_run(struct webgl_call *call, vm_value *result);
 static int webgl_height_run(struct webgl_call *call, vm_value *result);
 
-/* The operations and attributes of the context's state.  The table is constant for the life of the program. */
-const struct webgl_method webgl_state_methods[] = {
-	{ "canvas", "", 0, webgl_canvas_run },
-	{ "drawingBufferWidth", "", 0, webgl_width_run },
-	{ "drawingBufferHeight", "", 0, webgl_height_run },
-	{ "getContextAttributes", "", 0, webgl_context_attributes_run },
-	{ "isContextLost", "", 0, webgl_context_lost_run },
-	{ "getSupportedExtensions", "", 0, webgl_extensions_run },
-	{ "getExtension", "s", 0, webgl_extension_run },
-	{ "clear", "e", 1, webgl_clear_run },
-	{ "clearColor", "ffff", 0, webgl_clear_color_run },
-	{ "viewport", "iiii", 0, webgl_viewport_run },
-	{ "getError", "", 0, webgl_get_error_run },
-	{ NULL, NULL, 0, NULL }
+/* The operations and attributes about the context itself.  The table is constant for the life of the program. */
+static const struct webgl_method webgl_context_methods[] = {
+	{ "canvas", "", 0, 0, webgl_canvas_run },
+	{ "drawingBufferWidth", "", 0, 0, webgl_width_run },
+	{ "drawingBufferHeight", "", 0, 0, webgl_height_run },
+	{ "getContextAttributes", "", 0, 0, webgl_context_attributes_run },
+	{ "isContextLost", "", 0, 0, webgl_context_lost_run },
+	{ "getSupportedExtensions", "", 0, 0, webgl_extensions_run },
+	{ "getExtension", "s", 0, 0, webgl_extension_run },
+	{ "getError", "", 0, 0, webgl_get_error_run },
+	{ NULL, NULL, 0, 0, NULL }
+};
+
+/* Every file's table of members, which the table by index is made from; the list ends with NULL. */
+static const struct webgl_method *const webgl_tables[] = {
+	webgl_context_methods,
+	webgl_state_methods,
+	webgl_buffer_methods,
+	NULL
 };
 
 /*
@@ -124,6 +157,7 @@ webgl_methods_fill(
 	const struct webgl_method *method;
 	uint32_t number;
 	uint32_t index;
+	size_t table;
 	int error;
 	int same;
 
@@ -138,11 +172,13 @@ webgl_methods_fill(
 		member = bind_surface_entry_member(entry, index);
 		if (member == NULL)
 			break;
-		for (method = webgl_state_methods; method->name != NULL; method++) {
-			same = strcmp(method->name, member->name);
-			if (same == 0) {
-				webgl_methods[index] = method;
-				break;
+
+		/* The entry of the member's name, of whichever file. */
+		for (table = 0; webgl_tables[table] != NULL; table++) {
+			for (method = webgl_tables[table]; method->name != NULL; method++) {
+				same = strcmp(method->name, member->name);
+				if (same == 0)
+					webgl_methods[index] = method;
 			}
 		}
 	}
@@ -165,9 +201,11 @@ webgl_dispatch(
 	struct vm_object *object;
 	struct bind_webgl *webgl;
 	struct webgl_call call;
+	vm_value made;
 	uint32_t number;
 	uint32_t index;
 	size_t needed;
+	size_t mark;
 	size_t at;
 	int is_object;
 	int error;
@@ -206,28 +244,67 @@ webgl_dispatch(
 		return status;
 	}
 	memset(&call, 0, sizeof(call));
+	call.realm = realm;
+	call.webgl = webgl;
+	call.name = method->name;
+	call.operation = method->operation;
+	call.count = count;
+
+	/* Keeps the receiver, the arguments and the answer in slots over the conversions, which may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &this_value);
+	for (at = 0; at < needed; at++)
+		call.values[at] = args[at];
+	vm_pin_local_values(realm->heap, call.values, needed);
+	vm_pin_local(realm->heap, &made);
+
+	/* The conversions and the member itself; the list copies go whatever it reports. */
+	status = webgl_call_run(&call, method, needed, &made);
+	webgl_call_release(&call);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the member's answer. */
+	*result = made;
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Converts the arguments, finds the context and runs the member. */
+static int
+webgl_call_run(
+	struct webgl_call *call,
+	const struct webgl_method *method,
+	size_t needed,
+	vm_value *result)
+{
+	size_t at;
+	int status;
+
+	/* Left to right; the first that throws ends the call, the state of the context untouched. */
 	for (at = 0; at < needed; at++) {
-		status = webgl_argument_read(realm, method->signature[at], args[at], &call.arguments[at]);
+		status = webgl_argument_read(call, method->signature[at], at);
 		if (status != 0)
 			return status;
 	}
 
 	/* Converting may have run script that left the page, so the context is looked for now. */
-	call.realm = realm;
-	call.webgl = webgl;
-	call.name = method->name;
-	call.count = count;
-	if (webgl->record != NULL)
-		call.context = webgl->record->context;
+	if (call->webgl->record != NULL)
+		call->context = call->webgl->record->context;
 
 	/* A draw goes into a buffer of the canvas's size. */
-	if (method->draws && call.context != NULL)
-		webgl_size_fit(webgl);
-	status = method->run(&call, result);
-	if (call.context != NULL)
-		webgl_said_flush(webgl);
-	if (method->draws && call.context != NULL)
-		webgl_drawn_note(webgl);
+	if (method->draws && call->context != NULL)
+		webgl_size_fit(call->webgl);
+
+	/* The addresses of the bytes and lists, taken now that no script or collection comes before the layer. */
+	for (at = 0; at < needed; at++)
+		webgl_argument_reach(call, method->signature[at], at);
+
+	/* The member, what the layer refused of it on the console, and the picture it drew. */
+	status = method->run(call, result);
+	if (call->context != NULL)
+		webgl_said_flush(call->webgl);
+	if (method->draws && call->context != NULL)
+		webgl_drawn_note(call->webgl);
 	if (status != 0)
 		return status;
 
@@ -235,14 +312,27 @@ webgl_dispatch(
 	return 0;
 }
 
-/* Converts one argument as its letter says (WebIDL's conversions). */
+/* Frees the copies of the lists a call was given. */
+static void
+webgl_call_release(
+	struct webgl_call *call)
+{
+	size_t at;
+
+	/* One place each argument, NULL where there was none. */
+	for (at = 0; at < WEBGL_ARGUMENTS; at++)
+		free(call->lists[at]);
+}
+
+/* Converts one argument as its letter says (WebIDL's conversions), which may run script. */
 static int
 webgl_argument_read(
-	struct vm_realm *realm,
+	struct webgl_call *call,
 	char letter,
-	vm_value value,
-	union webgl_argument *argument)
+	size_t at)
 {
+	struct vm_realm *realm;
+	union webgl_argument *argument;
 	struct vm_string *string;
 	uint32_t natural;
 	int32_t integer;
@@ -250,37 +340,356 @@ webgl_argument_read(
 	int status;
 
 	/* Each letter of union webgl_argument, and s for a string that is not kept. */
+	realm = call->realm;
+	argument = &call->arguments[at];
+	status = 0;
 	switch (letter) {
 	case 'e':
-		status = vm_to_uint32(realm, value, &natural);
-		if (status != 0)
-			return status;
-		argument->number = (GLenum)natural;
+		status = vm_to_uint32(realm, call->values[at], &natural);
+		if (status == 0)
+			argument->number = (GLenum)natural;
 		break;
 	case 'i':
-		status = vm_to_int32(realm, value, &integer);
-		if (status != 0)
-			return status;
-		argument->integer = (GLint)integer;
+		status = vm_to_int32(realm, call->values[at], &integer);
+		if (status == 0)
+			argument->integer = (GLint)integer;
 		break;
 	case 'f':
-		status = vm_to_number(realm, value, &number);
-		if (status != 0)
-			return status;
-		argument->real = (GLfloat)number;
+		status = vm_to_number(realm, call->values[at], &number);
+		if (status == 0)
+			argument->real = (GLfloat)number;
+		break;
+	case 'l':
+		status = vm_to_number(realm, call->values[at], &number);
+		if (status == 0)
+			argument->offset = webgl_offset(number);
 		break;
 	case 'b':
-		argument->flag = (GLboolean)vm_to_boolean(value);
+		argument->flag = (GLboolean)vm_to_boolean(call->values[at]);
+		break;
+	case 'B':
+		status = webgl_object_read(call, at, 1);
+		break;
+	case 'K':
+		status = webgl_object_read(call, at, 0);
+		break;
+	case 'F':
+		status = webgl_floats_read(call, at);
+		break;
+	case 'Y':
+		status = webgl_source_read(call, at);
+		break;
+	case 'D':
+		status = webgl_data_read(call, at);
 		break;
 	default:
-		status = bind_to_string(realm, value, &string);
-		if (status != 0)
-			return status;
+		status = bind_to_string(realm, call->values[at], &string);
 		break;
 	}
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the argument. */
 	return 0;
+}
+
+/*
+ * Takes the address and length of a typed array, a buffer source or a list
+ * copy, after every conversion: what a script detached meanwhile has nothing.
+ */
+static void
+webgl_argument_reach(
+	struct webgl_call *call,
+	char letter,
+	size_t at)
+{
+	struct webgl_list *list;
+	const void *elements;
+	unsigned char *bytes;
+	size_t length;
+
+	/* Where this argument's address and count go. */
+	list = &call->arguments[at].list;
+
+	/* A list copy is where it was made. */
+	if (call->forms[at] == WEBGL_FORM_LIST) {
+		list->data = call->lists[at];
+		return;
+	}
+
+	/* The others have nothing to take. */
+	if (call->forms[at] != WEBGL_FORM_VIEW)
+		return;
+
+	/* A Float32Array's floats. */
+	if (letter == 'F') {
+		(void)js_typed_elements(call->values[at], JS_TYPED_FLOAT32, &elements, &length);
+		list->data = elements;
+		list->count = length;
+		return;
+	}
+
+	/* A buffer source's bytes, from a place that is not NULL when there are none. */
+	bytes = NULL;
+	length = 0U;
+	(void)js_typed_bytes(call->values[at], &bytes, &length);
+	list->data = &webgl_no_bytes;
+	if (length != 0U)
+		list->data = bytes;
+	list->count = length;
+}
+
+/* Reads a WebGLBuffer, or null where the operation takes it. */
+static int
+webgl_object_read(
+	struct webgl_call *call,
+	size_t at,
+	int nullable)
+{
+	struct webgl_object *object;
+	int found;
+	int status;
+
+	/* Null and undefined are no object. */
+	call->arguments[at].object = NULL;
+	if (nullable && (call->values[at] == VM_VALUE_NULL || call->values[at] == VM_VALUE_UNDEFINED))
+		return 0;
+
+	/* One of the page's buffers, of any context: the layer refuses one of another. */
+	found = bind_webgl_unwrap(call->values[at], WEBGL_BUFFER, &object);
+	if (!found) {
+		status = webgl_argument_type(call, at, "WebGLBuffer");
+		return status;
+	}
+	call->arguments[at].object = object;
+
+	/* Succeeded: the object, which the pinned argument keeps. */
+	return 0;
+}
+
+/* Reads a Float32List: a Float32Array itself, or else the numbers another object's iterator gives. */
+static int
+webgl_floats_read(
+	struct webgl_call *call,
+	size_t at)
+{
+	const void *elements;
+	size_t count;
+	int is_floats;
+	int is_object;
+	int status;
+
+	/* A Float32Array is read after the conversions. */
+	is_floats = js_typed_elements(call->values[at], JS_TYPED_FLOAT32, &elements, &count);
+	if (is_floats) {
+		call->forms[at] = WEBGL_FORM_VIEW;
+		return 0;
+	}
+
+	/* Anything else must be an object with an iterator. */
+	is_object = vm_value_is_object(call->values[at]);
+	if (!is_object) {
+		status = webgl_argument_type(call, at, "Float32List");
+		return status;
+	}
+	status = webgl_list_read(call, at);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the list's copy. */
+	return 0;
+}
+
+/* Copies the numbers an iterable gives; a throw of ours or of a conversion closes the iteration. */
+static int
+webgl_list_read(
+	struct webgl_call *call,
+	size_t at)
+{
+	struct vm_realm *realm;
+	vm_value iterator;
+	vm_value item;
+	double number;
+	size_t count;
+	size_t room;
+	size_t mark;
+	int done;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	realm = call->realm;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &iterator);
+	vm_pin_local(realm->heap, &item);
+
+	/* The iterator of the value. */
+	status = vm_iter_start(realm, call->values[at], &iterator);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Each number in turn. */
+	count = 0U;
+	room = 0U;
+	for (;;) {
+		item = VM_VALUE_UNDEFINED;
+		status = vm_iter_next(realm, iterator, &item, &done);
+		if (status != 0 || done)
+			break;
+		status = vm_to_number(realm, item, &number);
+		if (status == 0)
+			status = webgl_list_append(call, at, count, &room, (GLfloat)number);
+		if (status != 0) {
+			if (status == VM_THROWN)
+				(void)vm_iter_close(realm, iterator, 1);
+			break;
+		}
+		count++;
+	}
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	call->arguments[at].list.count = count;
+	call->forms[at] = WEBGL_FORM_LIST;
+
+	/* Succeeded: every number. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Puts a number at the end of a list's copy, which grows to twice its room. */
+static int
+webgl_list_append(
+	struct webgl_call *call,
+	size_t at,
+	size_t count,
+	size_t *room,
+	GLfloat number)
+{
+	GLfloat *grown;
+	size_t wanted;
+	int status;
+
+	/* A list longer than any a page may mean. */
+	if (count >= WEBGL_LIST_MOST) {
+		status = vm_throw_range_error(call->realm, "Invalid array length");
+		return status;
+	}
+
+	/* More room when it is full. */
+	if (count == *room) {
+		wanted = *room * 2U;
+		if (wanted == 0U)
+			wanted = WEBGL_LIST_FIRST;
+		grown = realloc(call->lists[at], wanted * sizeof(*grown));
+		if (grown == NULL)
+			return ENOMEM;
+		call->lists[at] = grown;
+		*room = wanted;
+	}
+	call->lists[at][count] = number;
+
+	/* Succeeded: the number. */
+	return 0;
+}
+
+/* Reads a buffer source, which bufferSubData demands. */
+static int
+webgl_source_read(
+	struct webgl_call *call,
+	size_t at)
+{
+	unsigned char *bytes;
+	size_t length;
+	int is_source;
+	int status;
+
+	/* An ArrayBuffer, a typed array or a DataView; its bytes are taken after the conversions. */
+	is_source = js_typed_bytes(call->values[at], &bytes, &length);
+	if (!is_source) {
+		status = webgl_argument_type(call, at, "(ArrayBuffer or ArrayBufferView)");
+		return status;
+	}
+	call->forms[at] = WEBGL_FORM_VIEW;
+
+	/* Succeeded: a source. */
+	return 0;
+}
+
+/* Reads the second argument of bufferData: null, a buffer source, or else a size. */
+static int
+webgl_data_read(
+	struct webgl_call *call,
+	size_t at)
+{
+	unsigned char *bytes;
+	double number;
+	size_t length;
+	int is_source;
+	int status;
+
+	/* The page's null has no bytes. */
+	call->forms[at] = WEBGL_FORM_NULL;
+	call->arguments[at].list.data = NULL;
+	call->arguments[at].list.count = 0U;
+	if (call->values[at] == VM_VALUE_NULL || call->values[at] == VM_VALUE_UNDEFINED)
+		return 0;
+
+	/* A buffer source's bytes are taken after the conversions. */
+	is_source = js_typed_bytes(call->values[at], &bytes, &length);
+	if (is_source) {
+		call->forms[at] = WEBGL_FORM_VIEW;
+		return 0;
+	}
+
+	/* Anything else, an object too, is a size. */
+	status = vm_to_number(call->realm, call->values[at], &number);
+	if (status != 0)
+		return status;
+	call->arguments[at].offset = webgl_offset(number);
+	call->forms[at] = WEBGL_FORM_SIZE;
+
+	/* Succeeded: a size. */
+	return 0;
+}
+
+/* A number as WebIDL's long long takes it: NaN and infinity are 0, else cut toward 0 and reduced modulo 2^64. */
+static int64_t
+webgl_offset(
+	double number)
+{
+	double whole;
+	int finite;
+
+	/* Neither NaN nor an infinity is a number of bytes. */
+	finite = isfinite(number);
+	if (!finite)
+		return 0;
+
+	/* The remainder, moved into the signed range by exact steps. */
+	whole = fmod(trunc(number), WEBGL_TWO_64);
+	if (whole >= WEBGL_TWO_63)
+		whole -= WEBGL_TWO_64;
+	if (whole < -WEBGL_TWO_63)
+		whole += WEBGL_TWO_64;
+
+	/* Succeeded: the number in the range. */
+	return (int64_t)whole;
+}
+
+/* Throws the TypeError of an argument of another type. */
+static int
+webgl_argument_type(
+	struct webgl_call *call,
+	size_t at,
+	const char *type)
+{
+	char message[192];
+	int status;
+
+	/* The words browsers use; parameters are counted from 1. */
+	(void)snprintf(message, sizeof(message), "Failed to execute '%s' on 'WebGLRenderingContext': parameter %u is not of type '%s'.", call->name, (unsigned)at + 1U, type);
+	status = vm_throw_type_error(call->realm, message);
+
+	/* Reports the throw. */
+	return status;
 }
 
 /* Throws the TypeError of an operation given too few arguments. */
@@ -338,51 +747,6 @@ webgl_member_set(
 		return error;
 
 	/* Succeeded: the member. */
-	return 0;
-}
-
-/* clear(mask). */
-static int
-webgl_clear_run(
-	struct webgl_call *call,
-	vm_value *result)
-{
-	UNUSED_PARAMETER(result);
-
-	if (call->context != NULL)
-		webgl_clear(call->context, call->arguments[0].number);
-
-	/* Succeeded: nothing to give. */
-	return 0;
-}
-
-/* clearColor(red, green, blue, alpha). */
-static int
-webgl_clear_color_run(
-	struct webgl_call *call,
-	vm_value *result)
-{
-	UNUSED_PARAMETER(result);
-
-	if (call->context != NULL)
-		webgl_clear_color(call->context, call->arguments[0].real, call->arguments[1].real, call->arguments[2].real, call->arguments[3].real);
-
-	/* Succeeded: nothing to give. */
-	return 0;
-}
-
-/* viewport(x, y, width, height). */
-static int
-webgl_viewport_run(
-	struct webgl_call *call,
-	vm_value *result)
-{
-	UNUSED_PARAMETER(result);
-
-	if (call->context != NULL)
-		webgl_viewport(call->context, call->arguments[0].integer, call->arguments[1].integer, call->arguments[2].integer, call->arguments[3].integer);
-
-	/* Succeeded: nothing to give. */
 	return 0;
 }
 

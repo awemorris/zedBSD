@@ -20,7 +20,7 @@ mkdir -p "$work" || { echo "$name: FAIL (mkdir)"; exit 1; }
 objects=$(ZEDBSD_DIRECT_PYTHON=1 TMPDIR="$root/build/tmp" \
     make -n -W userland/desktop/libbrowser/base/vector.c -f apps/browser/linux/Makefile \
     MIKUSCAPE_LINUX_BUILD="$build" "$build/lib/libbrowser.so" |
-    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -vE '/webgl/|/bind/webgl(-call)?\.o$')
+    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -vE '/webgl/|/bind/webgl(-[a-z]+)?\.o$')
 [ -n "$objects" ] || { echo "$name: FAIL (objects)"; exit 1; }
 heap_flags=$(browser_host_heap_flags "$build") || { echo "$name: FAIL (heap)"; exit 1; }
 

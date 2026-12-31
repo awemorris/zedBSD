@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: Zlib
 
-"""The sign-in and enrolment cases of passkey-tpm's helper, run by
+"""The sign-in, enrolment and chip-state cases of passkey-tpm's helper, run by
 tests/passkey-tpm-chip-host-test.sh with the program of
 tests/passkey-tpm-chip-host-test.c and a socket's path.
 
@@ -13,6 +13,7 @@ the commands the chip saw, its count of wrong tries and what it still held
 when the claim ended.
 """
 
+import base64
 import errno
 import importlib.util
 import os
@@ -27,7 +28,7 @@ served = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(served)
 
 # The record kinds and the reasons of tpm.h.
-PARENT, MADE, SIGNED, FAIL, SIGNING = 1, 3, 4, 6, 7
+PARENT, MADE, SIGNED, STATE, FAIL, SIGNING = 1, 3, 4, 5, 6, 7
 BAD_SECRET, INTERNAL, CHIP_GONE, CHIP_CHANGED = 1, 2, 3, 4
 CHIP_LOCKED, CHIP_OWNED, CHIP_UNFIT, DEVICE, AGAIN = 5, 6, 7, 10, 12
 
@@ -67,7 +68,7 @@ class Test:
         chip.line = served.enrolled_line(chip, "alice", UID, PIN)
         return chip
 
-    def run(self, chip, value=VALUE, milliseconds=5000, close=False, order=False, enrol=None):
+    def run(self, chip, value=VALUE, milliseconds=5000, close=False, order=False, enrol=None, kind="1", line=None):
         run = Run()
         self.server.chip = chip
         self.answered.clear()
@@ -75,7 +76,7 @@ class Test:
             # A flush that the chip sees before the answer arrived is noted as False.
             chip.hooks[FLUSH] = lambda: run.flushes.append(self.answered.wait(2.0))
         if enrol is None:
-            arguments = [self.program, "1", value.hex(), chip.line, str(milliseconds)]
+            arguments = [self.program, kind, value.hex(), line or chip.line, str(milliseconds)]
         else:
             arguments = [self.program, "2", value.hex(), "-", str(milliseconds), enrol]
         if close:
@@ -85,10 +86,15 @@ class Test:
             words = text.split()
             if words[0] == "record":
                 run.records.append((int(words[1]), int(words[2])))
-                if int(words[1]) in (MADE, SIGNED, FAIL):
+                # A chip-state's parent record is its last; an enrolment's is not.
+                last = (MADE, SIGNED, FAIL, PARENT) if kind == "3" else (MADE, SIGNED, FAIL)
+                if int(words[1]) in last:
                     self.answered.set()
             elif words[0] == "parent":
                 run.parent = bytes.fromhex(words[1])
+                # A chip-state's cases compare the digest with their other lines.
+                if kind == "3":
+                    run.others.append(text.strip())
             elif words[0] == "made":
                 run.made = (bytes.fromhex(words[1]), bytes.fromhex(words[2]))
             else:
@@ -357,10 +363,97 @@ def enrol_broken(test):
     test.row("enrolment with a broken answer: FAIL device, or again after EAGAIN")
 
 
+# chip-state: the job has no value from a PIN, and a line only when a parent key is to be made.
+
+# The chip's count and settings as the new false chip has them: no wrong try, at
+# most 32, one forgotten in 7200 s, the owner's authorization not set, the
+# lockout's set, the owner's keys enabled.
+NUMBERS = "state 0 32 7200 0 1 1"
+
+# The commands that a chip-state may send.
+STATE_COMMANDS = {CAPABILITY, CREATE_PRIMARY, FLUSH}
+
+
+def line_parent(line):
+    """The parent's digest of an account's line, in hex."""
+    text = line.split(":")[5]
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)).hex()
+
+
+def parent_of(chip):
+    """The digest of the chip's own parent key, in hex."""
+    return chip.query("name")[2:].hex()
+
+
+def state_run(test, label, chip, records, others, line=True, tries=0, **arguments):
+    """Runs a chip-state job and notes what is not as expected."""
+    run = test.run(chip, value=bytes(32), kind="3", line=None if line else "-", **arguments)
+    test.check("%s: records %r" % (label, run.records), run.records == records)
+    test.check("%s: output %r status %r" % (label, run.others, run.status),
+               run.others == others and run.status == 0)
+    test.check("%s: tries %d" % (label, chip.tries), chip.tries == tries)
+    test.check("%s: codes %r" % (label, chip.codes), set(chip.codes) <= STATE_COMMANDS)
+    test.check("%s: left %r" % (label, chip.left), chip.left == [0])
+    if test.server.errors:
+        test.problems.append("%s: server %r" % (label, test.server.errors))
+        del test.server.errors[:]
+    return run
+
+
+def state_numbers(test):
+    chip = test.chip()
+    state_run(test, "no line", chip, [(STATE, 0)], [NUMBERS], line=False)
+    test.check("codes %r" % chip.codes, chip.codes == [CAPABILITY, CAPABILITY])
+    test.row("chip-state without a line: STATE only, no parent key is made")
+
+
+def state_parent(test):
+    chip = test.chip()
+    run = state_run(test, "line", chip, [(STATE, 0), (PARENT, 0)],
+                    [NUMBERS, "parent " + line_parent(chip.line)], order=True)
+    test.check("codes %r" % chip.codes, chip.codes == [CAPABILITY, CAPABILITY, CREATE_PRIMARY, FLUSH])
+    test.check("flushes after the answer %r" % run.flushes, run.flushes == [True])
+
+    chip = test.chip()
+    chip.make_parent_key(False)
+    test.check("the parents are the same", parent_of(chip) != line_parent(chip.line))
+    state_run(test, "another chip", chip, [(STATE, 0), (PARENT, 0)], [NUMBERS, "parent " + parent_of(chip)])
+
+    # The owner's mark and a count at zedBSD's limit stop nothing: a parent key costs no try.
+    chip = test.chip()
+    chip.permanent = 0x405
+    chip.tries = 24
+    state_run(test, "marked and locked", chip, [(STATE, 0), (PARENT, 0)],
+              ["state 24 32 7200 1 1 1", "parent " + line_parent(chip.line)], tries=24)
+    test.row("chip-state with a line: STATE, then PARENT with the chip's digest, answered before unloading")
+
+
+def state_failures(test):
+    chip = test.chip()
+    chip.mode = "owned-auth"
+    state_run(test, "owned", chip, [(STATE, 0), (FAIL, CHIP_OWNED)], [NUMBERS])
+
+    chip = test.chip()
+    chip.mode = "cap-error"
+    state_run(test, "no numbers", chip, [(FAIL, DEVICE)], [])
+    test.check("codes %r" % chip.codes, chip.codes == [CAPABILITY])
+
+    chip = test.chip()
+    chip.errnos[CAPABILITY] = [errno.EAGAIN]
+    state_run(test, "sleep", chip, [(FAIL, AGAIN)], [])
+
+    chip = test.chip()
+    chip.silent.add(CREATE_PRIMARY)
+    state_run(test, "silent", chip, [(STATE, 0), (FAIL, DEVICE)], [NUMBERS], milliseconds=1000)
+    test.row("chip-state failures: the reason's FAIL, after STATE when the numbers were read")
+
+
 def main():
     test = Test(sys.argv[1], sys.argv[2])
     for case in (right_value, wrong_value, locked, changed, owned, gone, broken, again, no_time,
                  after_sign, silent_before, closed_pipe, enrolled, enrol_waits, enrol_refused, enrol_broken):
+        case(test)
+    for case in (state_numbers, state_parent, state_failures):
         case(test)
     test.problems = test.every
     test.row("every case: one MADE, SIGNED or FAIL, last; nothing left loaded but by a silent chip or an unread handle")

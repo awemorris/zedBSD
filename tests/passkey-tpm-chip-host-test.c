@@ -22,9 +22,11 @@
  *
  * Each record is printed at once, as "record KIND REASON R S"; then "good" or
  * "bad" for a signature checked against the line's public key, or, for a made
- * key, against the key's own.  A parent record is followed by "parent DIGEST"
- * and a made one by "made PUBLIC PRIVATE".  "child N" or "secret left" tells
- * that the helper did not end as it should.
+ * key, against the key's own.  A parent record is followed by "parent DIGEST",
+ * a made one by "made PUBLIC PRIVATE" and a state one by
+ * "state TRIES MAX INTERVAL OWNER-AUTH LOCKOUT-AUTH OWNER-ENABLED", the chip's
+ * count and settings.  "child N" or "secret left" tells that the helper did not
+ * end as it should.
  *
  * Run by tests/passkey-tpm-chip-host-test.py.
  */
@@ -165,7 +167,9 @@ main(int argc, char **argv)
 			hex_print(record.parent, sizeof(record.parent));
 			printf("\n");
 			fflush(stdout);
-			parent_answer(to_helper[1], word);
+			/* Only an enrolment waits after its parent record. */
+			if (job.kind == TPM_JOB_ENROLL)
+				parent_answer(to_helper[1], word);
 		}
 		if (record.kind == TPM_RECORD_MADE) {
 			printf("made ");
@@ -195,6 +199,11 @@ main(int argc, char **argv)
 				printf("good\n");
 			else
 				printf("bad\n");
+		}
+		if (record.kind == TPM_RECORD_STATE) {
+			printf("state %u %u %u %d %d %d\n", (unsigned)record.lockout.tries, (unsigned)record.lockout.max,
+			    (unsigned)record.lockout.interval, record.lockout.owner_auth, record.lockout.lockout_auth,
+			    record.lockout.owner_enabled);
 		}
 		fflush(stdout);
 	}

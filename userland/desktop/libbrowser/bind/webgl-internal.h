@@ -7,8 +7,8 @@
 
 /*
  * What the files of the WebGL context share: its state, one call of the page
- * on it, and the operations of the context.  Only webgl.c and webgl-call.c
- * include it.
+ * on it, the operations of the context and the page's objects.  Only the
+ * webgl*.c files of bind/ include it.
  */
 
 #ifndef KEILAND_BROWSER_BIND_WEBGL_INTERNAL_H
@@ -77,12 +77,32 @@ struct bind_webgl {
 	int xr_compatible;
 };
 
+/*
+ * The numbers a list or the bytes of a buffer source give: data is the typed
+ * array's or the call's own copy, and count the floats, or the bytes.
+ */
+struct webgl_list {
+	const void *data;
+	size_t count;
+};
+
+/* What a value of the second argument of bufferData is (letter D), and of a list or a buffer source. */
+enum webgl_form {
+	WEBGL_FORM_NULL,	/* null or undefined */
+	WEBGL_FORM_VIEW,	/* bytes of a buffer source, or a Float32Array's floats */
+	WEBGL_FORM_LIST,	/* floats copied from an iterable */
+	WEBGL_FORM_SIZE		/* a size in bytes */
+};
+
 /* One argument, converted. */
 union webgl_argument {
-	GLenum number;		/* e: GLenum, GLuint, GLbitfield */
-	GLint integer;		/* i: GLint, GLsizei */
-	GLfloat real;		/* f: GLfloat */
-	GLboolean flag;		/* b: GLboolean */
+	GLenum number;			/* e: GLenum, GLuint, GLbitfield */
+	GLint integer;			/* i: GLint, GLsizei */
+	GLfloat real;			/* f: GLfloat */
+	GLboolean flag;			/* b: GLboolean */
+	int64_t offset;			/* l: GLintptr, GLsizeiptr, and D given a size */
+	struct webgl_object *object;	/* B and K: a WebGLBuffer, NULL for the page's null */
+	struct webgl_list list;		/* F, Y and D given bytes */
 };
 
 /* One call of the page: the context is NULL when the page left it. */
@@ -91,24 +111,48 @@ struct webgl_call {
 	struct bind_webgl *webgl;
 	struct webgl_context *context;
 	const char *name;
+	int operation;		/* which of the method's file it is */
 	union webgl_argument arguments[WEBGL_ARGUMENTS];
+	unsigned char forms[WEBGL_ARGUMENTS];	/* enum webgl_form of F, Y and D */
+	vm_value values[WEBGL_ARGUMENTS];	/* the page's arguments, pinned: they keep the objects and typed arrays */
+	GLfloat *lists[WEBGL_ARGUMENTS];	/* copies of iterated lists, freed as the call ends */
 	unsigned count;		/* how many the page gave */
 };
 
 /*
  * An operation or an attribute: its name; a letter for each argument (e, i,
- * f and b as union webgl_argument says, and s for a string that is converted
- * and not kept); whether it draws into the drawing buffer; and what runs it.
+ * f, b, l, B, K, F, Y and D as union webgl_argument says, and s for a string
+ * that is converted and not kept); whether it draws into the drawing buffer;
+ * which operation of its file it is; and what runs it.
  */
 struct webgl_method {
 	const char *name;
 	const char *signature;
 	int draws;
+	int operation;
 	int (*run)(struct webgl_call *call, vm_value *result);
 };
 
-/* The operations and attributes of the context's state; the list ends with a NULL name. */
+/* The operations of the context's state and getParameter (webgl-state.c); the list ends with a NULL name. */
 extern const struct webgl_method webgl_state_methods[];
+
+/* The operations of the buffers, the vertex attributes and the draws (webgl-buffer.c); the list ends with a NULL name. */
+extern const struct webgl_method webgl_buffer_methods[];
+
+/* An object of the page's: a body that holds one object of the layer, or a uniform's place, and lets it go when it is finalized. */
+struct bind_webgl_object;
+
+/* The page's object for one of the layer's: the one it has, or a new one that takes the caller's hold (taken nonzero) or one of its own.  NULL gives null. */
+int bind_webgl_wrap(struct vm_realm *realm, struct webgl_object *object, int taken, vm_value *result);
+
+/* The layer's object behind a value of the kind; 0 when the value is another. */
+int bind_webgl_unwrap(vm_value value, enum webgl_kind kind, struct webgl_object **object);
+
+/* Tells the heap the bytes the object's store takes outside it, through the page's object. */
+void bind_webgl_weigh(struct vm_heap *heap, struct webgl_object *object, size_t bytes);
+
+/* The answer of a query as the page's value. */
+int bind_webgl_value(struct vm_realm *realm, const struct webgl_value *value, vm_value *result);
 
 /* Makes the drawing buffer the canvas's size, when its attributes changed it since (webgl.c). */
 void webgl_size_fit(struct bind_webgl *webgl);

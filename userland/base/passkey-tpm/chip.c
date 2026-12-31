@@ -510,15 +510,57 @@ chip_enroll(
 	return TPM_REASON_NONE;
 }
 
-/* Tells what the chip is and can do.  Not implemented yet. */
+/*
+ * Tells what the chip is and can do: the count of tries and the settings
+ * first, so that the root side has them even when the parent key is not made
+ * in its time, then, for an account with a line, the digest of the parent key
+ * the chip makes now.  No session is opened, and nothing of a key or a PIN
+ * goes to the chip.
+ */
 static int
 chip_state(
 	struct chip_work *work)
 {
-	(void)work;
+	struct tpm_job *job;
+	struct tpm_record record;
+	int reason;
+	int error;
 
-	/* The chip gets nothing. */
-	return TPM_REASON_DEVICE;
+	/* The job. */
+	job = work->job;
+
+	/* Reads the chip's count of wrong tries and its settings, which costs no try. */
+	error = tpm2_lockout_read(&job->device, &work->lockout);
+	if (error != 0) {
+		reason = chip_errno_reason(error);
+		return reason;
+	}
+
+	/* Sends them at once; a root side that is gone needs nothing further. */
+	memset(&record, 0, sizeof(record));
+	record.kind = TPM_RECORD_STATE;
+	record.lockout = work->lockout;
+	error = chip_send(work, &record);
+	if (error != 0)
+		return TPM_REASON_NONE;
+
+	/* Without a line there is no parent key to compare, so none is made. */
+	if (job->line == NULL)
+		return TPM_REASON_NONE;
+
+	/* Makes the parent key, which costs no try either. */
+	reason = chip_parent(work);
+	if (reason != TPM_REASON_NONE)
+		return reason;
+
+	/* Sends the digest of its name, which the root side compares with the line's. */
+	memset(&record, 0, sizeof(record));
+	record.kind = TPM_RECORD_PARENT;
+	memcpy(record.parent, work->parent.public_part.name + 2, TPM_PARENT_SIZE);
+	(void)chip_send(work, &record);
+
+	/* Succeeded: the root side has the state. */
+	return TPM_REASON_NONE;
 }
 
 /* Unloads what is loaded: the session, the key, the parent. */
