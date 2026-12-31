@@ -257,7 +257,6 @@ static int box_flex_items(struct layout_tree *tree, struct layout_box *box);
 static int box_transition_hold(struct layout_tree *tree, struct layout_box *top);
 static void box_transition_forget(struct css_engine *css, const struct dom_element *element, const struct layout_transition_name *name, int from);
 static void box_transition_forget_names(struct css_engine *css, const struct dom_element *element, const struct layout_transition *transition);
-static float box_transition_elapsed(const struct layout_tree *tree, const struct css_engine *css, const struct dom_element *element, const struct layout_transition_name *name, int pseudo, const struct css_style *style);
 static int box_build_transition(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *root);
 static void box_anonymous_style(const struct css_style *parent, struct css_style *style);
 static int box_marker(struct layout_tree *tree, struct layout_box *box, int number);
@@ -514,6 +513,16 @@ box_build_tree(
 	begun = layout_profile_now();
 	layout_profile_build_begin();
 	box_tree_open(tree, previous, slack, cached, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, unskip);
+
+	/*
+	 * The rules of a shown view transition's names, given while no style is being computed (on this thread or ahead of it): the
+	 * styles of its pseudo-elements and the look-up of their @keyframes read them.
+	 */
+	if (tree->transition != NULL && tree->transition->show) {
+		error = css_engine_set_transition_rules(css, tree->transition->rules, tree->transition->rules_length);
+		if (error != 0)
+			return error;
+	}
 
 	/* The styles may be computed ahead of the walk that builds the boxes; without memory for it the walk computes them itself. */
 	error = layout_ahead_open(css, document, LAYOUT_AHEAD_BUILD, image_lookup != NULL, unskip, &tree->ahead);
@@ -7569,17 +7578,6 @@ box_transition_pseudo(
 	if (*error != 0)
 		return NULL;
 
-	/*
-	 * The UA's isolation is for a name with both snapshots, and its images blend as plus-lighter while the UA's
-	 * own animation of them runs (an author's animation-name takes the blending away with it).
-	 */
-	if (name != NULL && !(name->has_old && name->has_new) && pseudo == CSS_PSEUDO_ELEMENT_VT_PAIR)
-		style->isolation = 0;
-	if (name != NULL && name->has_old && name->has_new && style->animation_name != NULL && style->mix_blend_mode == 0 &&
-	    ((pseudo == CSS_PSEUDO_ELEMENT_VT_OLD && vm_string_equal_ascii(style->animation_name, "-ua-view-transition-fade-out")) ||
-	     (pseudo == CSS_PSEUDO_ELEMENT_VT_NEW && vm_string_equal_ascii(style->animation_name, "-ua-view-transition-fade-in"))))
-		style->mix_blend_mode = 1;
-
 	/* A script's animation of the pseudo-element has the last word. */
 	if (name != NULL && pseudo >= CSS_PSEUDO_ELEMENT_VT_GROUP && pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW &&
 	    name->animated[pseudo - CSS_PSEUDO_ELEMENT_VT_GROUP][0] != '\0') {
@@ -7632,29 +7630,6 @@ box_transition_forget_names(
 		box_transition_forget(css, element, &transition->names[index], CSS_PSEUDO_ELEMENT_VT_GROUP);
 }
 
-/* The seconds a name's pseudo-element has moved for: by its first animation's clock, or with none since the tree was shown. */
-static float
-box_transition_elapsed(
-	const struct layout_tree *tree,
-	const struct css_engine *css,
-	const struct dom_element *element,
-	const struct layout_transition_name *name,
-	int pseudo,
-	const struct css_style *style)
-{
-	float seconds;
-	int clocked;
-
-	seconds = 0.0f;
-	clocked = css_engine_pseudo_elapsed(css, element, CSS_PSEUDO_NAMED(pseudo, name->serial), &seconds);
-	if (clocked)
-		return seconds;
-
-	/* No clock. */
-	seconds = layout_transition_elapsed(tree->transition, style);
-	return seconds;
-}
-
 /*
  * Puts the ::view-transition box in the viewport, where it stays as the page scrolls: that is its containing block whatever its
  * position is, and one in the flow fills it from its corner.
@@ -7688,8 +7663,8 @@ box_transition_hold(
 
 /*
  * Builds the view transition's pseudo-element tree as the last child of the root's box (box.c's ::after way):
- * ::view-transition, and for each name its group, image pair and old and new images.  A group is as big as the
- * border box its animation has reached; an image is the group's width and as high as its picture is.
+ * ::view-transition, and for each name its group, image pair and old and new images.  A group's size and place are
+ * what its rules and animations give it; an image is the group's width and as high as its picture is.
  */
 static int
 box_build_transition(
@@ -7704,18 +7679,15 @@ box_build_transition(
 	struct css_style *group_style;
 	struct css_style *pair_style;
 	struct css_style *image_style;
-	struct css_style *group_own;
-	struct css_transform_op *moved;
 	struct css_style *image_own;
 	struct layout_box *top;
 	struct layout_box *group;
 	struct layout_box *pair;
 	struct layout_box *image;
-	struct layout_rect rect;
+	const struct layout_rect *rect;
 	size_t index;
 	int error;
 	int which;
-	float progress;
 	float picture_width;
 	float picture_height;
 	float group_width;
@@ -7725,6 +7697,7 @@ box_build_transition(
 	int siblings;
 
 	transition = tree->transition;
+
 	first_group = transition->count;
 	last_group = 0;
 	for (index = 0; index < transition->count; index++) {
@@ -7763,42 +7736,15 @@ box_build_transition(
 		if (index == last_group)
 			siblings |= CSS_VT_LAST;
 
-		/* The group, at the size and place its animation has reached. */
+		/* The group, whose size and place its rules and animations give. */
 		group = box_transition_pseudo(tree, css, element, top, root_style, CSS_PSEUDO_ELEMENT_VT_GROUP, name, siblings, group_style, &error);
 		if (group == NULL) {
 			box_transition_forget(css, element, name, CSS_PSEUDO_ELEMENT_VT_PAIR);
 			continue;
 		}
-		memset(&rect, 0, sizeof(rect));
-		layout_transition_group_rect(name, group->style,
-		    box_transition_elapsed(tree, css, element, name, CSS_PSEUDO_ELEMENT_VT_GROUP, group->style), &rect);
-		group_own = layout_style_w(tree, group);
-		if (group_own == NULL) {
-			free(root_style);
-			return ENOMEM;
-		}
-		if (group_own->width.unit == CSS_UNIT_AUTO)
-			box_transition_px(&group_own->width, rect.width);
-		if (group_own->height.unit == CSS_UNIT_AUTO)
-			box_transition_px(&group_own->height, rect.height);
-		/* The UA moves the group to its rectangle by a transform, which the author's rules replace. */
-		if (group_own->transform_op_count == 1 && group_own->transform_ops[0].kind == CSS_TRANSFORM_TRANSLATE &&
-		    (group_own->transform_ops[0].length[0].value == CSS_VT_TRANSLATE_PENDING ||
-		    group_own->transform_ops[0].length[1].value == CSS_VT_TRANSLATE_PENDING)) {
-			moved = wb_arena_alloc(&tree->arena, sizeof(*moved));
-			if (moved == NULL) {
-				free(root_style);
-				return ENOMEM;
-			}
-			*moved = group_own->transform_ops[0];
-			if (moved->length[0].value == CSS_VT_TRANSLATE_PENDING)
-				moved->length[0].value = layout_to_px(rect.x);
-			if (moved->length[1].value == CSS_VT_TRANSLATE_PENDING)
-				moved->length[1].value = layout_to_px(rect.y);
-			group_own->transform_ops = moved;
-		}
-		group_width = group_own->width.unit == CSS_UNIT_PX ? group_own->width.value : layout_to_px(rect.width);
-		group_height = group_own->height.unit == CSS_UNIT_PX ? group_own->height.value : layout_to_px(rect.height);
+		rect = name->has_new ? &name->new_rect : &name->old_rect;
+		group_width = group->style->width.unit == CSS_UNIT_PX ? group->style->width.value : layout_to_px(rect->width);
+		group_height = group->style->height.unit == CSS_UNIT_PX ? group->style->height.value : layout_to_px(rect->height);
 
 		/* The pair holds the two images. */
 		pair = box_transition_pseudo(tree, css, element, group, group->style, CSS_PSEUDO_ELEMENT_VT_PAIR, name, CSS_VT_FIRST | CSS_VT_LAST, pair_style, &error);
@@ -7850,14 +7796,6 @@ box_build_transition(
 				image_own->width.unit = CSS_UNIT_PX;
 				image_own->width.value = height_px * picture_width / picture_height;
 				image_own->width.offset = 0.0f;
-			}
-
-			/* The UA's animations fade the old image out and the new one in. */
-			if (image->style->animation_name != NULL &&
-			    vm_string_equal_ascii(image->style->animation_name, which == 0 ? "-ua-view-transition-fade-out" : "-ua-view-transition-fade-in")) {
-				progress = layout_transition_progress(image->style, box_transition_elapsed(tree, css, element, name,
-				    which == 0 ? CSS_PSEUDO_ELEMENT_VT_OLD : CSS_PSEUDO_ELEMENT_VT_NEW, image->style));
-				image_own->opacity = which == 0 ? 1.0f - progress : progress;
 			}
 		}
 	}

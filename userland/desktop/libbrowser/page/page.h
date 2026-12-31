@@ -2115,7 +2115,8 @@ struct page {
 	 */
 	uint32_t transition_frame;
 	uint32_t laid_out_transition_frame;
-	double transition_shown;
+	/* The page's time the shown tree was last laid out for (page_view_transition_tick). */
+	double transition_ticked;
 	/* The count of the numbers given to the names of the view transitions of the page and its frames. */
 	uint32_t transition_serial;
 	/* Whether a view transition is active and its types (for :active-view-transition; the style engines are told). */
@@ -3212,6 +3213,10 @@ int page_view_transition_tick(struct page *page);
 int page_view_transition_follow(struct page *page);
 void page_view_transition_forget(struct css_motions *motions, const struct dom_document *document);
 int page_view_transition_pseudo_name(void *context, const struct dom_element *element, int pseudo, struct wb_units *units);
+int page_view_transition_keyframes(void *context, const struct dom_element *element, const struct vm_string *name, struct wb_units *units);
+int page_view_transition_look(struct dom_document *document, struct layout_transition *transition, const struct layout_box *root, int old_state, int *changed);
+int page_view_transition_rules(struct layout_transition *transition, int *changed);
+void page_view_transition_rules_shown(void *context, const struct dom_document *document, const uint16_t **units, size_t *length);
 /* Notes the change of the elements that have a transition running (the script's frame callback); gives how many transitions still run. */
 int page_animation_tick(void *context, int *rest);
 void page_animation_catch_up(void *context);

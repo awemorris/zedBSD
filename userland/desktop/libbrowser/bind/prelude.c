@@ -372,6 +372,7 @@ static int prelude_view_transition(struct vm_realm *realm, vm_value this_value, 
 static int prelude_view_transition_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition_pseudo_name(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_transition_pseudo_string(struct vm_realm *realm, const struct bind_window *window, const struct dom_element *element, int pseudo, vm_value *result);
+static int prelude_view_transition_keyframes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_register_property(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_property_rule(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -12305,6 +12306,55 @@ prelude_view_transition_pseudo_name(
 }
 
 /*
+ * viewTransitionKeyframes(element, name): the keyframes of the user agent's rule of a name for a view transition pseudo-element
+ * (the declarations at the start, a line break, those at the end), or '' when it has no rule of the name.
+ */
+static int
+prelude_view_transition_keyframes(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct bind_window *window;
+	struct vm_string *name;
+	struct vm_string *string;
+	struct dom_node *node;
+	struct wb_units units;
+	int status;
+
+	/* The name, which nothing the host reads takes from the collector (it makes no cell). */
+	UNUSED_PARAMETER(this_value);
+	status = vm_to_string(realm, js_argument(args, count, 1), &name);
+	if (status != 0)
+		return status;
+	wb_units_init(&units);
+	node = bind_node_of(js_argument(args, count, 0));
+	status = ENOENT;
+	if (node != NULL && node->type == DOM_ELEMENT) {
+		window = node->document != NULL && node->document->view != NULL ? node->document->view : bind_window_of(realm);
+		if (window != NULL && window->host.view_transition_keyframes != NULL)
+			status = window->host.view_transition_keyframes(window->host.context, (const struct dom_element *)node, name, &units);
+	}
+
+	/* The text, empty for none. */
+	if (status == ENOENT) {
+		wb_units_clear(&units);
+		status = 0;
+	}
+	if (status == 0) {
+		string = vm_string_from_units(realm->heap, units.data, units.length);
+		if (string == NULL)
+			status = ENOMEM;
+		else
+			*result = vm_value_cell(&string->cell);
+	}
+	wb_units_release(&units);
+	return status;
+}
+
+/*
  * Makes the string of a view transition's pseudo-element by the number the motions keep it by, in an element's document, as
  * the window's page names it; *result is left VM_VALUE_EMPTY when it has none.
  */
@@ -17823,6 +17873,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "viewTransitionPseudoName", 2, prelude_view_transition_pseudo_name, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionPseudoName", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "viewTransitionKeyframes", 2, prelude_view_transition_keyframes, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionKeyframes", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "entryListBusy", 1, prelude_entry_list_busy, NULL, &function);
 	if (status == 0)

@@ -67,6 +67,9 @@
 #define FAKE_FRAGMENTS		8U
 #define FAKE_RING		(FAKE_FRAGMENT * FAKE_FRAGMENTS)
 
+/* What the ring is marked with to see what is written over. */
+#define FAKE_MARK		0x55U
+
 /* The mix test's sink: its latency, and the periods played to it with a device and then without one. */
 #define SINK_LATENCY_US		200000U
 #define SINK_LATENCY_FRAMES	9600U
@@ -111,6 +114,10 @@ static int fake_fd = -1;
 static int fake_peer = -1;
 static unsigned char fake_ring[FAKE_RING];
 
+/* The byte the fake has played up to, and whether it refuses to say. */
+static uint64_t fake_position;
+static int fake_position_refused;
+
 /* The media sink the daemon scenarios play to, its connection, and when it last played and the part of a frame left over. */
 static struct link sink_link;
 static struct ring sink_ring;
@@ -145,6 +152,7 @@ static void ring_fill_tone(struct ring *ring, uint32_t count);
 static int16_t tone_sample(uint32_t index);
 static int recording_is(struct link *link, uint32_t captures, uint32_t monitors);
 static void test_mix(void);
+static void mix_position_refused(void);
 static struct audiod_stream *mix_stream(struct audiod_client *client, uint32_t id, uint32_t direction);
 static void mix_expect(const struct audiod_stream *monitor, uint32_t first, const char *what);
 static void mix_period(void);
@@ -935,8 +943,13 @@ __wrap_ioctl(
 	case KERN_AUDIO_FLUSH:
 		return 0;
 	case KERN_AUDIO_GET_OPTR:
+		if (fake_position_refused) {
+			errno = ENODEV;
+			return -1;
+		}
 		position = argument;
 		memset(position, 0, sizeof(*position));
+		position->bytes = fake_position;
 		return 0;
 	default:
 		break;
@@ -975,6 +988,7 @@ test_mix(
 		return;
 	audiod_route_init();
 	check(audiod_device.feedback != NULL, "mix: there is a feedback sound");
+	mix_position_refused();
 
 	/* One client of version 3 with a monitor and a player at half volume, whose frame i is 1000 + 2i. */
 	error = socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
@@ -1046,6 +1060,61 @@ test_mix(
 	/* A call on the speaker, the media's route still the sink: the time is the device's. */
 	mix_call(&client, pair[1], monitor);
 	audiod_clients = NULL;
+}
+
+/*
+ * A device that refuses once to say where it is, more than a ring after its
+ * start: the positions and the ring stay as they were, and the next answer
+ * silences only what was played since the last one.
+ */
+static void
+mix_position_refused(
+	void)
+{
+	uint64_t consumed;
+	uint64_t written;
+	uint64_t byte;
+	uint32_t index;
+	uint32_t differs;
+
+	/* Ten fragments played, and the ring filled ahead of them. */
+	fake_position = 10U * FAKE_FRAGMENT;
+	audiod_device_service(&audiod_device, 0);
+	consumed = audiod_device.consumed;
+	written = audiod_device.written;
+	check(consumed == fake_position, "position: the device's own");
+	check(written > consumed + FAKE_FRAGMENT, "position: the ring is filled ahead");
+
+	/* Refused, with a mark in every byte of the ring: nothing moves and nothing is silenced. */
+	memset(fake_ring, FAKE_MARK, sizeof(fake_ring));
+	fake_position_refused = 1;
+	audiod_device_service(&audiod_device, 0);
+	fake_position_refused = 0;
+	check(audiod_device.consumed == consumed, "position: a refusal keeps what was played");
+	check(audiod_device.written == written, "position: a refusal mixes nothing");
+	differs = 0U;
+	for (index = 0U; index < FAKE_RING; index++) {
+		if (fake_ring[index] != FAKE_MARK)
+			differs++;
+	}
+	check(differs == 0U, "position: a refusal leaves the ring");
+
+	/* One fragment later it answers: what is still to be played is there. */
+	fake_position += FAKE_FRAGMENT;
+	audiod_device_service(&audiod_device, 0);
+	differs = 0U;
+	for (byte = fake_position; byte < written; byte++) {
+		if (fake_ring[byte % FAKE_RING] != FAKE_MARK)
+			differs++;
+	}
+	check(audiod_device.consumed == fake_position, "position: the next answer is taken");
+	check(differs == 0U, "position: the sound ahead is still in the ring");
+
+	/* From the start again. */
+	fake_position = 0U;
+	audiod_device.consumed = 0U;
+	audiod_device.written = 0U;
+	memset(fake_ring, 0, sizeof(fake_ring));
 }
 
 /* Makes a running S16 stereo stream of the mix test at 48 kHz, its ring 4 periods. */
