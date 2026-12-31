@@ -69,7 +69,7 @@ build() {
 		objects="$objects $o"
 	done
 	for file in "$rf/link.c" "$rf/call.c" "$rf/smb-link.c" "$rf/smb-connect.c" "$rf/smb.c" "$rf/smb-read.c" "$rf/smb-write.c" "$rf/smb-browse.c" \
-		"$root/tests/remote-smb-write-host-test.c" "$root/tests/smb-client-link.c"; do
+		"$root/tests/remote-smb-write-host-test.c" "$root/tests/remote-backend-check.c" "$root/tests/smb-client-link.c"; do
 		o=$out/$variant/$(basename "$file" .c).o
 		# shellcheck disable=SC2086
 		timeout 300 "$cc" -std=c17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -pthread -DRF_TIME_DIV=20LL \
@@ -110,7 +110,7 @@ if [ -x /usr/sbin/smbd ] && [ -x /usr/bin/pdbedit ]; then
 		sh "$server" account "$run"
 		# The write bit of a file is shown as the read-only attribute.
 		printf '\tstore dos attributes = no\n\tmap readonly = yes\n\tstrict allocate = yes\n' >"$run/global"
-		: >"$run/shares"
+		printf '[ro]\n\tpath = %s/share\n\tread only = yes\n' "$run" >"$run/shares"
 		port=""
 		small=4m
 		for attempt in 1 2 3 4; do

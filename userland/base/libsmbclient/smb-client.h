@@ -289,6 +289,8 @@ int smb_client_write(struct smb_client *client, const struct smb_handle *handle,
 
 int smb_client_flush(struct smb_client *client, const struct smb_handle *handle, uint32_t *id);
 int smb_client_set(struct smb_client *client, const struct smb_handle *handle, const struct smb_change *change, uint32_t *id);
+/* Asks for the facts of an open file (LOOK); also when its name is gone.  Without the reparse tag. */
+int smb_client_look_handle(struct smb_client *client, const struct smb_handle *handle, uint32_t *id);
 int smb_client_transact(struct smb_client *client, const struct smb_handle *handle, const uint8_t *data, size_t size, size_t answer_max, uint32_t *id);
 
 /* Opens the folder and gives its first entries; the rest comes with smb_client_list_next until end is set. */
