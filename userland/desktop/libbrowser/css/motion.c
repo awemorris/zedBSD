@@ -5164,10 +5164,26 @@ motion_clock_resolved(
 }
 
 /*
+ * Whether a clock's progress timeline stands at its boundary: at 0 or 100
+ * percent, or with a view timeline's scroller at its start or end.
+ */
+static int
+motion_clock_edge(
+	const struct motion_clock *clock)
+{
+	const struct css_timeline_state *state;
+
+	state = clock->timeline;
+	if (state == NULL || !state->active)
+		return 0;
+	return state->limit || fabs(state->percent) <= MOTION_SLACK || fabs(state->percent - 100.0) <= MOTION_SLACK;
+}
+
+/*
  * What a clock shows at a time past its delay of an active duration span:
  * 0 nothing, 1 the start before its delay, 2 a time in it, 3 its end; the
- * progress with the animation's direction in *progress.  At 0 or 100
- * percent of a scroll timeline the edge value shows without fill.
+ * progress with the animation's direction in *progress.  At a boundary of
+ * a progress timeline the end value shows without fill.
  */
 static int
 motion_clock_show(
@@ -5188,8 +5204,7 @@ motion_clock_show(
 	/* Running backwards (a script's), the end itself is still in it. */
 	rate = motion_clock_rate(clock);
 	ended = rate < 0.0 ? time > span + MOTION_SLACK : time >= span - MOTION_SLACK;
-	edge = clock->timeline != NULL && clock->timeline->active &&
-	    (fabs(clock->timeline->percent) <= MOTION_SLACK || fabs(clock->timeline->percent - 100.0) <= MOTION_SLACK);
+	edge = motion_clock_edge(clock);
 	if (time < 0.0 || (rate < 0.0 && time <= 0.0)) {
 		/* Before its delay. */
 		if (!clock->backwards)
@@ -5415,6 +5430,7 @@ motion_fill_clock_listed(
 		item->elapsed = NAN;
 	}
 	item->timeline = state->number;
+	item->boundary = motion_clock_edge(clock);
 	item->timeline_kind = state->named;
 	item->timeline_axis = state->axis;
 	/* scroll(self)'s source is the element, whether or not it scrolls. */
@@ -9700,6 +9716,7 @@ css_motions_timelines_sample(
 			/* A scroll() timeline ends where the scroller does; a view timeline goes on past its ends. */
 			if (!measured.view)
 				measured.percent = fmin(100.0, fmax(0.0, measured.percent));
+			measured.limit = measured.view && (fabs(position) <= 0.5 || fabs(position) >= measured.scroll_length - 0.5);
 			*state = measured;
 
 			/* A changed range times the animation anew, even where the value shown at once stays. */

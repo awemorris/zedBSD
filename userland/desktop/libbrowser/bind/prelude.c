@@ -12414,9 +12414,9 @@ prelude_css_timeline(
 }
 
 /*
- * cssAnimationTiming(element, serial): [delay, duration, iterations, end, written] of a CSS animation as it runs, in
- * its timeline's time (milliseconds, or thousandths of a percent on a progress timeline), written being false for an
- * auto duration; null when it is gone.
+ * cssAnimationTiming(element, serial): [delay, duration, iterations, end, written, boundary] of a CSS animation as it
+ * runs, in its timeline's time (milliseconds, or thousandths of a percent on a progress timeline), written being false
+ * for an auto duration and boundary true when its progress timeline stands at a boundary; null when it is gone.
  */
 static int
 prelude_css_animation_timing(
@@ -12427,7 +12427,7 @@ prelude_css_animation_timing(
 	vm_value *result)
 {
 	struct css_motion_listed item;
-	vm_value parts[5];
+	vm_value parts[6];
 	double iterations;
 	double end;
 	int found;
@@ -12448,7 +12448,8 @@ prelude_css_animation_timing(
 	parts[2] = vm_value_number(iterations);
 	parts[3] = vm_value_number(end * 1000.0);
 	parts[4] = item.written ? VM_VALUE_TRUE : VM_VALUE_FALSE;
-	return js_builtin_array(realm, parts, 5U, result);
+	parts[5] = item.boundary ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+	return js_builtin_array(realm, parts, 6U, result);
 }
 
 /*

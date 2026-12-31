@@ -1027,6 +1027,10 @@
         active = d > 0 ? d * t.iterations : 0;
         local = progress ? cssAnimCurrentTime(a) : a.currentTime;
         if (local !== null) p = timingProgress(t.delay, d, t.iterations === Infinity ? -1 : t.iterations, t.direction, t.fill, local);
+        // At a boundary of a progress timeline the very end still counts.
+        if (progress && p === null && local !== null && run[5] && local >= t.delay + active - 0.5 && local <= t.delay + active + 0.5) {
+          p = timingProgress(t.delay, d, t.iterations, t.direction, 'forwards', local);
+        }
         if (p !== null) {
           it = timingIteration(t.delay, d, t.iterations, local);
           p = ease(t.easing, p);

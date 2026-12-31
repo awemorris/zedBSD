@@ -43,6 +43,7 @@ cat > "$work/page.html" <<'HTML'
   #still { margin-top: 50px; animation-timeline: view(); }
   #empty { height: 0; animation-timeline: view(50px); }
   #change { animation-timeline: scroll(); }
+  #end { animation: k linear; animation-timeline: view(); animation-range: contain; }
   #timed { animation: k linear 100s; }
 </style>
 <div class="scroller" id="s1"><div class="box" id="a"></div><div class="box" id="b"></div><div style="height: 420px"></div></div>
@@ -54,6 +55,7 @@ cat > "$work/page.html" <<'HTML'
 <div class="box" id="self"></div>
 <div class="scroller" id="s9"><div class="box" id="still"></div></div>
 <div class="scroller" id="s10"><div class="box" id="empty"></div></div>
+<div class="scroller" id="s11"><div class="box" id="end"></div></div>
 <div class="scroller" id="s6"><div class="box" id="idle"></div><div id="grow"></div></div>
 <div class="scroller" id="s7"><div class="box" id="held"></div><div class="tall"></div></div>
 <div class="scroller" id="s8"><div class="box" id="change"></div><div class="tall"></div></div>
@@ -138,6 +140,10 @@ function anim(id) { return $(id).getAnimations()[0]; }
 	/* view() on a scroller with no overflow: the subject's way is 140px, from 50px before the top; a way of no length is inactive. */
 	percent('view() without overflow', anim('still').currentTime, 35.714);
 	check('view() of no length', anim('empty').currentTime, null);
+
+	/* The end of a range where the scroller can go no further still shows the end, without fill. */
+	check('end at the limit', anim('end').effect.getComputedTiming().progress, 1);
+	check('end value', getComputedStyle($('end')).zIndex, '100');
 
 	/* scroll(self) of an element that does not scroll: inactive, the element its source. */
 	check('self source', anim('self').timeline.source === $('self'), true);

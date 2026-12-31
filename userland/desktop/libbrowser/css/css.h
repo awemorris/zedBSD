@@ -2257,6 +2257,8 @@ struct css_timeline_state {
 	int sampled;
 	int active;
 	double percent;
+	/* Of a view timeline: whether the scroller stands at its start or end, where it scrolls no further. */
+	int limit;
 	/* The attachment range in percent, and whether the clock's start follows it. */
 	double range_start;
 	double range_end;
@@ -4219,6 +4221,8 @@ struct css_motion_listed {
 	double iterations;
 	/* Whether a time was written as the duration of a CSS animation (0: auto). */
 	int written;
+	/* Whether its progress timeline stands at a boundary. */
+	int boundary;
 	/*
 	 * Of a CSS animation on a progress timeline (timeline 0: on the document's), whose times are in percent: the
 	 * number of its timeline state, what that is (css_timeline_state named), its axis, its scroller (or the
