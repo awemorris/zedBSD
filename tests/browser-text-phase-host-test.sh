@@ -1,7 +1,7 @@
 #!/bin/sh
-# With BROWSER_TEXT_PHASE=1 the glyphs of a line are placed on quarters of a pixel: the same letter a quarter of a pixel
-# further right paints its darkness a quarter further right.  With it unset or 0 glyphs stand on whole pixels, and a
-# page whose pens are on whole pixels is painted the same either way.
+# The glyphs of a line are placed on quarters of a pixel, unless BROWSER_TEXT_PHASE is 0: the same letter a quarter of a
+# pixel further right paints its darkness a quarter further right.  With it 0 glyphs stand on whole pixels, and a page
+# whose pens are on whole pixels is painted the same either way.
 # Last line: browser-text-phase-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-text-phase-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -69,7 +69,9 @@ check('a whole pixel further', [line[1:] for line in rows[4]] == [line[:-1] for 
 
 off = draw(letters, '0')
 unset = draw(letters, None)
-check('off and unset', off == unset)
+check('unset is on', unset == on)
+ends = [centroid(darkness(off, row)) for row in range(len(LEFTS))]
+check('off on whole pixels', all(abs(end - ends[0] - round(end - ends[0])) < 0.01 for end in ends), ['%.3f' % (end - ends[0]) for end in ends])
 
 whole = place('whole', [(10 + 20 * column, 30 * row + 3, one) for row, text in enumerate(('alWj', 'e.g.'))
                         for column, one in enumerate(text)])

@@ -888,7 +888,7 @@ static void list_deco_column(struct list_walk *walk, const struct list_deco *dec
 static void list_deco_fade(struct list_walk *walk, const struct list_deco *deco, layout_unit x, layout_unit width, float row, float cover, uint32_t color);
 static void list_deco_line(struct list_walk *walk, const struct list_deco *deco, layout_unit left, layout_unit right, layout_unit edge, int away);
 static int list_ink_kept(uint32_t code_point);
-static int list_glyph_ink(struct text_system *text, const struct text_font *font, uint32_t code_point, float top, float bottom, int *left, int *right);
+static int list_glyph_ink(struct text_system *text, const struct text_font *font, uint32_t code_point, int64_t pen, int across, float top, float bottom, int *left, int *right);
 static void list_deco_skipping(struct list_walk *walk, const struct list_deco *deco, const struct layout_fragment *fragment,
     const struct paint_glyph *glyphs, size_t count, layout_unit x, layout_unit baseline, layout_unit edge, int away);
 static void list_text_decoration(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_glyph *glyphs, size_t count,
@@ -10326,9 +10326,10 @@ list_ink_kept(
 
 /*
  * Finds where a glyph's ink crosses a band of rows, top to bottom in
- * pixels down from the baseline's pixel row: its leftmost pixel with ink
- * and the pixel past its rightmost, from the pen's pixel, as the renderers
- * place its bitmap.  1 when it crosses, 0 when it does not, else an error
+ * pixels down from the baseline's pixel row: its leftmost pixel column with
+ * ink and the column past its rightmost, as the renderers place its bitmap
+ * for a pen at pen (across: a horizontal line's, placed as text_glyph_at
+ * places it; else on a whole pixel).  1 when it crosses, 0 when it does not, else an error
  * (an error number below 0).  Only a glyph whose box reaches the band has
  * its bitmap drawn.
  */
@@ -10337,6 +10338,8 @@ list_glyph_ink(
 	struct text_system *text,
 	const struct text_font *font,
 	uint32_t code_point,
+	int64_t pen,
+	int across,
 	float top,
 	float bottom,
 	int *left,
@@ -10345,6 +10348,7 @@ list_glyph_ink(
 	struct text_glyph glyph;
 	struct text_font run;
 	const uint8_t *pixels;
+	int pixel;
 	int first;
 	int last;
 	int row;
@@ -10352,7 +10356,11 @@ list_glyph_ink(
 	int error;
 
 	/* The glyph's rows the band covers; a glyph without ink, or whose box misses the band, crosses nothing. */
-	error = text_glyph(text, font, code_point, 0, &glyph);
+	pixel = (int)floorf(layout_to_px((layout_unit)pen) + 0.5f);
+	if (across)
+		error = text_glyph_at(text, font, code_point, pen, 0, &glyph, &pixel);
+	else
+		error = text_glyph(text, font, code_point, 0, &glyph);
 	if (error != 0)
 		return -error;
 	if (glyph.width <= 0 || glyph.height <= 0)
@@ -10379,7 +10387,10 @@ list_glyph_ink(
 		run.palette = glyph.palette;
 		run.composite = 0;
 	}
-	error = text_glyph(text, &run, code_point, 1, &glyph);
+	if (across)
+		error = text_glyph_at(text, &run, code_point, pen, 1, &glyph, &pixel);
+	else
+		error = text_glyph(text, &run, code_point, 1, &glyph);
 	if (error != 0)
 		return -error;
 	if (glyph.bitmap == NULL)
@@ -10405,8 +10416,8 @@ list_glyph_ink(
 	}
 	if (*right < *left)
 		return 0;
-	*left += glyph.left;
-	*right += glyph.left + 1;
+	*left += pixel + glyph.left;
+	*right += pixel + glyph.left + 1;
 	return 1;
 }
 
@@ -10442,7 +10453,7 @@ list_deco_skipping(
 	float top;
 	float bottom;
 	float margin;
-	float pen;
+	int64_t pen;
 	size_t index;
 	int all;
 	int ink_left;
@@ -10488,16 +10499,16 @@ list_deco_skipping(
 			continue;
 		if (!all && list_ink_kept(glyphs[index].code_point))
 			continue;
-		crossed = list_glyph_ink(walk->text, &fragment->font, glyphs[index].code_point, top, bottom, &ink_left, &ink_right);
+		pen = (int64_t)x + (int64_t)glyphs[index].x;
+		crossed = list_glyph_ink(walk->text, &fragment->font, glyphs[index].code_point, pen, deco->turn == 0, top, bottom, &ink_left, &ink_right);
 		if (crossed < 0) {
 			walk->error = -crossed;
 			return;
 		}
 		if (crossed == 0)
 			continue;
-		pen = floorf(layout_to_px(x + glyphs[index].x) + 0.5f);
-		cut_left = layout_from_px(floorf(pen + (float)ink_left - margin + 0.5f));
-		cut_right = layout_from_px(floorf(pen + (float)ink_right + margin + 0.5f));
+		cut_left = layout_from_px(floorf((float)ink_left - margin + 0.5f));
+		cut_right = layout_from_px(floorf((float)ink_right + margin + 0.5f));
 		if (pending && cut_left <= gap_right) {
 			gap_left = cut_left < gap_left ? cut_left : gap_left;
 			gap_right = cut_right > gap_right ? cut_right : gap_right;
