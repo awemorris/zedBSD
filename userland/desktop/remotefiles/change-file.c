@@ -26,10 +26,14 @@
  * closed at once, or as soon as the server takes the close, for the version
  * it tells.  It is let go of unclosed only when its connection is gone, or
  * the changes are halted.  Such a lost handle, or a close that tells nothing,
- * leaves the record saying that the server may hold a part: all of it is sent
- * again, but only while the file is still seen.  A truncating open that holds
- * a change back takes over its handle, so that the newer one knows the
- * server's file as the older one left it.
+ * leaves the record saying that the server may hold a part.  While the file
+ * is still seen, all of it is read or sent again; a version that is not seen
+ * is compared with what the change found and sent (change-reconcile.c), and
+ * becomes seen only when all of it is one of them.  A write of a connection
+ * that was cut may still arrive after that: the version check before the first
+ * write then has the file compared again.  A truncating open that holds a
+ * change back takes over its handle and copies the marks, so that the newer
+ * one knows the server's file as the older one left it.
  *
  * A change that stops while nothing was written over what the server had (only
  * what the file grew by was sent) cuts the file back to that size, after the
@@ -52,6 +56,7 @@
 #include <string.h>
 
 static int change_own(struct rf_change *change, const struct rf_info *info);
+static int change_still_seen(struct rf_changes *changes, struct rf_change *change);
 static int change_keep_marks(struct rf_changes *changes, struct rf_change *change, uint64_t target);
 static int change_write_marks(const char *directory, struct rf_change *change, uint64_t target);
 static int change_close_entered(struct rf_changes *changes, struct rf_change *change, struct rf_turn *turn, int *taken);
@@ -183,12 +188,17 @@ rf_change_leave_call(
 	rf_server_leave(changes->options.server, turn, error);
 }
 
-/* Opens the server's file for writing, or looks at the one kept open, and compares its version. */
+/*
+ * Opens the server's file for writing, or looks at the one kept open, and
+ * compares its version.  A file opened in another version than seen while a
+ * part of the change may be there is compared with that part.
+ */
 int
 rf_change_open_file(
-	struct rf_changes *changes,
+	struct change_sender *sender,
 	struct rf_change *change)
 {
+	struct rf_changes *changes;
 	const struct rf_backend *backend;
 	struct rf_turn turn;
 	struct rf_info info;
@@ -196,9 +206,11 @@ rf_change_open_file(
 	struct rf_file *file;
 	int readable;
 	int connection;
+	int known;
 	int same;
 	int error;
 
+	changes = sender->changes;
 	backend = rf_server_backend(changes->options.server);
 	memset(&info, 0, sizeof(info));
 	if (change->file == NULL) {
@@ -232,12 +244,26 @@ rf_change_open_file(
 		change->generation = turn.generation;
 		change->written = 0;
 
-		/* What an earlier handle sent without telling may or may not be there: send it all. */
-		if (change->edit->sending != 0 && change->known == 0)
-			rf_change_forget(change);
+		known = change->known;
 		change->known = 0;
 		change->size_low = info.size;
 		change->size_high = info.size;
+
+		/*
+		 * What an earlier handle sent without telling may or may not be
+		 * there: in the version seen, all of it is read or sent again; in
+		 * another, the file is compared with it.
+		 */
+		if (change->edit->sending != 0 && known == 0) {
+			rf_version_of(&info, &version);
+			same = rf_version_same(&version, &change->edit->seen);
+			if (same != 0) {
+				rf_change_forget(change);
+			} else if (info.kind == RF_KIND_FILE && readable != 0) {
+				error = rf_change_reconcile(sender, change, &info);
+				return error;
+			}
+		}
 	} else {
 		/* Another may have written since the handle was kept, or put another file at the name. */
 		error = rf_change_look_name(changes, change, &info);
@@ -272,10 +298,19 @@ rf_change_begin_write(
 	int error;
 
 	if (change->written == 0) {
+		/*
+		 * With a part sent, the file may be compared with the marks later:
+		 * they must not take in what another wrote while the file was read.
+		 */
+		if (change->edit->sending != 0) {
+			error = change_still_seen(changes, change);
+			if (error != 0)
+				return error;
+		}
 		error = change_keep_marks(changes, change, target);
 		if (error != 0)
 			return error;
-		error = rf_change_look_handle(changes, change);
+		error = change_still_seen(changes, change);
 		if (error != 0)
 			return error;
 	}
@@ -667,10 +702,14 @@ rf_change_close_left(
 	}
 	change->leaving = 0;
 
-	/* The version is kept; after a close that told nothing of the change's own, all is sent again. */
+	/*
+	 * The version is kept; after a close that told nothing of the change's
+	 * own, all is sent again.  A comparing that gave way keeps what it found
+	 * for the next one; known stays 0, so the next open compares or forgets.
+	 */
 	if (error == 0 && change->trusted != 0)
 		change->known = 1;
-	else
+	else if (change->checked == 0)
 		rf_change_forget(change);
 	if (error == 0)
 		(void)rf_change_save_record(changes, change);
@@ -720,6 +759,29 @@ rf_change_inherit(
 	older->written = 0;
 	older->leaving = 0;
 	older->borrowed = 0;
+}
+
+/*
+ * Looks at the open file before a round's first write.  With a part sent, the
+ * version that is not seen may be the change's own, by a write of a cut
+ * connection that arrived late: EIO, and the file is opened and compared
+ * again.
+ */
+static int
+change_still_seen(
+	struct rf_changes *changes,
+	struct rf_change *change)
+{
+	int error;
+
+	error = rf_change_look_handle(changes, change);
+	if (error == ESTALE && change->edit->sending != 0)
+		return EIO;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the file is in the version the change knows. */
+	return 0;
 }
 
 /*

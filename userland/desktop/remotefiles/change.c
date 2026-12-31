@@ -441,6 +441,12 @@ rf_changes_begin_empty(
 		made->edit->sending = 1;
 		made->partial = 1;
 		made->restore_size = before->restore_size;
+
+		/*
+		 * The newer one tells what the older one sent from another's writing
+		 * by the older one's marks; without them it cannot, and stops.
+		 */
+		(void)rf_marks_copy(rf_edits_directory(changes->options.edits), before->edit->number, made->edit->number);
 		error = rf_edits_save(changes->options.edits, made->edit);
 	}
 

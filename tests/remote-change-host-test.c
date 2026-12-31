@@ -486,6 +486,7 @@ static void move_version_twice(void *server);
 static void move_version_always(void *server);
 static void late_write(void *server);
 static void resend_cut(void *server);
+static void away_now(void *server);
 static void table_hash(const unsigned char *bytes, size_t length, struct rf_unit_hash *hash);
 static void test_piece_own(void);
 static void test_size_own(void);
@@ -494,6 +495,8 @@ static void test_cut_answer(void);
 static void test_cut_resaved(void);
 static void test_cut_part(void);
 static void test_cut_other(void);
+static void theirs_in_read(void *server);
+static void test_cut_other_read(void);
 static void test_cut_unknown(void);
 static void test_cut_marks(void);
 static void test_cut_unreadable(void);
@@ -504,6 +507,7 @@ static void test_cut_grown(void);
 static void test_cut_theirs_shrunk(void);
 static void test_cut_failing(void);
 static void test_cut_saved_sending(void);
+static void test_cut_unflushed(void);
 static void test_cut_resend(void);
 static void test_cut_sweep(void);
 static unsigned random_below(struct dice *dice, unsigned limit);
@@ -1255,6 +1259,7 @@ main(
 		test_cut_resaved();
 		test_cut_part();
 		test_cut_other();
+		test_cut_other_read();
 		test_cut_unknown();
 		test_cut_marks();
 		test_cut_unreadable();
@@ -1265,6 +1270,7 @@ main(
 		test_cut_theirs_shrunk();
 		test_cut_failing();
 		test_cut_saved_sending();
+		test_cut_unflushed();
 		test_cut_resend();
 		test_cut_sweep();
 		test_cut_random(1, RANDOM_ORDINARY);
@@ -6221,7 +6227,8 @@ test_single_failures(void)
 		{ "close EIO", SPY_CLOSE_FILE, 1, SPY_ERRNO, EIO, SPY_OPS, 0 },
 		{ "first look ETIMEDOUT", SPY_LOOK, 1, SPY_ERRNO, ETIMEDOUT, SPY_OPS, 0 },
 		{ "second look ENOSPC", SPY_LOOK, 2, SPY_ERRNO, ENOSPC, SPY_OPS, 0 },
-		{ "set not answered", SPY_SET_FILE, 1, SPY_CUT_AFTER, 0, SPY_OPS, 1 },
+		{ "set not answered", SPY_SET_FILE, 1, SPY_CUT_AFTER, 0, SPY_OPS, 0 },
+		{ "set not answered, the file only written", SPY_SET_FILE, 1, SPY_CUT_AFTER, 0, SPY_OPS, 1 },
 		{ "check of the connection after the close", SPY_CLOSE_FILE, 1, SPY_PASS, 0, SPY_CLOSE_FILE, 0 },
 		{ "check of the connection at a failed write", SPY_WRITE, 2, SPY_ERRNO, ENOSPC, SPY_WRITE, 0 },
 	};
@@ -6250,6 +6257,7 @@ test_single_failures(void)
 		(void)pthread_mutex_lock(&spy.lock);
 		spy.retry_after = cases[which].retry;
 		spy.server = world.server;
+		spy.deny_read = cases[which].unsure;
 		(void)pthread_mutex_unlock(&spy.lock);
 		content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
 		/* The failure comes before the fsync below: one asked earlier is answered by it and nothing asks again. */
@@ -6259,9 +6267,10 @@ test_single_failures(void)
 		pause_ms(600);
 
 		/*
-		 * The connection was lost after the writing: whether the version the
-		 * server shows is the change's own or another's cannot be told, so
-		 * the change stops and says so, though the server has all of it.
+		 * The connection was lost after the writing, and the file may not be
+		 * read back: whether the version the server shows is the change's own
+		 * or another's cannot be told, so the change stops and says so, though
+		 * the server has all of it.
 		 */
 		if (cases[which].unsure != 0) {
 			check_unsure(&world, bytes, size);
@@ -8694,6 +8703,53 @@ test_cut_other(void)
 	printf("cut, another wrote meanwhile: stops, its bytes kept\n");
 }
 
+/* What another left at the name while the file was read again. */
+static struct {
+	struct scene *scene;
+	unsigned char *bytes;
+	size_t length;
+} meanwhile;
+
+/* Another writes one byte past where the shrinking save cuts. */
+static void
+theirs_in_read(
+	void *server)
+{
+	(void)server;
+	scene_theirs_byte(meanwhile.scene, 53652U);
+	meanwhile.bytes = scene_server(meanwhile.scene, &meanwhile.length);
+}
+
+/*
+ * A cut that did not arrive leaves the version seen, so the file is read again;
+ * another's write made then, where the cut would drop it, is not kept as what
+ * was there before: the change stops.
+ */
+static void
+test_cut_other_read(void)
+{
+	struct scene scene;
+	int settled;
+
+	scene_open(&scene, 114347U);
+	scene_cut(SPY_RESIZE, 1, SPY_CUT_BEFORE);
+	scene_first(&scene, 40223U, 2, 1);
+	CHECK(scene_offline(&scene));
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	meanwhile.scene = &scene;
+	meanwhile.bytes = NULL;
+	spy_before(SPY_READ, 1, theirs_in_read);
+	scene_back(&scene);
+	settled = scene_settle(&scene);
+	spy_before(SPY_OPS, 0, NULL);
+	CHECK(settled == 1 && meanwhile.bytes != NULL);
+	if (meanwhile.bytes != NULL)
+		scene_blocked(&scene, "another's write while the file was read again", meanwhile.bytes, meanwhile.length);
+	free(meanwhile.bytes);
+	scene_close(&scene);
+	printf("cut before it arrived, another wrote while the file was read: stops\n");
+}
+
 /* Scene 9: an original unit nothing is known of stops the change. */
 static void
 test_cut_unknown(void)
@@ -8742,35 +8798,45 @@ scene_marks_path(
 	(void)closedir(directory);
 }
 
-/* Scene 10: without the hashes, or with broken ones, the change stops. */
+/*
+ * Scene 10: without the hashes, or with broken ones, the change stops.  The
+ * running change keeps its file of hashes open, so a lost name or header is
+ * met by the change that replaces it, which copies them; broken entries are
+ * met by the change itself.
+ */
 static void
 test_cut_marks(void)
 {
+	static const char *const names[] = { "no hashes", "a broken header", "broken entries" };
+	static unsigned char junk[64U * 80U];
 	struct scene scene;
 	unsigned char *there;
 	char path[1500];
 	char moved[1600];
 	size_t length;
-	int broken;
 	int descriptor;
+	int which;
 
-	for (broken = 0; broken < 2; broken++) {
-		scene_open(&scene, 100000U);
+	memset(junk, 'X', sizeof(junk));
+	for (which = 0; which < 3; which++) {
+		scene_open(&scene, 40U * UNIT - 100U);
 		scene_cut(SPY_WRITE, 1, SPY_CUT_AFTER);
-		scene_first(&scene, 100000U, 2, 1);
+		scene_first(&scene, 40U * UNIT - 100U, 2, 1);
 		CHECK(scene_offline(&scene));
 		scene_marks_path(&scene, path, sizeof(path));
-		if (broken != 0) {
-			descriptor = open(path, O_WRONLY);
-			CHECK(descriptor >= 0 && pwrite(descriptor, "XXXXXXXX", 8, 0) == 8);
-			(void)close(descriptor);
-		} else {
+		if (which == 0) {
 			(void)snprintf(moved, sizeof(moved), "%s.gone", path);
 			CHECK(rename(path, moved) == 0);
+		} else {
+			descriptor = open(path, O_WRONLY);
+			CHECK(descriptor >= 0 && pwrite(descriptor, junk, which == 1 ? 8U : sizeof(junk), which == 1 ? 0 : 64) >= 8);
+			(void)close(descriptor);
 		}
+		if (which != 2)
+			CHECK(scene_over(&scene, 40U * UNIT - 100U, 3));
 		there = scene_server(&scene, &length);
 		scene_back(&scene);
-		scene_blocked(&scene, broken != 0 ? "broken hashes" : "no hashes", there, length);
+		scene_blocked(&scene, names[which], there, length);
 		free(there);
 		scene_close(&scene);
 	}
@@ -9012,8 +9078,9 @@ test_cut_grown(void)
 	for (which = 0; which < sizeof(modes) / sizeof(modes[0]); which++) {
 		for (over = 0; over < 2; over++) {
 			scene_open(&scene, 40000U);
+			/* The edge write goes as one request; a write in part is the one of the units after it. */
 			if (modes[which] == SPY_PART)
-				scene_cut_part(1, 1000U, 3U);
+				scene_cut_part(2, 32768U, 5U);
 			else
 				scene_cut(SPY_WRITE, 1, modes[which]);
 			scene_first(&scene, 200000U, 2, 0);
@@ -9117,6 +9184,39 @@ test_cut_saved_sending(void)
 }
 
 /*
+ * With a flush owed, the server is still read before it is written over, so
+ * that what it has from the last writing is kept as what was there: a second
+ * cut does not stop the change.
+ */
+static void
+test_cut_unflushed(void)
+{
+	static const char *const names[] = { "the answer of a close lost, saved again", "a flush refused, saved again" };
+	struct scene scene;
+	unsigned which;
+
+	for (which = 0; which < 2U; which++) {
+		scene_open(&scene, 3U * UNIT);
+		if (which == 0U)
+			scene_cut(SPY_CLOSE_FILE, 1, SPY_CUT_AFTER);
+		else
+			spy_plan(SPY_FLUSH, 1, SPY_ERRNO, EIO, 0);
+		spy_before(SPY_OPEN_FILE, 2, away_now);
+		scene_first(&scene, 5U * UNIT - 7U, 2, 1);
+		CHECK(scene_offline(&scene));
+		CHECK(scene_over(&scene, 3U * UNIT, 3));
+		scene_cut(SPY_WRITE, 1, SPY_CUT_BEFORE);
+		scene_back(&scene);
+		CHECK(scene_offline(&scene));
+		spy_plan(0, 0, SPY_PASS, 0, 0);
+		scene_back(&scene);
+		scene_done(&scene, names[which]);
+		scene_close(&scene);
+	}
+	printf("cut with a flush owed: the new save arrives\n");
+}
+
+/*
  * A write the server refused, so that nothing is read back until a flush goes
  * well, then a cut: the sending goes on, or stops with the server as the cut
  * left it.
@@ -9127,6 +9227,18 @@ resend_cut(
 {
 	(void)server;
 	scene_cut(SPY_WRITE, 2, SPY_CUT_AFTER);
+}
+
+/* The connection ends before the next round opens, and the server stays away. */
+static void
+away_now(
+	void *server)
+{
+	(void)server;
+	(void)pthread_mutex_lock(&spy.lock);
+	spy.away = 1;
+	(void)pthread_mutex_unlock(&spy.lock);
+	spy_cut_connection();
 }
 
 static void
@@ -9163,6 +9275,32 @@ test_cut_resend(void)
 		free(there);
 		scene_close(&scene);
 	}
+
+	/*
+	 * Refused, saved again, and the next write cut before it arrives: the
+	 * hashes on the disk do not say what the refused round left, so it may
+	 * stop, with the server left as it is, but never writes over another's.
+	 */
+	scene_open(&scene, 40U * UNIT - 100U);
+	spy_plan(SPY_WRITE, 2, SPY_ERRNO, EIO, 0);
+	spy_before(SPY_OPEN_FILE, 2, away_now);
+	scene_first(&scene, 40U * UNIT - 100U, 2, 1);
+	CHECK(scene_offline(&scene));
+	CHECK(scene_again(&scene, 40U * UNIT - 100U, 3, 1));
+	scene_cut(SPY_WRITE, 1, SPY_CUT_BEFORE);
+	scene_back(&scene);
+	CHECK(scene_offline(&scene));
+	there = scene_server(&scene, &length);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	scene_back(&scene);
+	settled = scene_settle(&scene);
+	good = (settled == 0 && server_is(&scene.world, "a.txt", scene.mine, scene.size)) ||
+	       (settled == 1 && scene_error(&scene) == ESTALE && server_is(&scene.world, "a.txt", there, length));
+	CHECK(good);
+	printf("a refused write, saved again, then a write not arrived (%s): %s\n", kind->name,
+	       settled == 0 ? "sent" : "stopped, the server as the cut left it");
+	free(there);
+	scene_close(&scene);
 
 	/* A cut at a flush: what the server shows may not be on its disk, so all of it is sent again. */
 	scene_open(&scene, 40U * UNIT - 100U);

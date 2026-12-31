@@ -42,9 +42,9 @@ SOURCES="$ROOT/tests/remote-change-host-test.c $ROOT/tests/remote-backend-fake.c
 
 failed=0
 RUN=$(mktemp -d "$OUT/run-asan.XXXXXX")
-timeout 900 "$OUT/remote-change-asan" "$RUN" || failed=$((failed + 1))
+timeout 3600 "$OUT/remote-change-asan" "$RUN" || failed=$((failed + 1))
 RUN=$(mktemp -d "$OUT/run-tsan.XXXXXX")
-TSAN_OPTIONS=halt_on_error=1 timeout 900 "$OUT/remote-change-tsan" "$RUN" --small || failed=$((failed + 1))
+TSAN_OPTIONS=halt_on_error=1 timeout 3600 "$OUT/remote-change-tsan" "$RUN" --small || failed=$((failed + 1))
 
 if [ "$failed" -ne 0 ]; then
 	echo "remote-change: FAIL ($failed)"

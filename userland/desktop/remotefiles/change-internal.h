@@ -224,7 +224,7 @@ int64_t rf_change_flush_ms(const struct rf_changes *changes, const struct rf_cha
 void rf_change_leave_call(struct rf_changes *changes, struct rf_change *change, struct rf_turn *turn, int error);
 int rf_change_mark_sending(struct rf_changes *changes, struct rf_change *change);
 unsigned rf_change_can(struct rf_changes *changes);
-int rf_change_open_file(struct rf_changes *changes, struct rf_change *change);
+int rf_change_open_file(struct change_sender *sender, struct rf_change *change);	/* open, in a version the change knows; one it does not know, with a part sent, is compared */
 int rf_change_resize_file(struct change_sender *sender, struct rf_change *change, uint64_t size);
 int rf_change_begin_write(struct rf_changes *changes, struct rf_change *change, uint64_t target);	/* before every write and resize: the first of a round keeps what the server has on this disk and then finds its file still seen; target: how long the round leaves it */
 int rf_change_of_connection(int error);	/* 1: the connection's, or a stop of the round; 0: the server's answer about the file */

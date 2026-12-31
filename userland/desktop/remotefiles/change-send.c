@@ -492,7 +492,7 @@ change_grow(
 		return;
 
 	rf_change_fit(change, size);
-	error = rf_change_open_file(changes, change);
+	error = rf_change_open_file(sender, change);
 	if (error == 0)
 		error = rf_change_learn(sender, change, size, 1);
 	if (error == 0 && change->size_low == change->size_high)
@@ -806,7 +806,7 @@ change_send(
 
 	closed = 0;
 	memset(&info, 0, sizeof(info));
-	error = rf_change_open_file(changes, change);
+	error = rf_change_open_file(sender, change);
 	if (error == 0)
 		error = rf_change_learn(sender, change, size, 0);
 

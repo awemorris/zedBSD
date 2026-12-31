@@ -364,9 +364,9 @@ rf_change_send_grown(
  * its end, so that what it has is kept before anything is written over it and
  * only what differs is sent.  It gives way as the sending does, and, while an
  * fsync waits, asks no more after hash_ms.  A server that does not give the
- * bytes leaves them not known.  Nothing is read after a flush or a close
- * failed, until a flush goes well: the server may show bytes it did not keep,
- * so everything is sent again.
+ * bytes leaves them not known.  After a flush or a close failed it is read
+ * too, until a flush goes well, only for what is kept: the server may show
+ * bytes it did not keep, so everything is sent again.
  */
 int
 rf_change_learn(
@@ -387,7 +387,7 @@ rf_change_learn(
 	int error;
 
 	changes = sender->changes;
-	if (change->gave_up != 0 || change->resend != 0 || change->readable == 0 || change->file == NULL)
+	if (change->gave_up != 0 || change->readable == 0 || change->file == NULL)
 		return 0;
 	if (size > change->size_low)
 		size = change->size_low;
