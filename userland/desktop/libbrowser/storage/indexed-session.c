@@ -180,6 +180,8 @@ idb_sessions_client_left(
 	for (door = client->engine->doors; door != NULL; door = door->next) {
 		for (session = door->sessions_head; session != NULL; session = next) {
 			next = session->next;
+
+			/* Another client's stays, and so does one that is to commit. */
 			if (session->connection->client != client || session->commit != 0)
 				continue;
 			idb_session_abort(session, WB_IDB_FAILURE_ABORTED);
@@ -300,6 +302,8 @@ sessions_end_finished(
 	for (door = engine->doors; door != NULL; door = door->next) {
 		for (session = door->sessions_head; session != NULL; session = next) {
 			next = session->next;
+
+			/* Its commit is not done, or was not asked. */
 			if (session->finished == 0)
 				continue;
 			session_end(session, wb_idb_failure_of(session->result));
@@ -327,6 +331,8 @@ sessions_start(
 	for (door = engine->doors; door != NULL; door = door->next) {
 		for (session = door->sessions_head; session != NULL; session = next) {
 			next = session->next;
+
+			/* One that runs already, or one that still waits. */
 			if (session->started != 0)
 				continue;
 			blocked = session_blocked(session);
@@ -359,6 +365,7 @@ sessions_commit(
 	moved = 0;
 	for (door = engine->doors; door != NULL; door = door->next) {
 		for (session = door->sessions_head; session != NULL; session = session->next) {
+			/* Not asked, not started, already handed over, or with requests left. */
 			if (session->commit == 0 || session->transaction == NULL || session->waiting_head != NULL)
 				continue;
 
@@ -391,8 +398,11 @@ sessions_next(
 	chosen = NULL;
 	for (door = engine->doors; door != NULL; door = door->next) {
 		for (session = door->sessions_head; session != NULL; session = session->next) {
+			/* Nothing to carry out. */
 			if (session->transaction == NULL || session->waiting_head == NULL)
 				continue;
+
+			/* One found before had its turn longer ago. */
 			if (chosen != NULL && session->turn >= chosen->turn)
 				continue;
 
@@ -418,6 +428,7 @@ session_blocked(
 
 	/* Every session that was begun earlier and has not ended, whether it started or not. */
 	for (before = session->connection->door->sessions_head; before != session; before = before->next) {
+		/* Two that only read never wait for each other. */
 		if (before->write == 0 && session->write == 0)
 			continue;
 		meets = session_meets(before, session);

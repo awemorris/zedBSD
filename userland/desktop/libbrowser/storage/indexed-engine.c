@@ -761,15 +761,15 @@ engine_main(
 		wb_idb_store_run(engine->kept);
 		wb_idb_store_run(engine->memory);
 
-		/* The doors and the listings. */
-		deadline = idb_engine_now_ms(engine);
-		deadline += ENGINE_ROUND_MS;
-		more = idb_doors_work(engine, deadline);
-
-		/* The transactions, with a time of their own. */
+		/* The transactions, before the doors: an end may close a connection and empty a door. */
 		deadline = idb_engine_now_ms(engine);
 		deadline += ENGINE_ROUND_MS;
 		moving = idb_sessions_work(engine, deadline);
+
+		/* The doors and the listings, with a time of their own. */
+		deadline = idb_engine_now_ms(engine);
+		deadline += ENGINE_ROUND_MS;
+		more = idb_doors_work(engine, deadline);
 		if (moving != 0)
 			more = 1;
 
