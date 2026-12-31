@@ -56,11 +56,11 @@ struct bounds_gap {
 	struct layout_rect end;
 };
 
-static void bounds_walk(const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect, int *found, int depth);
+static void bounds_walk(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect, int *found, int depth);
 static int bounds_inside(const struct layout_box *box, const struct dom_node *node);
 static int bounds_boxed_in(const struct layout_box *box, const struct layout_box *own);
-static void bounds_lines(const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect, int *found);
-static void bounds_down(const struct layout_box *block, const struct layout_line *line, const struct layout_fragment *fragment, const struct dom_node *node,
+static void bounds_lines(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect, int *found);
+static void bounds_down(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, const struct layout_fragment *fragment, const struct dom_node *node,
     layout_unit start, layout_unit length, struct layout_rect *rect, int *found);
 static void bounds_add(struct layout_rect *rect, int *found, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static layout_unit bounds_hang_pulled(const struct layout_line *line);
@@ -124,7 +124,7 @@ layout_node_bounds(
 
 	/* The whole box tree. */
 	if (tree->root != NULL)
-		bounds_walk(tree->root, node, rect, &found, 0);
+		bounds_walk(tree, tree->root, node, rect, &found, 0);
 
 	/* No native box is different from a first empty rectangle preserved by the walk. */
 	if (found == 0)
@@ -197,7 +197,7 @@ layout_node_bounds_from(
 	/* The part of the box tree that holds the node's boxes. */
 	start = bounds_start(tree, box, node);
 	if (start != NULL)
-		bounds_walk(start, node, rect, &found, 0);
+		bounds_walk(tree, start, node, rect, &found, 0);
 
 	/* Succeeded: whether any native box exists. */
 	if (found == 0)
@@ -260,6 +260,7 @@ bounds_find(
 /* Adds a box's part of a node's rectangle (its border box, or its lines' fragments), and its children's. */
 static void
 bounds_walk(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	const struct dom_node *node,
 	struct layout_rect *rect,
@@ -303,13 +304,13 @@ bounds_walk(
 
 	/* A block of lines adds the fragments of the node's text. */
 	if (box->children_inline)
-		bounds_lines(box, node, rect, found);
+		bounds_lines(tree, box, node, rect, found);
 
 	/* The children, which may hold more of the node (floats and positioned boxes among inline content too). */
 	for (child = box->first_child;
 	     child != NULL;
 	     child = child->next)
-		bounds_walk(child, node, rect, found, depth + 1);
+		bounds_walk(tree, child, node, rect, found, depth + 1);
 
 	/* Succeeded: every bounded descendant supplied its native box or line geometry. */
 	return;
@@ -375,6 +376,7 @@ bounds_boxed_in(
 /* Adds the fragments of a block's lines that belong to a node or its descendants. */
 static void
 bounds_lines(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	const struct dom_node *node,
 	struct layout_rect *rect,
@@ -418,7 +420,7 @@ bounds_lines(
 			/* Vertical lines advance in physical y and occupy their line's physical x band. */
 			length = bounds_edge_trim(fragment, node, box->vertical_inline, &shift);
 			if (box->vertical_inline) {
-				bounds_down(box, line, fragment, node, line->left + fragment->x + shift, length, rect, found);
+				bounds_down(tree, box, line, fragment, node, line->left + fragment->x + shift, length, rect, found);
 				continue;
 			}
 
@@ -448,6 +450,7 @@ bounds_lines(
  */
 static void
 bounds_down(
+	const struct layout_tree *tree,
 	const struct layout_box *block,
 	const struct layout_line *line,
 	const struct layout_fragment *fragment,
@@ -461,6 +464,10 @@ bounds_down(
 	layout_unit x;
 	layout_unit y;
 	layout_unit width;
+	layout_unit natural;
+	layout_unit shown;
+	int combined;
+	int error;
 
 	/* The ascent is toward the right and the line runs down, except in sideways-lr, whose lines run up. */
 	x = block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT] + line->y;
@@ -487,6 +494,18 @@ bounds_down(
 	if (piece != NULL && piece->kind == LAYOUT_INLINE && (fragment->edge == 1 || fragment->edge == 2)) {
 		x -= piece->border[CSS_LEFT] + piece->padding[CSS_LEFT];
 		width += piece->border[CSS_LEFT] + piece->padding[CSS_LEFT] + piece->padding[CSS_RIGHT] + piece->border[CSS_RIGHT];
+	}
+
+	/* A combined text is as wide as its characters are shown, in the middle of the line's band. */
+	combined = 0;
+	if (piece != NULL && piece->node == node && fragment->edge == 0 && fragment->text != NULL)
+		combined = layout_combines(piece);
+	if (combined) {
+		error = layout_combined_width(tree, fragment, &natural, &shown);
+		if (error == 0) {
+			x += (width - shown) / 2;
+			width = shown;
+		}
 	}
 	bounds_add(rect, found, x, y, width, length);
 }
@@ -2202,7 +2221,7 @@ bounds_line_walk(
 				previous = unit;
 				length = bounds_edge_trim(fragment, node, box->vertical_inline, &shift);
 				if (box->vertical_inline) {
-					bounds_down(box, line, fragment, node, line->left + fragment->x + shift, length, &rect, &found);
+					bounds_down(tree, box, line, fragment, node, line->left + fragment->x + shift, length, &rect, &found);
 					continue;
 				}
 				x = left + line->left + fragment->x + shift;

@@ -450,6 +450,7 @@ static int inline_decoration_add(struct inline_decoration_list *decorations, con
 static int inline_decorations(struct layout_tree *tree, struct layout_box *box, struct layout_line *line, size_t count, const struct inline_align_node *nodes, size_t node_count);
 static void *inline_store_take(struct layout_tree *tree, struct layout_box *box, size_t size, int clear);
 static void inline_cut_text(struct inline_cutter *cutter, struct layout_box *box);
+static int inline_add_combined(struct inline_cutter *cutter, struct layout_box *box);
 static uint8_t inline_mark_join(struct inline_cutter *cutter, const struct layout_box *box);
 static void inline_mark_leave(struct inline_cutter *cutter, const struct layout_box *box);
 static int inline_mark_advance(struct layout_tree *tree, const struct inline_piece *piece, int last, layout_unit *advance);
@@ -1274,8 +1275,8 @@ inline_vertical_simple(
 	    box->marker_length != 0)
 		return 0;
 
-	/* Upright orientation and non-Latin shaping need a different glyph path. */
-	if (box->style->text_orientation == CSS_TEXT_ORIENTATION_UPRIGHT)
+	/* Upright orientation, combined text and non-Latin shaping need a different glyph path. */
+	if (box->style->text_orientation == CSS_TEXT_ORIENTATION_UPRIGHT || box->style->text_combine == CSS_TEXT_COMBINE_ALL)
 		return 0;
 	if (box->kind == LAYOUT_TEXT) {
 		for (index = 0; index < box->text_length; index++) {
@@ -2633,6 +2634,15 @@ inline_cut_text(
 	int ideographic;
 	int class;
 	int break_flags;
+	int combined;
+
+	/* Text combined upright is one piece of the line, unless it is only white space. */
+	combined = layout_combines(box);
+	if (combined) {
+		combined = inline_add_combined(cutter, box);
+		if (combined)
+			return;
+	}
 
 	/* The font, the letter-spacing and the white-space behaviour of the text. */
 	layout_font_of(cutter->tree, box->style, &font);
@@ -2850,6 +2860,70 @@ inline_cut_text(
 	/* A mark at the end of the text may adjoin the box after. */
 	if (cutter->error == 0)
 		inline_mark_leave(cutter, box);
+}
+
+/*
+ * Adds the text of a box combined upright (text-combine-upright: all): its characters but the white space at its ends
+ * make one piece as long as one em along the line, set side by side across it.  Returns 0 when there is nothing but
+ * white space, leaving the box to be cut as any other; 1 when the box is done (or an error is recorded).
+ * https://drafts.csswg.org/css-writing-modes-4/#text-combine-upright
+ */
+static int
+inline_add_combined(
+	struct inline_cutter *cutter,
+	struct layout_box *box)
+{
+	struct inline_piece *piece;
+	struct text_font font;
+	size_t first;
+	size_t last;
+	int wrap;
+	int space;
+
+	/* The text between the white space at its ends. */
+	first = 0;
+	last = box->text_length;
+	while (first < last) {
+		space = text_is_space(box->text[first]);
+		if (!space)
+			break;
+		first++;
+	}
+	while (last > first) {
+		space = text_is_space(box->text[last - 1U]);
+		if (!space)
+			break;
+		last--;
+	}
+	if (first == last)
+		return 0;
+
+	/* The word before it ends; its characters take the forms of a horizontal line. */
+	inline_flush_word(cutter);
+	layout_font_of(cutter->tree, box->style, &font);
+	layout_font_features(box->style, &font);
+	cutter->box = box;
+	cutter->font = font;
+
+	/* One piece of one em, which the lines may break around as around a replaced box. */
+	wrap = inline_wrap_before(cutter, box, 0, 1, 0);
+	inline_add_piece(cutter, box->text + first, last - first, layout_from_px(box->style->font_size), 0, 0);
+	if (cutter->error != 0)
+		return 1;
+	inline_piece_units(cutter, box, first, last - first);
+	piece = wb_vector_at(&cutter->pieces, cutter->pieces.count - 1U);
+	piece->unit = first;
+	inline_mark_wrap(cutter, wrap);
+	cutter->previous_atomic = 1;
+
+	/* What follows is not after a space, and starts a new word. */
+	cutter->after_space = 0;
+	cutter->previous = 0;
+	cutter->last_mark = TEXT_MARK_NONE;
+	memset(&cutter->cluster, 0, sizeof(cutter->cluster));
+
+	/* Succeeded: the box's text is in the line. */
+	return 1;
 }
 
 /*
@@ -9392,6 +9466,12 @@ layout_stands_upright(
 	const struct layout_box *box)
 {
 	const struct css_style *style;
+	int combined;
+
+	/* A combined box's characters advance side by side, not down the line. */
+	combined = layout_combines(box);
+	if (combined)
+		return 0;
 
 	/* A box of a vertical domain is laid out with a horizontal style; its own is kept. */
 	style = box->style;
@@ -9406,6 +9486,77 @@ layout_stands_upright(
 
 	/* Succeeded: every glyph stands. */
 	return 1;
+}
+
+/*
+ * Tells whether a text box's characters are combined upright: its
+ * text-combine-upright is all and it is in a vertical line whose glyphs may stand.
+ * https://drafts.csswg.org/css-writing-modes-4/#text-combine-upright
+ */
+int
+layout_combines(
+	const struct layout_box *box)
+{
+	const struct css_style *style;
+
+	/* Only a text box that asks for it. */
+	if (box->kind != LAYOUT_TEXT || box->style->text_combine != CSS_TEXT_COMBINE_ALL)
+		return 0;
+
+	/* A box of a vertical domain is laid out with a horizontal style; its own is kept. */
+	style = box->style;
+	if (box->physical_style != NULL)
+		style = box->physical_style;
+
+	/* A horizontal line and a sideways mode have nothing to combine. */
+	if (style->writing_mode == CSS_WRITING_HORIZONTAL_TB || style->writing_sideways != 0)
+		return 0;
+
+	/* Succeeded: its characters stand side by side. */
+	return 1;
+}
+
+/*
+ * Measures a combined fragment: the advances of its characters set side by
+ * side (natural), and the width they are shown in (shown), which is at most a
+ * tenth over the font size.  Returns 0 or an errno.
+ */
+int
+layout_combined_width(
+	const struct layout_tree *tree,
+	const struct layout_fragment *fragment,
+	layout_unit *natural,
+	layout_unit *shown)
+{
+	struct text_glyph glyph;
+	struct text_shape_walk shape;
+	struct text_shaped shaped;
+	layout_unit wide;
+	layout_unit most;
+	int more;
+	int error;
+
+	/* The advances of the fragment's own characters, shaped as they are drawn. */
+	wide = 0;
+	text_shape_begin(&shape, tree->text, &fragment->font, fragment->text, fragment->length, 0, fragment->length, layout_shape_joins(0, 0));
+	for (more = text_shape_next(&shape, &shaped);
+	     more > 0;
+	     more = text_shape_next(&shape, &shaped)) {
+		error = text_shaped_glyph(&shape, &shaped, &glyph);
+		if (error != 0)
+			return error;
+		wide = layout_pen_advance(wide, (layout_unit)glyph.advance_units);
+	}
+
+	/* Wider characters are narrowed to fit. */
+	most = layout_from_px(fragment->box->style->font_size * 1.1f);
+	*natural = wide;
+	*shown = wide;
+	if (wide > most)
+		*shown = most;
+
+	/* Succeeded: both widths are known. */
+	return 0;
 }
 
 /*
