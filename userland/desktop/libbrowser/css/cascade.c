@@ -17439,6 +17439,7 @@ cascade_style_registration(
 {
 	const struct vm_string *atom;
 
+	/* A name with no atom was registered by no rule. */
 	if (engine == NULL || engine->registry.count == 0)
 		return NULL;
 	atom = css_atom_find_units(engine->heap, name->text, name->length);
@@ -17455,6 +17456,7 @@ cascade_style_initial(
 	const struct css_property_rule *rule,
 	struct cascade_style_value *value)
 {
+	/* Guaranteed-invalid unless the registration has one. */
 	memset(value, 0, sizeof(*value));
 	if (rule == NULL || rule->initial_count == 0)
 		return;
@@ -17596,6 +17598,8 @@ cascade_style_wanted(
 			return EINVAL;
 		return 0;
 	}
+
+	/* The replaced tokens, in the query's own arena. */
 	count = replaced.count;
 	copy = NULL;
 	if (count != 0) {
@@ -17629,6 +17633,8 @@ cascade_style_wanted(
 		cascade_style_initial(rule, value);
 		return 0;
 	}
+
+	/* inherit is the parent's value, or the initial one when the parent has none. */
 	if (keyword == 2) {
 		node = NULL;
 		parent = cascade_style_parent(engine, ctx);
@@ -17685,18 +17691,19 @@ cascade_style_computed(
 	int converted;
 	int error;
 
+	/* Only a registered property with a syntax has a computed value of its own. */
 	if (!value->present || rule == NULL || rule->syntax == CSS_SYNTAX_ANY)
 		return 0;
 
 	/* A color in the container's scheme (an if()'s is not known yet). */
-	if (ctx->asked != NULL) {
-		error = cascade_scheme_registered(ctx->asked->style, rule, texts, &value->tokens, &value->count);
+	asked = ctx->asked;
+	if (asked != NULL) {
+		error = cascade_scheme_registered(asked->style, rule, texts, &value->tokens, &value->count);
 		if (error != 0)
 			return error;
 	}
 
 	/* The container's lengths, and its font for ch and its kin. */
-	asked = ctx->asked;
 	measured = NULL;
 	outer_zero = engine->work.zero_style;
 	if (asked != NULL) {
@@ -17810,6 +17817,7 @@ cascade_style_alike(
 	size_t b_length;
 	size_t index;
 
+	/* The same tokens, without the spaces around the values. */
 	a = left->tokens;
 	a_count = left->count;
 	cascade_trim(&a, &a_count);
