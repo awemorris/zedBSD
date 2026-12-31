@@ -1139,8 +1139,10 @@ paint_build_items(
 		walk.vt_hide = 1;
 		walk.loop_groups = 1;
 	}
-	if (tree->transition != NULL && tree->transition->show && tree->transition->count != 0 && tree->transition->names[0].is_root) {
+	if (tree->transition != NULL && tree->transition->show && layout_transition_covers(tree->transition)) {
 		list->canvas_color = list_canvas_default(tree);
+		if (tree->transition->framed)
+			list->canvas_set = 0;
 		walk.canvas_box = NULL;
 		error = layout_stacking_order(tree, &order_vt, &flow_index);
 		if (error != 0) {
@@ -4551,7 +4553,12 @@ list_box_own(
 
 	/* The old or new image of a view transition name. */
 	if (own && (box->vt_old != NULL || box->vt_new != NULL)) {
+		clips = layout_clip_axes(box) != 0U;
+		if (clips)
+			list_clip(walk, box);
 		list_vt_image(walk, box);
+		if (clips)
+			list_unclip(walk);
 		return;
 	}
 
@@ -20598,11 +20605,7 @@ list_vt_named(
 	const struct list_walk *walk,
 	const struct layout_box *box)
 {
-	if (walk->transition == NULL || box->node == NULL || box->parent == NULL)
-		return 0;
-	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_REPLACED && box->kind != LAYOUT_INLINE)
-		return 0;
-	if (box->style->view_transition_name == NULL)
+	if (walk->transition == NULL || box->parent == NULL || !layout_transition_named(box))
 		return 0;
 	return layout_transition_find(walk->transition, layout_transition_name_of(walk->transition, box)) != NULL;
 }
@@ -20699,7 +20702,10 @@ list_vt_paint(
 	}
 	if (capture == NULL) {
 		sub.canvas_box = list_canvas(walk->tree, &color);
-		list_rect(&sub, 0, 0, walk->tree->viewport_width, walk->tree->viewport_height, color);
+
+		/* What is around a frame shows through a document with no background, as when no transition is shown. */
+		if (sub.canvas_box != NULL || !walk->transition->framed)
+			list_rect(&sub, walk->tree->scroll_x, walk->tree->scroll_y, walk->tree->viewport_width, walk->tree->viewport_height, color);
 		list_canvas_background(&sub, walk->tree);
 		for (index = 0; index < order.count; index++) {
 			if (index == flow_index)
@@ -20931,6 +20937,7 @@ list_vt_image(
 	const struct paint_shadow *shadow_from;
 	struct paint_shadow *shadow_to;
 	struct layout_rect from;
+	struct list_area area;
 	layout_unit dx;
 	layout_unit dy;
 	layout_unit left;
@@ -20939,6 +20946,7 @@ list_vt_image(
 	layout_unit height;
 	size_t first;
 	size_t index;
+	int whole;
 	int error;
 
 	if (walk->error != 0 || walk->tree == NULL)
@@ -20958,9 +20966,9 @@ list_vt_image(
 		from.y = snapshot->y;
 		from.width = snapshot->width;
 		from.height = snapshot->height;
-	} else if (entry->is_root) {
-		from.x = 0;
-		from.y = 0;
+	} else if (entry->new_is_root) {
+		from.x = walk->tree->scroll_x;
+		from.y = walk->tree->scroll_y;
 		from.width = walk->tree->viewport_width;
 		from.height = walk->tree->viewport_height;
 	} else {
@@ -20971,6 +20979,16 @@ list_vt_image(
 			return;
 	}
 	list_vt_fit(box, &from, &left, &top, &width, &height);
+
+	/* The page's own picture is the viewport's, whatever lies past it. */
+	whole = snapshot != NULL ? entry->is_root : entry->new_is_root;
+	if (whole) {
+		area.x = dx + left;
+		area.y = dy + top;
+		area.width = width;
+		area.height = height;
+		list_clip_rect(walk, &area);
+	}
 
 	first = walk->list->items.count;
 	shadow_from = NULL;
@@ -21033,6 +21051,8 @@ list_vt_image(
 	error = list_vt_remap(walk->list, first, &from, dx + left, dy + top, width, height);
 	if (error != 0)
 		walk->error = error;
+	if (whole)
+		list_unclip(walk);
 }
 
 /* The room a filter's program takes in a snapshot's block, each on a boundary its fields may stand on. */
@@ -21230,14 +21250,13 @@ paint_transition_capture(
 	size_t index;
 	int error;
 
-	memset(&list, 0, sizeof(list));
-	wb_arena_init(&list.arena, 0);
-	wb_vector_init(&list.items, sizeof(struct paint_item));
+	paint_list_init(&list);
 	memset(&walk, 0, sizeof(walk));
 	walk.list = &list;
 	walk.text = tree->text;
 	walk.viewport_width = tree->viewport_width;
 	walk.viewport_height = tree->viewport_height;
+	walk.source = tree;
 	walk.tree = tree;
 	walk.transition = transition;
 	error = list_vt_paint(&walk, box);
@@ -21287,8 +21306,8 @@ paint_transition_capture(
 		return error;
 	}
 	if (box == NULL) {
-		snapshot->x = 0;
-		snapshot->y = 0;
+		snapshot->x = tree->scroll_x;
+		snapshot->y = tree->scroll_y;
 		snapshot->width = tree->viewport_width;
 		snapshot->height = tree->viewport_height;
 	} else {

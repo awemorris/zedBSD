@@ -74,6 +74,33 @@ webgpu_report(
 }
 
 /*
+ * Turns what a backend function reports into the error of a device: no memory
+ * is an out-of-memory error, a thing it cannot do an internal error with why,
+ * and anything else loses the session.
+ */
+void
+webgpu_report_failure(
+	struct webgpu_device *device,
+	int error,
+	const char *why)
+{
+	/* The GPU had no room. */
+	if (error == ENOMEM) {
+		webgpu_report(device, WEBGPU_ERROR_MEMORY, "out of memory");
+		return;
+	}
+
+	/* The implementation cannot do it. */
+	if (error == ENOTSUP) {
+		webgpu_report(device, WEBGPU_ERROR_INTERNAL, "%s", why);
+		return;
+	}
+
+	/* The GPU is gone, and every device of the session with it. */
+	webgpu_session_lose(device->session, "the GPU was lost");
+}
+
+/*
  * Pushes a scope that catches one kind of error.  A device that cannot keep
  * the stack of scopes is lost, since a later pop would answer for another
  * scope.

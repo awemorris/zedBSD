@@ -2062,13 +2062,12 @@ struct page {
 	uint32_t laid_out_transition;
 	/*
 	 * Advanced when only the time of the shown tree's animations, or a rectangle the tree follows, moved (only the boxes of
-	 * the tree change, and a layout may take the others from the last one), the count the last layout was made at, the
-	 * page's time the tree was shown at, and whether a script holds that time (it set it).
+	 * the tree change, and a layout may take the others from the last one), the count the last layout was made at,
+	 * and the page's time the tree was shown at.
 	 */
 	uint32_t transition_frame;
 	uint32_t laid_out_transition_frame;
 	double transition_shown;
-	int transition_held;
 	/* Whether a view transition is active and its types (for :active-view-transition; the style engines are told). */
 	int vt_active;
 	const struct vm_string *vt_types[8];

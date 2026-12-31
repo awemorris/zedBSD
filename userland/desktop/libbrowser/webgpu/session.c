@@ -38,18 +38,22 @@ webgpu_session_init(
 	/* The adapter is the default one until the caller says otherwise. */
 	webgpu_limits_default(0, &session->limits);
 
-	/* The devices are listed by their address; the items of the waits are pointers. */
+	/* The devices are listed by their address, the waits by value. */
 	wb_vector_init(&session->devices, sizeof(struct webgpu_device *));
-	wb_vector_init(&session->waits, sizeof(void *));
+	wb_vector_init(&session->waits, sizeof(struct webgpu_wait));
 }
 
 /*
- * Frees what the session owns.  Its objects have been released before.
+ * Frees what the session owns.  Its objects have been released before; what
+ * still waits for the GPU is dropped, and with it the holds it has.
  */
 void
 webgpu_session_release(
 	struct webgpu_session *session)
 {
+	/* The waits still hold objects. */
+	webgpu_session_waits_drop(session);
+
 	/* Frees the two lists. */
 	wb_vector_release(&session->devices);
 	wb_vector_release(&session->waits);

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Checks what a view transition shows and lists: a repeated gradient and a translucent box as they were captured, an animation of the
 # page's own at the time a script sets, the animations of all five pseudo-elements, and that a view transition's name makes a stacking
-# context and flattens preserve-3d.
+# context and flattens preserve-3d; that the pictures are where the viewport is on a scrolled page and hold the frames' documents, and that
+# no animation frame runs while the update callback does.
 # Last line: browser-view-transition-snapshot-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-view-transition-snapshot-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -41,6 +42,13 @@ html::view-transition-new(a) { animation: move 1s linear paused; }''',
     ('flat', '''body { perspective: 1000px; height: 500px; } div { position: absolute; left: 0; top: 0; width: 100px; height: 100px; background: #f00; transform-style: preserve-3d; view-transition-name: a; }
 div div { background: #0f0; transform: translateZ(-500px); view-transition-name: none; }''',
      '<div><div></div></div>', None, '', [(5, 5, '00ff00'), (95, 95, '00ff00'), (150, 110, 'ffffff')], ''),
+    ('scrolled', HOLD + 'body { height: 3000px; } #a { position: absolute; left: 0; top: 700px; width: 100px; height: 100px; background: #00f; view-transition-name: a; }',
+     '<div id=a></div><script>scrollTo(0, 500);</script>', '', '', [(50, 250, '0000ff'), (50, 190, 'ffffff'), (50, 310, 'ffffff')], ''),
+    ('frame', HOLD + 'iframe { position: absolute; left: 0; top: 0; width: 100px; height: 100px; border: 0; }',
+     '<iframe srcdoc="<style>html { background: #0f0; }</style>"></iframe>', 'document.querySelector("iframe").remove();', '',
+     [(50, 50, '00ff00'), (150, 50, 'ffffff')], ''),
+    ('waits', HOLD, '', 'requestAnimationFrame(() => console.log("frame " + window.isReady)); return new Promise(r => setTimeout(r, 100));',
+     'window.isReady = 1;', [], 'frame 1'),
 ]
 failed = 0
 for case, style, body, change, ready, points, line in CASES:
