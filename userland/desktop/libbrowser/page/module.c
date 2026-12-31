@@ -2500,7 +2500,7 @@ module_fetch_json(
 	return status;
 }
 
-/* Recognizes a JSON MIME type: application/json, text/json, or any type that ends in +json. */
+/* Recognizes a JSON MIME type: application/json, text/json, or any type that ends in +json; both its parts have to be tokens. */
 static int
 module_json_mime(
 	const struct wb_buffer *type)
@@ -2509,6 +2509,7 @@ module_json_mime(
 	size_t start;
 	size_t end;
 	size_t index;
+	size_t slash;
 	unsigned char unit;
 	char lower[64];
 
@@ -2524,13 +2525,26 @@ module_json_mime(
 		end--;
 	if (end - start >= sizeof(lower))
 		return 0;
+
+	/* Lowers it; a byte that no token holds, or a second slash, makes it no type. */
+	slash = 0;
 	for (index = 0; index < end - start; index++) {
 		unit = bytes[start + index];
 		if (unit >= 'A' && unit <= 'Z')
 			unit = (unsigned char)(unit + 0x20U);
+		if (unit == '/' && slash == 0 && index != 0)
+			slash = index;
+		else if ((unit < 'a' || unit > 'z') && (unit < '0' || unit > '9') && (unit == '\0' || strchr("!#$%&'*+-.^_`|~", unit) == NULL))
+			return 0;
 		lower[index] = (char)unit;
 	}
 	lower[end - start] = '\0';
+
+	/* Without a type and a subtype it is none. */
+	if (slash == 0 || slash + 1U == end - start)
+		return 0;
+
+	/* The two names of JSON, or its suffix. */
 	if (strcmp(lower, "application/json") == 0 || strcmp(lower, "text/json") == 0)
 		return 1;
 	if (end - start > 5U && strcmp(lower + (end - start) - 5U, "+json") == 0)
