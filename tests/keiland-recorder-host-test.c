@@ -139,6 +139,8 @@ check(
 	checks++;
 	if (passed)
 		return;
+
+	/* A failed check is counted and told. */
 	failures++;
 	printf("FAIL line %d: %s\n", line, name);
 }
@@ -198,6 +200,8 @@ test_rate(void)
 		record_rate_add(&rate, 100000);
 		quantizer = record_rate_step(&rate, (int64_t)second * 1000000);
 	}
+
+	/* The rate settled at its floor. */
 	CHECK(quantizer == 22, "floor 22");
 
 	/* A second of 32 Mbit/s raises it by 4. */
@@ -232,6 +236,7 @@ test_rate(void)
 		record_rate_add(&rate, 100000);
 		quantizer = record_rate_step(&rate, (int64_t)second * 1000000);
 	}
+
 	/*
 	 * Second 2 averages 3.6 MB over 2 s (14.4 Mbit/s) and raises it to 32;
 	 * seconds 3 and 4 average 9.9 and 7.6 Mbit/s and keep it.
@@ -342,6 +347,8 @@ main(
 	/* The recorder under test and the folder of the homes. */
 	if (argc != 4)
 		return 2;
+
+	/* The paths the script hands over. */
 	recorder_path = argv[1];
 	work = argv[2];
 	full_path = argv[3];
@@ -387,6 +394,7 @@ test_plain(void)
 	int correct;
 	double wanted;
 
+	/* Ninety pictures at their pace, with a second's gap, then STOP. */
 	printf("plain: 90 pictures, a gap, STOP\n");
 	home_make("plain", home, sizeof(home));
 	status = run_open(&run, home, RLIM_INFINITY);
@@ -403,12 +411,18 @@ test_plain(void)
 	for (index = 0; index < 90; index++) {
 		if (index == 45)
 			time_us += 1000000;
+
+		/* The time asked for is kept to compare with the file's. */
 		times[index] = time_us;
 		status = run_picture(&run, time_us, PAINT_BOX);
 		if (status != 0)
 			break;
+
+		/* The next picture is a step later. */
 		time_us += STEP_US;
 	}
+
+	/* Stops a little after the last picture. */
 	CHECK(index == 90, "all pictures sent");
 	run_stop(&run, times[89] + 100000);
 	status = run_wait(&run);
@@ -428,6 +442,8 @@ test_plain(void)
 		if (probe.time[index] < wanted - 0.0001 || probe.time[index] > wanted + 0.0001)
 			correct = 0;
 	}
+
+	/* The file starts with a key and keeps the times. */
 	CHECK(correct, "times kept");
 	CHECK(probe.count > 0 && probe.key[0], "first is a key");
 	CHECK(probe_stream(run.path, "h264,1366,768,bt709"), "H.264 1366x768 bt709");
@@ -446,7 +462,9 @@ test_keys(void)
 	int status;
 	int keys;
 	int64_t until;
+	int64_t now;
 
+	/* A still screen: one picture a second for eleven seconds. */
 	printf("keys: a picture a second\n");
 	home_make("keys", home, sizeof(home));
 	status = run_open(&run, home, RLIM_INFINITY);
@@ -458,6 +476,8 @@ test_keys(void)
 		if (status != 0)
 			break;
 	}
+
+	/* What the eleven seconds left behind. */
 	CHECK(index == 11, "pictures sent");
 
 	/*
@@ -465,11 +485,21 @@ test_keys(void)
 	 * seconds also take the file past its ten-second sync.
 	 */
 	until = now_ms() + 11000;
-	while (now_ms() < until)
+	for (;;) {
+		/* Takes what comes until the time is up. */
+		now = now_ms();
+		if (now >= until)
+			break;
+
+		/* A tenth of a second of it at most. */
 		(void)run_pump(&run, 100);
+	}
+
+	/* At least one report a second, with sane figures. */
 	CHECK(run.statuses >= 9, "STATUS once a second");
 	CHECK(run.status.pictures == 11 && run.status.disk_free > 0 && run.status.quantizer == 0, "STATUS says 11 pictures");
 
+	/* Stops at the last picture's time and takes the exit. */
 	run_stop(&run, 11000000);
 	status = run_wait(&run);
 	CHECK(status == 0 && run.done.error == 0, "DONE no error");
@@ -481,9 +511,13 @@ test_keys(void)
 	for (index = 0; index < probe.count; index++) {
 		if (!probe.key[index])
 			continue;
+
+		/* Keys fall every four seconds. */
 		keys++;
 		CHECK(index == 0 || index == 4 || index == 8, "key every four seconds");
 	}
+
+	/* Three keys, and a file that decodes. */
 	CHECK(keys == 3, "three keys");
 	CHECK(decodes_cleanly(run.path), "decodes");
 	run_end(&run);
@@ -501,6 +535,7 @@ test_closed(void)
 	int status;
 	int count;
 
+	/* The socket closes without STOP. */
 	printf("closed: the socket closes\n");
 	home_make("closed", home, sizeof(home));
 	status = run_open(&run, home, RLIM_INFINITY);
@@ -509,6 +544,8 @@ test_closed(void)
 	CHECK(run_ready(&run), "ready");
 	for (index = 0; index < 10; index++)
 		(void)run_picture(&run, (int64_t)index * STEP_US, PAINT_BOX);
+
+	/* Every slot came back before the socket closes. */
 	CHECK(run_all_free(&run), "all slots back");
 	(void)close(run.socket);
 	run.socket = -1;
@@ -535,6 +572,7 @@ test_terminated(void)
 	int index;
 	int status;
 
+	/* SIGTERM ends a recording as STOP does. */
 	printf("terminated: SIGTERM\n");
 	home_make("terminated", home, sizeof(home));
 	status = run_open(&run, home, RLIM_INFINITY);
@@ -543,6 +581,8 @@ test_terminated(void)
 	CHECK(run_ready(&run), "ready");
 	for (index = 0; index < 10; index++)
 		(void)run_picture(&run, (int64_t)index * STEP_US, PAINT_BOX);
+
+	/* Every slot came back before the signal. */
 	CHECK(run_all_free(&run), "all slots back");
 	(void)kill(run.pid, SIGTERM);
 	status = run_wait(&run);
@@ -564,6 +604,7 @@ test_empty(void)
 	char path[1024];
 	int status;
 
+	/* STOP before any picture leaves no file. */
 	printf("empty: STOP without a picture\n");
 	home_make("empty", home, sizeof(home));
 	status = run_open(&run, home, RLIM_INFINITY);
@@ -609,6 +650,7 @@ test_names(void)
 	int descriptor;
 	int round;
 
+	/* The name the time gives is taken already. */
 	printf("names: the time's name is taken\n");
 	home_make("names", home, sizeof(home));
 	(void)snprintf(videos, sizeof(videos), "%s/Videos", home);
@@ -660,6 +702,7 @@ test_full(void)
 	int index;
 	int status;
 
+	/* A file size limit stands in for a full disk. */
 	printf("full: a file of at most 300 KB\n");
 	home_make("full", home, sizeof(home));
 	status = run_open(&run, home, 300 * 1024);
@@ -673,6 +716,8 @@ test_full(void)
 		if (status != 0)
 			break;
 	}
+
+	/* The recorder ends with a failure once a write fails. */
 	status = run_wait(&run);
 	CHECK(status == 1, "exit 1");
 	CHECK(run.finished && run.done.error == EFBIG, "DONE EFBIG");
@@ -696,6 +741,8 @@ test_full(void)
 		if (status != 0)
 			break;
 	}
+
+	/* The recorder ends with a failure. */
 	status = run_wait(&run);
 	CHECK(status == 1, "exit 1");
 	CHECK(run.finished && run.done.error == EFBIG && run.path[0] == '\0' && run.done.bytes == 0, "DONE EFBIG, no file");
@@ -715,6 +762,7 @@ test_killed(void)
 	int status;
 	int count;
 
+	/* SIGKILL leaves no chance to finish the file. */
 	printf("killed: SIGKILL\n");
 	home_make("killed", home, sizeof(home));
 	status = run_open(&run, home, RLIM_INFINITY);
@@ -726,6 +774,8 @@ test_killed(void)
 		if (status != 0)
 			break;
 	}
+
+	/* Killed only once the pictures were taken. */
 	CHECK(run_all_free(&run), "all slots back");
 	(void)kill(run.pid, SIGKILL);
 	status = run_wait(&run);
@@ -752,7 +802,9 @@ test_moved(void)
 	int64_t until;
 	int index;
 	int status;
+	int64_t now;
 
+	/* The file is renamed under the recorder's feet. */
 	printf("moved: the file renamed while recorded\n");
 	home_make("moved", home, sizeof(home));
 	status = run_open(&run, home, RLIM_INFINITY);
@@ -761,6 +813,8 @@ test_moved(void)
 	CHECK(run_ready(&run), "ready");
 	for (index = 0; index < 5; index++)
 		(void)run_picture(&run, (int64_t)index * STEP_US, PAINT_BOX);
+
+	/* The file is there before it is moved. */
 	CHECK(videos_count(home, path, sizeof(path)) == 1, "one file");
 	(void)snprintf(moved, sizeof(moved), "%s/elsewhere.mp4", home);
 	status = rename(path, moved);
@@ -769,9 +823,20 @@ test_moved(void)
 	/* The recording goes on, and its disk is still told of. */
 	for (index = 5; index < 10; index++)
 		(void)run_picture(&run, (int64_t)index * STEP_US, PAINT_BOX);
+
+	/* Waits for a STATUS after the move. */
 	until = now_ms() + WAIT_MS;
-	while (run.statuses == 0U && now_ms() < until)
+	while (run.statuses == 0U) {
+		/* Gives up once the time is up. */
+		now = now_ms();
+		if (now >= until)
+			break;
+
+		/* A tenth of a second of it at most. */
 		(void)run_pump(&run, 100);
+	}
+
+	/* The disk is still known, and the slots go on coming back. */
 	CHECK(run.statuses != 0U && run.status.disk_free > 0U && run.status.disk_free != UINT64_MAX, "STATUS tells the disk of the moved file");
 	CHECK(run_all_free(&run), "all slots back");
 	run_stop(&run, 10 * STEP_US);
@@ -795,6 +860,7 @@ test_removed(void)
 	int index;
 	int status;
 
+	/* The file is removed under the recorder's feet. */
 	printf("removed: the file removed while recorded\n");
 	home_make("removed", home, sizeof(home));
 	status = run_open(&run, home, RLIM_INFINITY);
@@ -803,11 +869,15 @@ test_removed(void)
 	CHECK(run_ready(&run), "ready");
 	for (index = 0; index < 5; index++)
 		(void)run_picture(&run, (int64_t)index * STEP_US, PAINT_BOX);
+
+	/* The file is there before it is removed. */
 	CHECK(videos_count(home, path, sizeof(path)) == 1, "one file");
 	status = unlink(path);
 	CHECK(status == 0, "removed by the person");
 	for (index = 5; index < 10; index++)
 		(void)run_picture(&run, (int64_t)index * STEP_US, PAINT_BOX);
+
+	/* The slots go on coming back. */
 	CHECK(run_all_free(&run), "all slots back");
 	run_stop(&run, 10 * STEP_US);
 	status = run_wait(&run);
@@ -828,6 +898,7 @@ test_disk_full(void)
 	char path[1024];
 	int status;
 
+	/* A disk with too little room is refused at the start. */
 	printf("disk full: less than 300 MB free at the start\n");
 	home_make("disk-full", home, sizeof(home));
 	usual = recorder_path;
@@ -856,6 +927,7 @@ test_broken(void)
 	unsigned which;
 	int status;
 
+	/* Each broken message ends the recorder. */
 	printf("broken: messages out of the protocol\n");
 	home_make("broken", home, sizeof(home));
 	for (which = 0; which < sizeof(names) / sizeof(names[0]); which++) {
@@ -870,6 +942,7 @@ test_broken(void)
 			CHECK(run_ready(&run), "ready");
 		}
 
+		/* The next broken thing. */
 		switch (which) {
 		case 0:
 			picture.slot = 99;
@@ -903,6 +976,8 @@ test_broken(void)
 			run_send(&run, &picture);
 			break;
 		}
+
+		/* The recorder must end with a failure. */
 		status = run_wait(&run);
 		CHECK(status == 1, names[which]);
 		CHECK(run.finished && run.done.error == EPROTO, names[which]);
@@ -922,6 +997,7 @@ test_environment(void)
 	int status;
 	int waited;
 
+	/* Started by hand with what it needs missing. */
 	printf("environment: no socket, no home\n");
 	child = fork();
 	if (child == 0) {
@@ -929,6 +1005,8 @@ test_environment(void)
 		execl(recorder_path, recorder_path, (char *)NULL);
 		_exit(127);
 	}
+
+	/* The first child ends by itself. */
 	waited = 0;
 	(void)waitpid(child, &waited, 0);
 	CHECK(WIFEXITED(waited) && WEXITSTATUS(waited) == 2, "no socket: exit 2");
@@ -941,10 +1019,13 @@ test_environment(void)
 		execl(recorder_path, recorder_path, (char *)NULL);
 		_exit(127);
 	}
+
+	/* The probe's exit says the encoder cannot be used. */
 	waited = 0;
 	(void)waitpid(child, &waited, 0);
 	CHECK(WIFEXITED(waited) && WEXITSTATUS(waited) == RECORD_PROBE_UNUSABLE, "probe without a hardware encoder: unusable");
 
+	/* A recorder that is told something other than START. */
 	status = run_open(&run, NULL, RLIM_INFINITY);
 	CHECK(status == 0, "started");
 	run_start(&run, 640, 360);
@@ -978,13 +1059,18 @@ run_open(
 	int status;
 	unsigned index;
 
+	/* A new run holds no descriptor yet. */
 	memset(run, 0, sizeof(*run));
 	for (index = 0; index < RECORD_SLOTS_MAX; index++)
 		run->descriptor[index] = -1;
+
+	/* The messages start from an empty reader. */
 	record_reader_start(&run->reader);
 	status = socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
 	if (status != 0)
 		return errno;
+
+	/* This end stays in the test. */
 	(void)fcntl(pair[0], F_SETFD, FD_CLOEXEC);
 	run->pid = fork();
 	if (run->pid == 0) {
@@ -995,18 +1081,29 @@ run_open(
 		} else {
 			(void)unsetenv("HOME");
 		}
+
+		/* The limit that stands in for a full disk. */
 		if (file_limit != RLIM_INFINITY) {
 			limit.rlim_cur = file_limit;
 			limit.rlim_max = file_limit;
 			(void)setrlimit(RLIMIT_FSIZE, &limit);
 		}
+
+		/* The recorder takes the socket as its standard input. */
 		execl(recorder_path, recorder_path, (char *)NULL);
 		_exit(127);
 	}
+
+	/* The other end is the recorder's now. */
 	(void)close(pair[1]);
 	run->socket = pair[0];
 	run->seed = 1;
-	return run->pid < 0 ? errno : 0;
+	/* A fork that failed is told. */
+	if (run->pid < 0)
+		return errno;
+
+	/* Running. */
+	return 0;
 }
 
 /* Sends START for a screen of a size, software encoding allowed. */
@@ -1018,6 +1115,7 @@ run_start(
 {
 	struct record_start start;
 
+	/* START for the test's picture size. */
 	memset(&start, 0, sizeof(start));
 	record_header_set(&start.header, RECORD_START, sizeof(start));
 	start.width = width;
@@ -1039,20 +1137,27 @@ run_pump(
 	int ready;
 	int filled;
 
+	/* A closed socket has nothing more. */
 	if (run->socket < 0 || run->closed)
 		return -1;
+
+	/* Waits a little for bytes. */
 	polled.fd = run->socket;
 	polled.events = POLLIN;
 	polled.revents = 0;
 	ready = poll(&polled, 1, timeout_ms);
 	if (ready <= 0)
 		return 0;
+
+	/* What came is read and taken. */
 	filled = record_reader_fill(&run->reader, run->socket);
 	run_take(run);
 	if (filled < 0) {
 		run->closed = 1;
 		return -1;
 	}
+
+	/* Something was taken or nothing was whole yet. */
 	return 0;
 }
 
@@ -1067,19 +1172,26 @@ run_take(
 	void *map;
 	unsigned index;
 
+	/* Takes every whole message there is. */
 	for (;;) {
 		taken = record_reader_next(&run->reader, 0, &message, &descriptor);
 		if (taken == 0)
 			break;
+
+		/* A broken message fails the test. */
 		CHECK(taken == 1, "recorder's message");
 		if (taken < 0)
 			break;
+
+		/* Each kind is noted in the run. */
 		switch (message.header.type) {
 		case RECORD_SLOT:
 			index = message.slot.index;
 			CHECK(index < RECORD_SLOTS_MAX && descriptor >= 0, "SLOT");
 			if (index >= RECORD_SLOTS_MAX)
 				break;
+
+			/* A slot's size and its memory's descriptor. */
 			run->slot[index] = message.slot;
 			run->descriptor[index] = descriptor;
 			map = mmap(NULL, (size_t)message.slot.bytes, PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, 0);
@@ -1092,12 +1204,16 @@ run_take(
 			run->readied = 1;
 			for (index = 0; index < run->ready.slots && index < RECORD_SLOTS_MAX; index++)
 				run->free[index] = 1;
+
+			/* Every slot is the test's from here. */
 			break;
 		case RECORD_FREE:
 			index = message.free.index;
 			CHECK(index < RECORD_SLOTS_MAX && !run->free[index], "FREE of a slot sent");
 			if (index < RECORD_SLOTS_MAX)
 				run->free[index] = 1;
+
+			/* A freed slot is the test's to fill again. */
 			break;
 		case RECORD_STATUS:
 			run->status = message.status;
@@ -1118,12 +1234,24 @@ run_ready(
 	struct run *run)
 {
 	int64_t until;
+	int64_t now;
+	int status;
 
+	/* Waits for READY or the end. */
 	until = now_ms() + WAIT_MS;
-	while (!run->readied && !run->finished && now_ms() < until) {
-		if (run_pump(run, 100) != 0)
+	while (!run->readied && !run->finished) {
+		/* Gives up once the time is up. */
+		now = now_ms();
+		if (now >= until)
+			break;
+
+		/* Nothing more comes of a closed socket. */
+		status = run_pump(run, 100);
+		if (status != 0)
 			break;
 	}
+
+	/* Whether READY came. */
 	return run->readied;
 }
 
@@ -1137,20 +1265,37 @@ run_picture(
 	struct record_picture picture;
 	int64_t until;
 	unsigned index;
+	int64_t now;
+	int status;
 
+	/* A slot must come free in time. */
 	until = now_ms() + WAIT_MS;
 	for (;;) {
 		if (run->finished)
 			return -1;
+
+		/* The first free slot. */
 		for (index = 0; index < run->ready.slots; index++) {
 			if (run->free[index])
 				break;
 		}
+
+		/* One was found. */
 		if (index < run->ready.slots)
 			break;
-		if (now_ms() >= until || run_pump(run, 100) != 0)
+
+		/* Gives up once the time is up. */
+		now = now_ms();
+		if (now >= until)
+			return -1;
+
+		/* Waits for a slot to come back. */
+		status = run_pump(run, 100);
+		if (status != 0)
 			return -1;
 	}
+
+	/* The slot is the recorder's until FREE comes. */
 	run->free[index] = 0;
 	paint_slot(run, index, paint);
 	memset(&picture, 0, sizeof(picture));
@@ -1168,16 +1313,29 @@ run_all_free(
 {
 	int64_t until;
 	unsigned index;
+	int64_t now;
+	int status;
 
+	/* Every slot must come back in time. */
 	until = now_ms() + WAIT_MS;
 	for (;;) {
 		for (index = 0; index < run->ready.slots; index++) {
 			if (!run->free[index])
 				break;
 		}
+
+		/* None is still out. */
 		if (index == run->ready.slots)
 			return 1;
-		if (now_ms() >= until || run_pump(run, 100) != 0)
+
+		/* Gives up once the time is up. */
+		now = now_ms();
+		if (now >= until)
+			return 0;
+
+		/* Waits for the rest to come back. */
+		status = run_pump(run, 100);
+		if (status != 0)
 			return 0;
 	}
 }
@@ -1190,6 +1348,7 @@ run_stop(
 {
 	struct record_stop stop;
 
+	/* STOP carries the recording's last time. */
 	memset(&stop, 0, sizeof(stop));
 	record_header_set(&stop.header, RECORD_STOP, sizeof(stop));
 	stop.time_ns = BASE_NS + time_us * 1000;
@@ -1207,24 +1366,44 @@ run_wait(
 	int64_t until;
 	int waited;
 	pid_t child;
+	int64_t now;
 
+	/* First takes what the recorder still sends. */
 	until = now_ms() + WAIT_MS;
-	while (run->socket >= 0 && !run->closed && now_ms() < until)
+	while (run->socket >= 0 && !run->closed) {
+		/* Gives up once the time is up. */
+		now = now_ms();
+		if (now >= until)
+			break;
+
+		/* A tenth of a second of it at most. */
 		(void)run_pump(run, 100);
+	}
+
+	/* The exit, or a kill of a recorder that does not end. */
 	for (;;) {
 		child = waitpid(run->pid, &waited, WNOHANG);
 		if (child == run->pid)
 			break;
-		if (now_ms() >= until) {
+
+		/* A recorder still running past the time is killed. */
+		now = now_ms();
+		if (now >= until) {
 			(void)kill(run->pid, SIGKILL);
 			(void)waitpid(run->pid, &waited, 0);
 			return -1000;
 		}
+
+		/* Looks again in 10 ms. */
 		(void)usleep(10000);
 	}
+
+	/* How it ended. */
 	run->pid = 0;
 	if (WIFSIGNALED(waited))
 		return -WTERMSIG(waited);
+
+	/* Its own exit status. */
 	return WEXITSTATUS(waited);
 }
 
@@ -1235,12 +1414,17 @@ run_end(
 {
 	unsigned index;
 
+	/* Every slot's map and descriptor. */
 	for (index = 0; index < RECORD_SLOTS_MAX; index++) {
 		if (run->map[index] != NULL)
 			(void)munmap(run->map[index], (size_t)run->slot[index].bytes);
+
+		/* The descriptor of the slot. */
 		if (run->descriptor[index] >= 0)
 			(void)close(run->descriptor[index]);
 	}
+
+	/* The reader and the socket last. */
 	record_reader_close(&run->reader);
 	if (run->socket >= 0)
 		(void)close(run->socket);
@@ -1263,6 +1447,8 @@ run_send(
 		count = send(run->socket, (const unsigned char *)message + sent, header->size - sent, MSG_NOSIGNAL);
 		if (count <= 0)
 			break;
+
+		/* The count so far. */
 		sent += (size_t)count;
 	}
 }
@@ -1282,8 +1468,11 @@ paint_slot(
 	uint32_t y;
 	static unsigned frame;
 
+	/* A slot with no memory is left alone. */
 	if (run->map[index] == NULL)
 		return;
+
+	/* The coded size of the picture. */
 	width = run->ready.coded_width;
 	height = run->ready.coded_height;
 	luma = run->map[index] + run->slot[index].offset[0];
@@ -1301,6 +1490,8 @@ paint_slot(
 			}
 		}
 	}
+
+	/* No colour: both chroma samples in the middle. */
 	memset(chroma, 128, (size_t)width * height / 2);
 }
 
@@ -1315,19 +1506,33 @@ videos_count(
 	FILE *pipe;
 	char line[1024];
 	int count;
+	char *got;
 
+	/* Lists the folder of videos. */
 	(void)snprintf(command, sizeof(command), "ls -1 '%s/Videos' 2>/dev/null", home);
 	pipe = popen(command, "r");
 	if (pipe == NULL)
 		return -1;
+
+	/* Counts the names. */
 	count = 0;
 	first[0] = '\0';
-	while (fgets(line, sizeof(line), pipe) != NULL) {
+	for (;;) {
+		/* One name a line. */
+		got = fgets(line, sizeof(line), pipe);
+		if (got == NULL)
+			break;
+
+		/* The first is the one told. */
 		line[strcspn(line, "\n")] = '\0';
 		if (count == 0)
 			(void)snprintf(first, size, "%s/Videos/%s", home, line);
+
+		/* One more file. */
 		count++;
 	}
+
+	/* The count of files. */
 	(void)pclose(pipe);
 	return count;
 }
@@ -1342,18 +1547,34 @@ probe_file(
 	FILE *pipe;
 	char line[256];
 	char flags[16];
+	char *got;
+	int fields;
 
+	/* Asks ffprobe for each picture's time and flags. */
 	memset(probe, 0, sizeof(*probe));
 	(void)snprintf(command, sizeof(command), "ffprobe -v error -select_streams v:0 -show_entries packet=pts_time,flags -of csv=p=0 '%s'", path);
 	pipe = popen(command, "r");
 	if (pipe == NULL)
 		return;
-	while (probe->count < PICTURES_MAX && fgets(line, sizeof(line), pipe) != NULL) {
-		if (sscanf(line, "%lf,%15s", &probe->time[probe->count], flags) != 2)
+
+	/* Reads them in order. */
+	while (probe->count < PICTURES_MAX) {
+		/* One picture a line. */
+		got = fgets(line, sizeof(line), pipe);
+		if (got == NULL)
+			break;
+
+		/* A line of another shape is passed over. */
+		fields = sscanf(line, "%lf,%15s", &probe->time[probe->count], flags);
+		if (fields != 2)
 			continue;
+
+		/* Its time is taken; now whether it is a key. */
 		probe->key[probe->count] = flags[0] == 'K';
 		probe->count++;
 	}
+
+	/* The list is read. */
 	(void)pclose(pipe);
 }
 
@@ -1367,20 +1588,29 @@ probe_stream(
 	FILE *pipe;
 	char line[256];
 	char *got;
+	int differs;
 
+	/* Asks ffprobe for the stream's properties. */
 	(void)snprintf(command, sizeof(command), "ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,color_space -of csv=p=0 '%s'", path);
 	pipe = popen(command, "r");
 	if (pipe == NULL)
 		return 0;
+
+	/* One line says it all. */
 	got = fgets(line, sizeof(line), pipe);
 	(void)pclose(pipe);
 	if (got == NULL)
 		return 0;
+
+	/* Compared without its newline. */
 	line[strcspn(line, "\n")] = '\0';
-	if (strcmp(line, expected) != 0) {
+	differs = strcmp(line, expected);
+	if (differs != 0) {
 		printf("ffprobe says %s\n", line);
 		return 0;
 	}
+
+	/* As expected. */
 	return 1;
 }
 
@@ -1394,16 +1624,28 @@ decodes_cleanly(
 	char line[512];
 	int silent;
 	int status;
+	char *got;
 
+	/* Decodes the whole file and keeps only the errors. */
 	(void)snprintf(command, sizeof(command), "ffmpeg -v error -nostdin -i '%s' -f null - 2>&1", path);
 	pipe = popen(command, "r");
 	if (pipe == NULL)
 		return 0;
+
+	/* Silent until a line comes. */
 	silent = 1;
-	while (fgets(line, sizeof(line), pipe) != NULL) {
+	for (;;) {
+		/* Whatever it says counts against the file. */
+		got = fgets(line, sizeof(line), pipe);
+		if (got == NULL)
+			break;
+
+		/* Shown, so a failure can be read. */
 		printf("ffmpeg: %s", line);
 		silent = 0;
 	}
+
+	/* Nothing said and a clean exit. */
 	status = pclose(pipe);
 	return silent && status == 0;
 }
@@ -1414,6 +1656,7 @@ now_ms(void)
 {
 	struct timespec now;
 
+	/* Seconds and nanoseconds as milliseconds. */
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }

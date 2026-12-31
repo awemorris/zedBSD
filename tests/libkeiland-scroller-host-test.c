@@ -22,7 +22,7 @@
  * gain curve makes the screen's speed of it): the distances after a lift at
  * several speeds, the same whatever the steps' spacing, the rubber band and
  * the rebound past an end, the fingers that stop a flight, the throwing
- * rules and the scale.
+ * rules, the scale, and the content that stays under a finger that trembles.
  *
  * Built and run by tests/libkeiland-scroller-host-test.sh.
  */
@@ -42,6 +42,9 @@
 #define PAD_END		100000.0
 #define PAD_VIEW	800.0
 #define PAD_FROM	50000.0
+
+/* How far behind a finger on the screen the content stays (px). */
+#define TOUCH_STILL	1.0
 
 /* The speeds of the table of a touch pad's distances, and the times after the lift. */
 #define PAD_SPEEDS	6U
@@ -79,6 +82,7 @@ static void touch_again(double factor);
 static void touch_diagonal(double factor);
 static void touch_slow(void);
 static void touch_drag(void);
+static void touch_rest(double factor);
 static void touch_bounds(void);
 
 /* The speeds a touch pad's fingers are lifted at (px/s). */
@@ -372,7 +376,7 @@ touch_pulled(
 		/* Let go still. */
 		scroller = touch_start(factor, 0.0, 1000.0, 0.0, 0.0);
 		(void)kl_scroller_press(scroller, START);
-		kl_scroller_drag(scroller, 0.0, 100.0 * factor);
+		kl_scroller_drag(scroller, 0.0, (100.0 + TOUCH_STILL) * factor);
 		place = position_at(scroller, START + 50000U);
 		check(fabs(place + 51.46 * factor) <= 0.1 * factor, "pull: shown", place, -51.46 * factor);
 		lift = START + 100000U;
@@ -393,7 +397,7 @@ touch_pulled(
 		/* Thrown back in at 6000 px/s: it crosses the start at 21.67 ms and flies on. */
 		scroller = touch_start(factor, 0.0, 1000.0, 0.0, 0.0);
 		(void)kl_scroller_press(scroller, START);
-		kl_scroller_drag(scroller, 0.0, 100.0 * factor);
+		kl_scroller_drag(scroller, 0.0, (100.0 + TOUCH_STILL) * factor);
 		lift = START + 100000U;
 		flung = kl_scroller_release(scroller, lift, 0.0, -6000.0 * factor);
 		check(flung == 1, "pull: thrown in", flung, 1.0);
@@ -410,7 +414,7 @@ touch_pulled(
 	/* When it crosses the start. */
 	scroller = touch_start(factor, 0.0, 1000.0, 0.0, 0.0);
 	(void)kl_scroller_press(scroller, START);
-	kl_scroller_drag(scroller, 0.0, 100.0 * factor);
+	kl_scroller_drag(scroller, 0.0, (100.0 + TOUCH_STILL) * factor);
 	lift = START + 100000U;
 	(void)kl_scroller_release(scroller, lift, 0.0, -6000.0 * factor);
 	place = position_at(scroller, lift + 21600U);
@@ -422,7 +426,7 @@ touch_pulled(
 	/* Too slow to fling (90 px/s outwards), v0 = 90 c L^2 / (c d + L)^2 = 43.33: y(100 ms) = -39.46. */
 	scroller = touch_start(factor, 0.0, 1000.0, 0.0, 0.0);
 	(void)kl_scroller_press(scroller, START);
-	kl_scroller_drag(scroller, 0.0, 100.0 * factor);
+	kl_scroller_drag(scroller, 0.0, (100.0 + TOUCH_STILL) * factor);
 	lift = START + 100000U;
 	flung = kl_scroller_release(scroller, lift, 0.0, 90.0 * factor);
 	check(flung == 0, "pull: slow throws nothing", flung, 0.0);
@@ -520,7 +524,7 @@ touch_drag(void)
 
 	scroller = touch_start(1.0, PAD_END, PAD_END, 5000.0, 5000.0);
 	(void)kl_scroller_press(scroller, START);
-	kl_scroller_drag(scroller, -3.0, -5.0);
+	kl_scroller_drag(scroller, -3.0 - TOUCH_STILL, -5.0 - TOUCH_STILL);
 	(void)kl_scroller_step(scroller, START + 1000U, &x, &y);
 	check(x == 5003.0, "drag: short, across", x, 5003.0);
 	check(y == 5005.0, "drag: short, down", y, 5005.0);
@@ -528,11 +532,71 @@ touch_drag(void)
 
 	scroller = touch_start(1.0, PAD_END, PAD_END, 5000.0, 5000.0);
 	(void)kl_scroller_press(scroller, START);
-	kl_scroller_drag(scroller, -3.0, -100.0);
+	kl_scroller_drag(scroller, -3.0, -100.0 - TOUCH_STILL);
 	(void)kl_scroller_release(scroller, START + 100000U, -100.0, -2000.0);
 	(void)kl_scroller_step(scroller, START + 300000U, &x, &y);
 	check(x == 5000.0, "lock: across stays", x, 5000.0);
 	check(fabs(y - (5100.0 + 329.6)) <= 0.05, "lock: down flies", y, 5429.6);
+	kl_scroller_destroy(scroller);
+}
+
+/*
+ * A finger that scrolled and rests trembles by TOUCH_STILL either way: the
+ * content stays.  It goes on without a jump as the finger does, both ways,
+ * and is let go where it was; a touch pad's smallest move is followed.
+ */
+static void
+touch_rest(
+	double factor)
+{
+	static const double trembles[] = { 0.6, -0.9, 0.2, 1.0, -1.0, 0.0, 1.0, -0.4 };
+	struct kl_scroller *scroller;
+	double still;
+	double held;
+	double place;
+	double before;
+	double way;
+	unsigned index;
+
+	/* It scrolled up by 100 px and rests: the finger comes to its middle, and trembles about it. */
+	still = TOUCH_STILL * factor;
+	scroller = touch_start(factor, 0.0, 10000.0, 0.0, 5000.0);
+	(void)kl_scroller_press(scroller, START);
+	kl_scroller_drag(scroller, 0.0, -100.0 * factor - still);
+	held = position_at(scroller, START + 1000U);
+	check(fabs(held - 5100.0 * factor) <= 0.000001, "rest: scrolled", held, 5100.0 * factor);
+	for (index = 0U; index < sizeof(trembles) / sizeof(trembles[0]); index++) {
+		kl_scroller_drag(scroller, 0.0, (trembles[index] - 100.0) * factor);
+		place = position_at(scroller, START + 2000U);
+		check(fabs(place - held) <= 0.000001, "rest: stays", place, held);
+	}
+
+	/* It goes on a tenth of a pixel at a time: the content starts without a jump and then goes as far as the finger. */
+	before = held;
+	for (way = 0.0; way < 20.05; way += 0.1) {
+		kl_scroller_drag(scroller, 0.0, (-100.0 - way) * factor);
+		place = position_at(scroller, START + 3000U);
+		check(place >= before - 0.000001 && place - before <= 0.1 * factor + 0.000001, "rest: on, no jump", place, before);
+		before = place;
+	}
+	check(fabs(place - (held + 20.0 * factor - still)) <= 0.000001, "rest: on", place, held + 20.0 * factor - still);
+
+	/* It turns back: the content follows once the slack is used up. */
+	kl_scroller_drag(scroller, 0.0, -110.0 * factor);
+	place = position_at(scroller, START + 4000U);
+	check(fabs(place - (5110.0 * factor + still)) <= 0.000001, "rest: back", place, 5110.0 * factor + still);
+
+	/* Let go still, it stays there. */
+	(void)kl_scroller_release(scroller, START + 5000U, 0.0, 0.0);
+	before = position_at(scroller, START + 500000U);
+	check(fabs(before - place) <= 0.000001, "rest: let go", before, place);
+	kl_scroller_destroy(scroller);
+
+	/* A touch pad's fingers. */
+	scroller = touch_start(factor, 0.0, 10000.0, 0.0, 5000.0);
+	(void)kl_scroller_axis(scroller, 0.0, 0.25 * factor, START, START);
+	place = position_at(scroller, START);
+	check(fabs(place - (5000.25 * factor)) <= 0.000001, "rest: a pad's move", place, 5000.25 * factor);
 	kl_scroller_destroy(scroller);
 }
 
@@ -738,7 +802,7 @@ pad_rubber(void)
 	/* A finger pulling 100 px past the start. */
 	scroller = pad_start(1.0, PAD_END, 0.0);
 	(void)kl_scroller_press(scroller, START);
-	kl_scroller_drag(scroller, 0.0, 100.0);
+	kl_scroller_drag(scroller, 0.0, 100.0 + TOUCH_STILL);
 	shown = position_at(scroller, START);
 	check(fabs(shown + 51.46) <= 0.1, "rubber: finger", shown, -51.46);
 
@@ -980,6 +1044,9 @@ main(void)
 	touch_diagonal(1.5);
 	touch_slow();
 	touch_drag();
+	touch_rest(1.0);
+	touch_rest(1.5);
+	touch_rest(2.0);
 	touch_bounds();
 	pad_table(1.0);
 	pad_table(1.5);

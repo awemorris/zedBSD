@@ -167,6 +167,8 @@ kwl_record_pictures_open(
 	pictures = calloc(1U, sizeof(*pictures));
 	if (pictures == NULL)
 		return ENOMEM;
+
+	/* The device, size and format the pictures keep. */
 	pictures->device = *device;
 	pictures->size = *size;
 	pictures->format = format;
@@ -243,6 +245,8 @@ kwl_record_pictures_slot(
 		result = kwl_nv12_import(pictures->device.physical, pictures->device.device, descriptor, slot->bytes, slot->memory_type, &memory->buffer, &memory->memory);
 		if (result != VK_SUCCESS)
 			return pictures_error_of(result);
+
+		/* The pass writes the recorder's memory itself. */
 		memory->target.external = 1;
 	} else {
 		error = pictures_slot_shared(pictures, memory, descriptor);
@@ -250,8 +254,12 @@ kwl_record_pictures_slot(
 			pictures_slot_destroy(pictures, memory);
 			return error;
 		}
+
+		/* The pass writes our own buffer. */
 		memory->target.external = 0;
 	}
+
+	/* The buffer the pass writes into. */
 	memory->target.buffer = memory->buffer;
 
 	/* Succeeded: the slot is the compositor's. */
@@ -272,6 +280,8 @@ kwl_record_pictures_release(
 	/* Only a slot lent to the recorder comes back. */
 	if (index >= RECORD_SLOTS_MAX || pictures->slots[index].state != PICTURES_SLOT_LENT)
 		return EPROTO;
+
+	/* The slot is the compositor's again. */
 	pictures->slots[index].state = PICTURES_SLOT_FREE;
 
 	/* A picture that waited for a slot goes now. */
@@ -307,6 +317,8 @@ kwl_record_pictures_draw(
 			chosen = index;
 			break;
 		}
+
+		/* The kept one only when none is free. */
 		if (pictures->grabs[index].state == PICTURES_GRAB_KEPT)
 			chosen = index;
 	}
@@ -314,6 +326,8 @@ kwl_record_pictures_draw(
 	/* Both grabs are on their way: this picture is dropped. */
 	if (chosen == KWL_RECORD_GRABS)
 		return 0U;
+
+	/* The grab the frame copies into. */
 	grab = &pictures->grabs[chosen];
 
 	/* The stages the drawn image was last used in: the passes, the turn pass's sampling, and the copies before this one. */
@@ -375,6 +389,8 @@ kwl_record_pictures_drawn(
 	/* Only a grab a frame holds. */
 	if (grab == 0U || grab > KWL_RECORD_GRABS)
 		return;
+
+	/* The grab the frame copied into. */
 	drawn = &pictures->grabs[grab - 1U];
 	if (drawn->state != PICTURES_GRAB_FRAME)
 		return;
@@ -392,6 +408,8 @@ kwl_record_pictures_drawn(
 			pictures->replaced++;
 		}
 	}
+
+	/* The frame's picture waits for a slot. */
 	drawn->state = PICTURES_GRAB_READY;
 	drawn->time_ns = time_ns;
 
@@ -447,9 +465,13 @@ kwl_record_pictures_resend(
 			kept = &pictures->grabs[index];
 			continue;
 		}
+
+		/* A picture newer than the kept one is coming. */
 		if (pictures->grabs[index].state != PICTURES_GRAB_FREE)
 			return 0;
 	}
+
+	/* No picture was sent yet to repeat. */
 	if (kept == NULL)
 		return 0;
 
@@ -464,7 +486,10 @@ kwl_record_pictures_resend(
 	return 1;
 }
 
-/* Tells whether a frame drawn now could copy into a grab (one is free or kept). */
+/*
+ * Tells whether a frame drawn now could copy into a grab (one is free or
+ * kept).
+ */
 unsigned
 kwl_record_pictures_drawable(
 	const struct kwl_record_pictures *pictures)
@@ -476,6 +501,8 @@ kwl_record_pictures_drawable(
 		if (pictures->grabs[index].state == PICTURES_GRAB_FREE || pictures->grabs[index].state == PICTURES_GRAB_KEPT)
 			return 1U;
 	}
+
+	/* No grab can take a frame. */
 	return 0U;
 }
 
@@ -496,6 +523,8 @@ kwl_record_pictures_in_flight(
 		if (pictures->grabs[index].state == PICTURES_GRAB_FRAME || pictures->grabs[index].state == PICTURES_GRAB_LANE)
 			count++;
 	}
+
+	/* Succeeded: the grabs held. */
 	return count;
 }
 
@@ -520,6 +549,8 @@ kwl_record_pictures_waiting(
 		if (pictures->grabs[index].state == PICTURES_GRAB_READY)
 			count++;
 	}
+
+	/* Succeeded: the pictures that wait. */
 	return count;
 }
 
@@ -539,11 +570,14 @@ kwl_record_pictures_replaced(
 	return replaced;
 }
 
-/* Gives the errno value of the first conversion that failed, or 0. */
+/*
+ * Gives the errno value of the first conversion that failed, or 0.
+ */
 int
 kwl_record_pictures_error(
 	const struct kwl_record_pictures *pictures)
 {
+	/* Succeeded: what the lane's results left. */
 	return pictures->error;
 }
 
@@ -563,6 +597,8 @@ kwl_record_pictures_close(
 	/* Nothing made. */
 	if (pictures == NULL)
 		return;
+
+	/* The device the objects were made on. */
 	device = pictures->device.device;
 
 	/* The lane's last conversion ends; its result is not sent. */
@@ -586,6 +622,8 @@ kwl_record_pictures_close(
 				if (pictures->slots[index].shared != NULL)
 					(void)munmap(pictures->slots[index].shared, pictures->slots[index].bytes);
 			}
+
+			/* Only the record itself goes. */
 			free(pictures);
 			return;
 		}
@@ -599,8 +637,12 @@ kwl_record_pictures_close(
 	for (index = 0U; index < KWL_RECORD_GRABS; index++) {
 		if (pictures->grabs[index].view != VK_NULL_HANDLE)
 			vkDestroyImageView(device, pictures->grabs[index].view, NULL);
+
+		/* The image. */
 		if (pictures->grabs[index].image != VK_NULL_HANDLE)
 			vkDestroyImage(device, pictures->grabs[index].image, NULL);
+
+		/* Its memory. */
 		if (pictures->grabs[index].memory != VK_NULL_HANDLE)
 			vkFreeMemory(device, pictures->grabs[index].memory, NULL);
 	}
@@ -608,10 +650,16 @@ kwl_record_pictures_close(
 	/* The lane's command buffer and fence, and the pass. */
 	if (pictures->fence != VK_NULL_HANDLE)
 		vkDestroyFence(device, pictures->fence, NULL);
+
+	/* The pool, with its buffer. */
 	if (pictures->pool != VK_NULL_HANDLE)
 		vkDestroyCommandPool(device, pictures->pool, NULL);
+
+	/* The NV12 pass. */
 	if (pictures->nv12 != NULL)
 		kwl_nv12_close(pictures->nv12);
+
+	/* The record of the pictures. */
 	free(pictures);
 }
 
@@ -623,10 +671,16 @@ pictures_view_format(
 	/* The linear twin of each sRGB format a swapchain may have. */
 	if (format == VK_FORMAT_B8G8R8A8_SRGB)
 		return VK_FORMAT_B8G8R8A8_UNORM;
+
+	/* The other channel order. */
 	if (format == VK_FORMAT_R8G8B8A8_SRGB)
 		return VK_FORMAT_R8G8B8A8_UNORM;
+
+	/* The packed one. */
 	if (format == VK_FORMAT_A8B8G8R8_SRGB_PACK32)
 		return VK_FORMAT_A8B8G8R8_UNORM_PACK32;
+
+	/* The other formats are read as they are. */
 	return format;
 }
 
@@ -640,6 +694,7 @@ pictures_format_check(
 	VkFormatProperties viewed;
 	VkFormatFeatureFlags copies;
 	VkFormatFeatureFlags sampled;
+	VkFormat viewed_format;
 
 	/* The image's format is copied from and into, scaled with a linear filter. */
 	vkGetPhysicalDeviceFormatProperties(physical, format, &properties);
@@ -648,10 +703,13 @@ pictures_format_check(
 		return ENOTSUP;
 
 	/* The view's format is sampled by the NV12 pass. */
-	vkGetPhysicalDeviceFormatProperties(physical, pictures_view_format(format), &viewed);
+	viewed_format = pictures_view_format(format);
+	vkGetPhysicalDeviceFormatProperties(physical, viewed_format, &viewed);
 	sampled = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
 	if ((viewed.optimalTilingFeatures & sampled) != sampled)
 		return ENOTSUP;
+
+	/* Succeeded: the device can. */
 	return 0;
 }
 
@@ -671,12 +729,19 @@ pictures_memory_type(
 	for (index = 0U; index < properties.memoryTypeCount; index++) {
 		if ((bits & (1U << index)) == 0U)
 			continue;
-		if ((properties.memoryTypes[index].propertyFlags & wanted) != wanted)
-			continue;
-		*type = index;
-		return 0;
+
+		/* Every wanted property. */
+		if ((properties.memoryTypes[index].propertyFlags & wanted) == wanted)
+			break;
 	}
-	return ENOTSUP;
+
+	/* The device has no such type. */
+	if (index == properties.memoryTypeCount)
+		return ENOTSUP;
+
+	/* Succeeded: the type found. */
+	*type = index;
+	return 0;
 }
 
 /* Makes one grab's image of the recorded size, its view, and the set the NV12 pass reads it through. */
@@ -689,6 +754,7 @@ pictures_grab_create(
 	VkImageViewCreateInfo view;
 	VkMemoryAllocateInfo allocate;
 	VkMemoryRequirements requirements;
+	VkFormat viewed_format;
 	VkDevice device;
 	VkResult result;
 	uint32_t type;
@@ -698,8 +764,11 @@ pictures_grab_create(
 	device = pictures->device.device;
 	memset(&image, 0, sizeof(image));
 	image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-	if (pictures_view_format(pictures->format) != pictures->format)
+	viewed_format = pictures_view_format(pictures->format);
+	if (viewed_format != pictures->format)
 		image.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+
+	/* The image's shape and uses. */
 	image.imageType = VK_IMAGE_TYPE_2D;
 	image.format = pictures->format;
 	image.extent.width = pictures->size.width;
@@ -721,8 +790,12 @@ pictures_grab_create(
 	error = pictures_memory_type(pictures->device.physical, requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &type);
 	if (error != 0)
 		error = pictures_memory_type(pictures->device.physical, requirements.memoryTypeBits, 0U, &type);
+
+	/* No memory type fits the image. */
 	if (error != 0)
 		return error;
+
+	/* The allocation of what the image asks. */
 	memset(&allocate, 0, sizeof(allocate));
 	allocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
 	allocate.allocationSize = requirements.size;
@@ -730,6 +803,8 @@ pictures_grab_create(
 	result = vkAllocateMemory(device, &allocate, NULL, &grab->memory);
 	if (result != VK_SUCCESS)
 		return pictures_error_of(result);
+
+	/* The image's one memory. */
 	result = vkBindImageMemory(device, grab->image, grab->memory, 0U);
 	if (result != VK_SUCCESS)
 		return pictures_error_of(result);
@@ -739,7 +814,7 @@ pictures_grab_create(
 	view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
 	view.image = grab->image;
 	view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-	view.format = pictures_view_format(pictures->format);
+	view.format = viewed_format;
 	view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	view.subresourceRange.levelCount = 1U;
 	view.subresourceRange.layerCount = 1U;
@@ -751,6 +826,8 @@ pictures_grab_create(
 	result = kwl_nv12_source(pictures->nv12, grab->view, &grab->set);
 	if (result != VK_SUCCESS)
 		return pictures_error_of(result);
+
+	/* Succeeded: the grab is made. */
 	return 0;
 }
 
@@ -772,6 +849,8 @@ pictures_commands_create(
 	result = vkCreateCommandPool(pictures->device.device, &pool, NULL, &pictures->pool);
 	if (result != VK_SUCCESS)
 		return pictures_error_of(result);
+
+	/* The one command buffer of the lane. */
 	memset(&allocate, 0, sizeof(allocate));
 	allocate.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
 	allocate.commandPool = pictures->pool;
@@ -787,6 +866,8 @@ pictures_commands_create(
 	result = vkCreateFence(pictures->device.device, &fence, NULL, &pictures->fence);
 	if (result != VK_SUCCESS)
 		return pictures_error_of(result);
+
+	/* Succeeded: the pool, the buffer and the fence are made. */
 	return 0;
 }
 
@@ -803,9 +884,15 @@ pictures_slot_check(
 	/* A new index, a known kind, a memory with a descriptor and a sensible size. */
 	if (slot->index >= RECORD_SLOTS_MAX || pictures->slots[slot->index].state != PICTURES_SLOT_ABSENT)
 		return EPROTO;
+
+	/* A kind the compositor knows. */
 	if (slot->kind != RECORD_SLOT_GPU && slot->kind != RECORD_SLOT_SHARED)
 		return EPROTO;
-	if (descriptor < 0 || slot->bytes == 0U || slot->bytes > PICTURES_SLOT_BYTES_MAX)
+
+	/* A memory that can be taken. */
+	if (descriptor < 0 ||
+	    slot->bytes == 0U ||
+	    slot->bytes > PICTURES_SLOT_BYTES_MAX)
 		return EPROTO;
 
 	/* Each plane's rows at multiples of 4, whole inside the memory (the CbCr rows are half as many). */
@@ -814,11 +901,17 @@ pictures_slot_check(
 	for (plane = 0U; plane < 2U; plane++) {
 		if ((slot->offset[plane] % 4U) != 0U || (slot->pitch[plane] % 4U) != 0U)
 			return EPROTO;
+
+		/* Rows wide enough for the coded picture. */
 		if (slot->pitch[plane] < pictures->size.coded_width || slot->pitch[plane] > PICTURES_SLOT_BYTES_MAX)
 			return EPROTO;
+
+		/* Both planes wholly inside. */
 		if (slot->offset[plane] > slot->bytes || slot->pitch[plane] * rows[plane] > slot->bytes - slot->offset[plane])
 			return EPROTO;
 	}
+
+	/* Succeeded: the planes lie inside. */
 	return 0;
 }
 
@@ -842,6 +935,8 @@ pictures_slot_shared(
 	map = mmap(NULL, memory->bytes, PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, 0);
 	if (map == MAP_FAILED)
 		return errno;
+
+	/* The mapping is the slot's to give back. */
 	memory->shared = map;
 
 	/* A buffer of the same size. */
@@ -876,12 +971,18 @@ pictures_slot_shared(
 	result = vkAllocateMemory(device, &allocate, NULL, &memory->memory);
 	if (result != VK_SUCCESS)
 		return pictures_error_of(result);
+
+	/* Bound to the buffer. */
 	result = vkBindBufferMemory(device, memory->buffer, memory->memory, 0U);
 	if (result != VK_SUCCESS)
 		return pictures_error_of(result);
+
+	/* Mapped to be read for as long as the slot lives. */
 	result = vkMapMemory(device, memory->memory, 0U, VK_WHOLE_SIZE, 0U, &map);
 	if (result != VK_SUCCESS)
 		return pictures_error_of(result);
+
+	/* Succeeded: the pass's output is mapped. */
 	memory->host = map;
 	return 0;
 }
@@ -895,12 +996,16 @@ pictures_slot_destroy(
 	/* The buffer and its memory (a mapping of it goes with it). */
 	if (memory->buffer != VK_NULL_HANDLE)
 		vkDestroyBuffer(pictures->device.device, memory->buffer, NULL);
+
+	/* Then its memory. */
 	if (memory->memory != VK_NULL_HANDLE)
 		vkFreeMemory(pictures->device.device, memory->memory, NULL);
 
 	/* The recorder's shared memory. */
 	if (memory->shared != NULL)
 		(void)munmap(memory->shared, memory->bytes);
+
+	/* Nothing of the slot is left. */
 	memset(memory, 0, sizeof(*memory));
 }
 
@@ -944,12 +1049,17 @@ pictures_slot_find(
 
 	/* The first free one. */
 	for (slot = 0U; slot < RECORD_SLOTS_MAX; slot++) {
-		if (pictures->slots[slot].state == PICTURES_SLOT_FREE) {
-			*index = slot;
-			return 1;
-		}
+		if (pictures->slots[slot].state == PICTURES_SLOT_FREE)
+			break;
 	}
-	return 0;
+
+	/* The recorder holds them all. */
+	if (slot == RECORD_SLOTS_MAX)
+		return 0;
+
+	/* Succeeded: the free one found. */
+	*index = slot;
+	return 1;
 }
 
 /* Gives a grab and a slot to the lane. */
@@ -984,9 +1094,13 @@ pictures_dispatch(
 	for (index = 0U; index < KWL_RECORD_GRABS; index++) {
 		if (pictures->grabs[index].state != PICTURES_GRAB_READY)
 			continue;
+
+		/* The first that waits, and a slot for it. */
 		found = pictures_slot_find(pictures, &slot);
 		if (found)
 			pictures_give(pictures, &pictures->grabs[index], slot);
+
+		/* Only one picture waits at a time. */
 		return;
 	}
 }
@@ -1018,6 +1132,8 @@ pictures_convert(
 	result = vkBeginCommandBuffer(pictures->command, &begin);
 	if (result != VK_SUCCESS)
 		return pictures_error_of(result);
+
+	/* The pass of the grab. */
 	kwl_nv12_record(pictures->nv12, pictures->command, grab->set, &memory->target);
 	result = vkEndCommandBuffer(pictures->command);
 	if (result != VK_SUCCESS)
@@ -1037,11 +1153,15 @@ pictures_convert(
 	/* A refused submission or a device that does not finish ends the pictures. */
 	if (result != VK_SUCCESS)
 		return pictures_error_of(result);
+
+	/* The fence's wait, with a limit. */
 	result = vkWaitForFences(device, 1U, &pictures->fence, VK_TRUE, PICTURES_WAIT_NS);
 	if (result != VK_SUCCESS) {
 		pictures->stalled = 1;
 		return EIO;
 	}
+
+	/* For the next conversion. */
 	result = vkResetFences(device, 1U, &pictures->fence);
 	if (result != VK_SUCCESS)
 		return pictures_error_of(result);
@@ -1068,6 +1188,8 @@ pictures_convert(
 		    (size_t)memory->target.pitch[plane] * rows);
 		rows /= 2U;
 	}
+
+	/* Succeeded: the picture is in the recorder's memory. */
 	return 0;
 }
 
@@ -1105,6 +1227,8 @@ pictures_done(
 	if (grab->error != 0) {
 		if (pictures->error == 0)
 			pictures->error = grab->error;
+
+		/* The slot goes back and the grab is free. */
 		memory->state = PICTURES_SLOT_FREE;
 		grab->state = PICTURES_GRAB_FREE;
 		return;
@@ -1115,6 +1239,8 @@ pictures_done(
 		if (pictures->grabs[index].state == PICTURES_GRAB_KEPT)
 			pictures->grabs[index].state = PICTURES_GRAB_FREE;
 	}
+
+	/* The newest picture is kept to be sent again. */
 	grab->state = PICTURES_GRAB_KEPT;
 
 	/* At the close nothing is sent. */
@@ -1135,6 +1261,7 @@ pictures_drop(
 {
 	struct pictures_grab *grab;
 
+	/* The grab is free again. */
 	grab = (struct pictures_grab *)lane;
 	grab->state = PICTURES_GRAB_FREE;
 }
@@ -1147,5 +1274,7 @@ pictures_error_of(
 	/* Memory is told apart from every other failure. */
 	if (result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY)
 		return ENOMEM;
+
+	/* Every other failure. */
 	return EIO;
 }

@@ -1511,13 +1511,13 @@ ui_layout(
 	layout->content.height -= row;
 }
 
-/* Draws the sidebar: Favorites, Devices, Cloud and Locations, the place shown lit. */
+/* Draws the sidebar: Favorites, Devices, Cloud, Servers and Locations, the place shown lit. */
 static void
 ui_draw_sidebar(
 	struct fm_app *app,
 	struct kl_canvas *canvas)
 {
-	static const char *const titles[] = { "Favorites", "Locations", "Devices", "Cloud" };
+	static const char *const titles[] = { "Favorites", "Locations", "Devices", "Cloud", "Servers" };
 	const struct fm_device *device;
 	const char *title;
 	struct kl_style style;
@@ -1584,13 +1584,13 @@ ui_draw_sidebar(
 		if (bright < 1.0f)
 			kl_canvas_round(canvas, (float)row.x, (float)row.y, (float)row.width, (float)row.height, 9.0f, KL_RGBA(FM_COLOR_ACCENT, (uint32_t)((1.0f - bright) * 110.0f)));
 
-		/* libkeiland's place: faint when it is not there, quiet for a device not mounted until a double click mounts it or a cloud folder offline. */
+		/* libkeiland's place: faint when it is not there, quiet for a device not mounted until a double click mounts it, a cloud folder offline or a server not mounted. */
 		flags = 0U;
 		if (device != NULL && !device->mounted)
 			flags = KL_PLACE_QUIET;
 		if (place->quiet != 0)
 			flags = KL_PLACE_QUIET;
-		if (place->missing != 0)
+		if (place->missing != 0 && place->server == 0)
 			flags = KL_PLACE_FAINT;
 		place_icon = (enum kl_icon)place->icon;
 		place_label = kl_tr(place->label);
@@ -1598,15 +1598,25 @@ ui_draw_sidebar(
 			place_icon = (enum kl_icon)1000;
 			place_label = place->label;
 		}
+
+		/* A server is called by the name the user gave it. */
+		if (place->server != 0)
+			place_label = place->label;
+
+		/* The row itself. */
 		(void)kl_sidebar_place(app->ui, &style, UI_WIDGET_PLACE, (uint32_t)index, &row, place_icon, place_label, current, flags);
 		if (place->cloud != 0) {
 			cloud_ink = style.theme->text;
 			if (current != 0)
 				cloud_ink = style.theme->accent_text;
 			fm_cloud_draw_icon(canvas, (float)row.x + 8.0f, (float)row.y + ((float)row.height - 18.0f) * 0.5f, 18.0f, cloud_ink);
-			if (place->mark != FM_CLOUD_NONE)
-				fm_cloud_draw_badge(canvas, (float)(row.x + row.width - 24), (float)row.y + ((float)row.height - 16.0f) * 0.5f, 16.0f, place->mark);
 		}
+
+		/* The state of a cloud folder or a server, at the right. */
+		if (place->mark != FM_CLOUD_NONE)
+			fm_cloud_draw_badge(canvas, (float)(row.x + row.width - 24), (float)row.y + ((float)row.height - 16.0f) * 0.5f, 16.0f, place->mark);
+
+		/* A press on the row goes to its place. */
 		fm_ui_hit(app, &row, FM_HIT_PLACE, index);
 
 		/* A favorite folder under the pointer offers a small button that takes it off the sidebar. */

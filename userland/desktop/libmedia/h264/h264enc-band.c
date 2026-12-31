@@ -140,6 +140,8 @@ h264enc_bands_open(
 		band->rows = rows;
 		if (index < extra)
 			band->rows = rows + 1U;
+
+		/* The next band's rows follow. */
 		row += band->rows;
 	}
 
@@ -149,8 +151,12 @@ h264enc_bands_open(
 		error = band_alloc(enc, &enc->bands[index]);
 		if (error != 0)
 			return error;
+
+		/* Room for every band's slice. */
 		room += enc->bands[index].room;
 	}
+
+	/* The access unit holds them all. */
 	enc->au_buf = (uint8_t *)malloc(room);
 	if (enc->au_buf == NULL)
 		return ENOMEM;
@@ -163,7 +169,9 @@ h264enc_bands_open(
 	return 0;
 }
 
-/* Takes a picture into the planes kept of it, a band at a time. */
+/*
+ * Takes a picture into the planes kept of it, a band at a time.
+ */
 void
 h264enc_bands_load(
 	struct h264sw_enc *enc,
@@ -193,6 +201,8 @@ h264enc_bands_encode(
 	job = H264ENC_BAND_CODE;
 	if (loaded != 0)
 		job = H264ENC_BAND_CODE_LOADED;
+
+	/* Coded on the threads. */
 	band_run(enc, job, picture, is_idr);
 
 	/* The slices one after the other; one that did not fit fails the picture. */
@@ -201,9 +211,13 @@ h264enc_bands_encode(
 		band = &enc->bands[index];
 		if (band->error != 0)
 			return band->error;
+
+		/* The slices one after another. */
 		memcpy(enc->au_buf + size, band->nal, band->nal_size);
 		size += band->nal_size;
 	}
+
+	/* The access unit's length. */
 	enc->au_len = size;
 
 	/* Succeeded: the access unit is whole. */
@@ -223,6 +237,8 @@ h264enc_bands_close(
 	/* The threads end before what they code with goes. */
 	if (enc->pool != NULL)
 		band_pool_stop(enc->pool);
+
+	/* No pool from here on. */
 	enc->pool = NULL;
 
 	/* Each band's buffers. */
@@ -264,9 +280,13 @@ band_count_choose(
 	/* No more than the most bands, nor than bands of the fewest rows fit into the picture. */
 	if (count > H264ENC_BANDS_MAX)
 		count = H264ENC_BANDS_MAX;
+
+	/* The most bands the rows allow. */
 	most = enc->mb_h / H264ENC_BAND_ROWS_MIN;
 	if (most == 0U)
 		most = 1U;
+
+	/* No more than that. */
 	if (count > most)
 		count = most;
 
@@ -349,8 +369,12 @@ band_shared_work(
 		work = band->written;
 		if (job == H264ENC_BAND_CODE_LOADED)
 			work = band->changed + band->quota;
+
+		/* An IDR codes every one. */
 		if (is_idr != 0)
 			work = band->rows * enc->mb_w;
+
+		/* The work of all of them. */
 		total += work;
 		if (work > most)
 			most = work;
@@ -432,11 +456,15 @@ band_pick_again(
 	for (step = 0U; step < count && taken < band->quota; step++) {
 		if (at >= count)
 			at = 0U;
+
+		/* Its index in the picture. */
 		index = first + at;
 		if (enc->mb_state[index] == H264ENC_MB_SAME && enc->coded_qp[index] > H264ENC_RATE_QP_STILL) {
 			enc->mb_state[index] = H264ENC_MB_AGAIN;
 			taken++;
 		}
+
+		/* The next one. */
 		at++;
 	}
 
@@ -487,7 +515,9 @@ band_encode(
 	}
 
 	/* The unchanged macroblocks this picture writes again, and the quantizer they are written at. */
-	if (loaded != 0 && is_idr == 0 && band->quota > 0U)
+	if (loaded != 0 &&
+	    is_idr == 0 &&
+	    band->quota > 0U)
 		band_pick_again(enc, band);
 	again_qp = enc->again_qp;
 
@@ -513,11 +543,15 @@ band_encode(
 				changed = 0;
 				if (enc->mb_state[index] == H264ENC_MB_CHANGED)
 					changed = 1;
+
+				/* Coded again at a finer quantizer. */
 				if (is_idr == 0 && enc->mb_state[index] == H264ENC_MB_AGAIN)
 					again = 1;
 			} else {
 				changed = h264enc_mb_load(enc, picture, mbx, mby);
 			}
+
+			/* The changed ones done so far, to pace the budget by. */
 			if (changed != 0 || is_idr != 0)
 				done++;
 
@@ -527,15 +561,22 @@ band_encode(
 			 * is written again, and then only when it is not already close.
 			 */
 			skipped = 0;
-			if (is_idr == 0 && enc->rate_on != 0 && changed == 0 && again == 0)
+			if (is_idr == 0 &&
+			    enc->rate_on != 0 &&
+			    changed == 0 &&
+			    again == 0)
 				skipped = 1;
 			else if (again != 0)
 				skipped = h264enc_mb_can_skip(enc, mbx, mby, 1);
 			else if (is_idr == 0)
 				skipped = h264enc_mb_can_skip(enc, mbx, mby, changed);
+
+			/* Skipped, without its levels. */
 			if (skipped != 0) {
 				if (again != 0)
 					enc->coded_qp[index] = (uint8_t)again_qp;
+
+				/* The skip is counted. */
 				h264enc_mb_skip(enc, mbx, mby);
 				skip_run++;
 				continue;
@@ -545,6 +586,8 @@ band_encode(
 			mb.qp = row_qp;
 			if (again != 0)
 				mb.qp = again_qp;
+
+			/* Its levels. */
 			h264enc_mb_transform(enc, band, mbx, mby, is_idr, &mb);
 			if (is_idr == 0 && mb.cbp == 0U) {
 				/*
@@ -556,6 +599,8 @@ band_encode(
 					enc->coded_qp[index] = (uint8_t)mb.qp;
 				else if (enc->rate_on != 0 && enc->coded_qp[index] < mb.qp)
 					enc->coded_qp[index] = (uint8_t)mb.qp;
+
+				/* The skip is counted. */
 				h264enc_mb_skip(enc, mbx, mby);
 				skip_run++;
 				continue;
@@ -567,13 +612,17 @@ band_encode(
 			h264enc_mb_rebuild(enc, mbx, mby, is_idr, &mb);
 			if (again == 0)
 				spent += band_bits(band) - before;
+
+			/* The skips are told with it. */
 			skip_run = 0U;
 			band->written++;
 			band->qp_sum += mb.qp;
 		}
 
 		/* A row that took more than its part of the share makes the rows after it coarser. */
-		if (enc->rate_on != 0 && spent * expected > band->share * done && row_qp < H264ENC_RATE_QP_MAX) {
+		if (enc->rate_on != 0 &&
+		    spent * expected > band->share * done &&
+		    row_qp < H264ENC_RATE_QP_MAX) {
 			row_qp += H264ENC_BAND_QP_STEP;
 			if (row_qp > H264ENC_RATE_QP_MAX)
 				row_qp = H264ENC_RATE_QP_MAX;
@@ -583,6 +632,8 @@ band_encode(
 	/* The skips at the end of a P slice, and the end of the slice. */
 	if (is_idr == 0 && skip_run > 0U)
 		h264enc_bits_ue(&band->bits, skip_run);
+
+	/* The slice's end. */
 	h264enc_bits_end(&band->bits);
 
 	/* A slice that did not fit its RBSP fails the picture. */
@@ -595,6 +646,8 @@ band_encode(
 	nal_header = 0x41U;
 	if (is_idr != 0)
 		nal_header = 0x65U;
+
+	/* Its NAL unit. */
 	band->nal_size = h264enc_nal(band->rbsp, band->bits.size, nal_header, band->nal, band->room);
 	if (band->nal_size == 0U)
 		return;
@@ -628,6 +681,8 @@ band_write_header(
 		h264enc_bits_ue(bits, 7U);
 	else
 		h264enc_bits_ue(bits, 5U);
+
+	/* The slice's first field and picture set. */
 	h264enc_bits_ue(bits, 0U);
 	h264enc_bits_put(bits, enc->frame_num, 4U);
 
@@ -708,8 +763,12 @@ band_pool_start(
 			error = pool->calls.start(pool->calls.context, name, band_worker_main, pool, &worker->handle);
 		else
 			error = media_os_thread_start(&worker->thread, band_worker_main, pool);
+
+		/* A thread that could not start leaves fewer. */
 		if (error != 0)
 			break;
+
+		/* One more thread. */
 		pool->count++;
 	}
 
@@ -775,8 +834,10 @@ band_pool_take(
 		/* Its part of the job, beside the other threads. */
 		media_os_mutex_unlock(&pool->lock);
 
+		/* The band's work, without the lock. */
 		band_do(pool->enc, band, job, picture, is_idr);
 
+		/* Then the lock again, to say it is done. */
 		media_os_mutex_lock(&pool->lock);
 
 		/* The last band done lets the caller go. */
@@ -839,6 +900,8 @@ band_worker_main(
 		/* Waits for a picture this worker has not looked at, or for the close. */
 		while (pool->turn == seen && pool->quit == 0)
 			media_os_cond_wait(&pool->work, &pool->lock);
+
+		/* The close ends the thread. */
 		if (pool->quit != 0)
 			break;
 

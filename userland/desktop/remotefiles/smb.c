@@ -9,12 +9,12 @@
  * The table of the SMB backend (backend.h) on a signed-in connection
  * (smb-connect.h).  The server object is the struct rf_smb_server itself.
  *
- * The backend reads only: every function that changes the server answers
- * EROFS.  A link or a junction the server lets be opened is shown as what it
- * leads to, in a list as in a look.  Names are given to the caller with no
- * lock held.
+ * Removing and renaming are not offered yet and answer EROFS, and the table
+ * says it is read only.  A link or a junction the server lets be opened is
+ * shown as what it leads to, in a list as in a look.  Names are given to the
+ * caller with no lock held.
  *
- * The read of a file is in smb-read.c.
+ * The read of a file is in smb-read.c, the other changes in smb-write.c.
  */
 
 #include "userland/desktop/remotefiles/smb.h"
@@ -34,38 +34,15 @@
 /* The longest name in a folder, in bytes of UTF-8. */
 #define SMB_NAME_MOST		255U
 
-/* The room of a path under the share, with its NUL. */
-#define SMB_PATH_ROOM		4096U
-
-/* The reparse tags of a symbolic link and of a junction. */
-#define SMB_TAG_SYMLINK		0xa000000cU
-#define SMB_TAG_JUNCTION	0xa0000003U
-
 /* The permissions shown: SMB has none of its own, so these say what a program may do. */
 #define SMB_MODE_FOLDER		0755U
 #define SMB_MODE_FILE		0644U
 #define SMB_MODE_LOCKED		0444U
 
-/* Which request a smb_ask carries. */
-enum smb_request_kind {
-	SMB_REQUEST_LIST,		/* path: opens a folder and reads its first names */
-	SMB_REQUEST_LIST_NEXT,		/* handle: reads the next names */
-	SMB_REQUEST_OPEN,		/* path: opens a file to read */
-	SMB_REQUEST_CLOSE,		/* handle */
-	SMB_REQUEST_SPACE
-};
-
-/* What to ask. */
-struct smb_request {
-	enum smb_request_kind kind;
-	const char *path;
-	const struct smb_handle *handle;
-	int queued;			/* out: it went to the client, which answers or gives it up */
-};
-
-/* One request other than a READ; a list's names are copied by the reply. */
+/* One request other than a READ or a WRITE; a list's names are copied by the reply. */
 struct smb_ask {
 	struct rf_smb_ask ask;
+	int answered;			/* the reply came */
 	struct smb_client_reply reply;	/* without data */
 	uint8_t *data;			/* reply.size bytes, or NULL */
 };
@@ -79,14 +56,9 @@ static int smb_list(void *server, struct rf_call *call, const char *path, int (*
 static int smb_look(void *server, struct rf_call *call, const char *path, int follow, struct rf_info *info);
 static int smb_read_link(void *server, struct rf_call *call, const char *path, char *target, size_t size);
 static int smb_open_file(void *server, struct rf_call *call, const char *path, unsigned flags, unsigned mode, struct rf_info *info, struct rf_file **file);
-static int smb_write(void *server, struct rf_call *call, struct rf_file *file, uint64_t offset, const void *bytes, size_t size);
-static int smb_resize(void *server, struct rf_call *call, struct rf_file *file, uint64_t size);
-static int smb_flush(void *server, struct rf_call *call, struct rf_file *file);
 static int smb_close_file(void *server, struct rf_call *call, struct rf_file *file, struct rf_info *info);
 static int smb_look_file(void *server, struct rf_call *call, struct rf_file *file, struct rf_info *info);
 static int smb_set_file(void *server, struct rf_call *call, struct rf_file *file, unsigned which, const struct rf_info *info);
-static int smb_set(void *server, struct rf_call *call, const char *path, unsigned which, const struct rf_info *info);
-static int smb_make_folder(void *server, struct rf_call *call, const char *path, unsigned mode);
 static int smb_remove_file(void *server, struct rf_call *call, const char *path);
 static int smb_remove_folder(void *server, struct rf_call *call, const char *path);
 static int smb_rename(void *server, struct rf_call *call, const char *from, const char *to, unsigned flags);
@@ -109,23 +81,21 @@ const struct rf_backend rf_smb_backend = {
 	smb_read_link,
 	smb_open_file,
 	rf_smb_read,
-	smb_write,
-	smb_resize,
-	smb_flush,
+	rf_smb_write,
+	rf_smb_resize,
+	rf_smb_flush,
 	smb_close_file,
 	smb_look_file,
 	smb_set_file,
-	smb_set,
-	smb_make_folder,
+	rf_smb_set,
+	rf_smb_make_folder,
 	smb_remove_file,
 	smb_remove_folder,
 	smb_rename,
 	smb_space
 };
 
-static int smb_path(const struct rf_smb_server *server, struct rf_call *call, const char *path, char *full, size_t size);
-static int smb_request(struct rf_smb_server *server, struct rf_call *call, struct smb_request *request, struct smb_client_reply *reply, uint8_t **data);
-static int smb_queue(struct smb_client *client, uint32_t tree, const struct smb_request *request, uint32_t *id);
+static int smb_queue(struct smb_client *client, uint32_t tree, const struct rf_smb_request *request, uint32_t *id);
 static int smb_answer(struct rf_smb_ask *base, const struct smb_client_reply *reply);
 static void smb_answer_release(struct rf_smb_ask *base);
 static void smb_drop_locked(struct rf_smb_server *server, const struct smb_handle *handle);
@@ -164,6 +134,171 @@ rf_smb_status(
 
 	/* Reports why the server refused. */
 	return refused;
+}
+
+/*
+ * Tells whether the connection has ended, so that nothing is queued on it.
+ */
+int
+rf_smb_dead(
+	struct rf_smb_server *server)
+{
+	int state;
+
+	/* The connection keeps the reason; the caller only needs to know it ended. */
+	state = rf_smb_state(server->smb);
+	if (state != 0)
+		return ENOTCONN;
+
+	/* Succeeded: the connection works. */
+	return 0;
+}
+
+/*
+ * Says that the connection was lost, when nothing said why.
+ */
+void
+rf_smb_lost_words(
+	struct rf_call *call)
+{
+	/* The first words are the server's own, which stay. */
+	if (call->detail[0] == '\0')
+		(void)snprintf(call->detail, sizeof(call->detail), "%s", "connection lost");
+}
+
+/*
+ * Gives the errno of a request that could not be queued.
+ */
+int
+rf_smb_queue_error(
+	int error)
+{
+	/* What the request itself lacked stays; anything else is the reason the connection ended, which its state keeps. */
+	if (error == 0 || error == EAGAIN || error == EINVAL || error == ENAMETOOLONG || error == ENOMEM)
+		return error;
+
+	/* Reports that the connection ended. */
+	return ENOTCONN;
+}
+
+/*
+ * Puts the folder of the top in front of a path.
+ */
+int
+rf_smb_path(
+	const struct rf_smb_server *server,
+	struct rf_call *call,
+	const char *path,
+	char *full,
+	size_t size)
+{
+	const char *parting;
+	int written;
+
+	/* Only a share has files. */
+	if (server->has_tree == 0) {
+		(void)snprintf(call->detail, sizeof(call->detail), "%s", "share: none");
+		return ENOENT;
+	}
+
+	/* A "/" parts the folder from the path when both are there. */
+	parting = "";
+	if (server->folder[0] != '\0' && path[0] != '\0')
+		parting = "/";
+	written = snprintf(full, size, "%s%s%s", server->folder, parting, path);
+	if (written < 0 || (size_t)written >= size)
+		return ENAMETOOLONG;
+
+	/* Succeeded: the path under the share. */
+	return 0;
+}
+
+/*
+ * Queues a request, waiting while the client has no room, and waits for its
+ * answer.  A change that was queued and not answered sets call->unsure; the
+ * server may still carry it out.
+ */
+int
+rf_smb_request(
+	struct rf_smb_server *server,
+	struct rf_call *call,
+	struct rf_smb_request *request,
+	struct smb_client_reply *reply,
+	uint8_t **data)
+{
+	struct rf_smb_ask *base;
+	struct smb_ask *ask;
+	int answered;
+	int error;
+
+	/* Nothing is queued or answered yet. */
+	request->queued = 0;
+	if (data != NULL)
+		*data = NULL;
+	memset(reply, 0, sizeof(*reply));
+	answered = 0;
+
+	/* A connection that ended gets nothing more. */
+	error = rf_smb_dead(server);
+	if (error != 0) {
+		rf_smb_lost_words(call);
+		return error;
+	}
+
+	/* The request is queued with the lock held. */
+	rf_smb_lock(server->smb);
+
+	error = rf_smb_ask_new(server->smb, sizeof(*ask), smb_answer, &base);
+	if (error != 0) {
+		rf_smb_unlock(server->smb);
+		return error;
+	}
+	ask = (struct smb_ask *)base;
+	base->release = smb_answer_release;
+	for (;;) {
+		error = smb_queue(rf_smb_client(server->smb), server->tree, request, &base->id);
+		if (error != EAGAIN) {
+			error = rf_smb_queue_error(error);
+			break;
+		}
+
+		error = rf_smb_again(server->smb, call);
+		if (error != 0)
+			break;
+	}
+
+	/* The answer is copied out while the lock is still held. */
+	if (error == 0) {
+		rf_smb_ask_queued(base);
+		request->queued = 1;
+		error = rf_smb_ask_wait(base, call);
+	}
+	if (base->wait.done != 0) {
+		answered = ask->answered;
+		*reply = ask->reply;
+		if (error == 0 && data != NULL) {
+			*data = ask->data;
+			ask->data = NULL;
+		} else if (error != 0 && reply->has_handle != 0) {
+			rf_smb_drop(server->smb, &reply->handle);
+		}
+	}
+	rf_smb_ask_leave(base);
+
+	rf_smb_unlock(server->smb);
+
+	/* A change that went without an answer that says what came of it may have happened. */
+	if (request->changes != 0 && request->queued != 0) {
+		if (answered == 0 || reply->error != 0)
+			call->unsure = 1;
+	}
+
+	/* The connection that went away has no words of its own here. */
+	if (error == ENOTCONN)
+		rf_smb_lost_words(call);
+
+	/* Succeeded or not: whether the server answered. */
+	return error;
 }
 
 /* Connects and signs in. */
@@ -253,9 +388,9 @@ smb_server_abilities(
 
 	rf_smb_unlock(place->smb);
 
-	/* The changes are not offered yet, and names that differ only in case are one. */
+	/* Writing is offered to the framework only when the rest of the changes are; names that differ only in case are one. */
 	memset(abilities, 0, sizeof(*abilities));
-	abilities->can = RF_CAN_FOLD | RF_CAN_SPACE | RF_CAN_BROWSE;
+	abilities->can = RF_CAN_FOLD | RF_CAN_SPACE | RF_CAN_BROWSE | RF_CAN_TIME | RF_CAN_FLUSH;
 	abilities->time_grain_ns = SMB_TIME_GRAIN_NS;
 	abilities->read_best = facts.read_max;
 	abilities->write_best = facts.write_max;
@@ -273,25 +408,25 @@ smb_list(
 	void *context)
 {
 	struct rf_smb_server *place;
-	struct smb_request request;
+	struct rf_smb_request request;
 	struct smb_client_reply reply;
 	struct smb_handle handle;
-	char full[SMB_PATH_ROOM];
+	char full[RF_SMB_PATH_ROOM];
 	uint8_t *data;
 	int held;
 	int error;
 
 	/* The folder's path under the share. */
 	place = server;
-	error = smb_path(place, call, path, full, sizeof(full));
+	error = rf_smb_path(place, call, path, full, sizeof(full));
 	if (error != 0)
 		return error;
 
 	/* Opens the folder and takes its first names. */
 	memset(&request, 0, sizeof(request));
-	request.kind = SMB_REQUEST_LIST;
+	request.kind = RF_SMB_LIST;
 	request.path = full;
-	error = smb_request(place, call, &request, &reply, &data);
+	error = rf_smb_request(place, call, &request, &reply, &data);
 	if (error != 0)
 		return error;
 
@@ -321,9 +456,9 @@ smb_list(
 		}
 
 		/* The next names. */
-		request.kind = SMB_REQUEST_LIST_NEXT;
+		request.kind = RF_SMB_LIST_NEXT;
 		request.handle = &handle;
-		error = smb_request(place, call, &request, &reply, &data);
+		error = rf_smb_request(place, call, &request, &reply, &data);
 		if (error != 0)
 			break;
 	}
@@ -351,18 +486,23 @@ smb_look(
 {
 	struct rf_smb_server *place;
 	struct smb_info looked;
-	char full[SMB_PATH_ROOM];
+	char full[RF_SMB_PATH_ROOM];
 	int error;
 
 	/* The list and the look must tell the same kind, so follow changes nothing. */
 	(void)follow;
 	place = server;
-	error = smb_path(place, call, path, full, sizeof(full));
+	error = rf_smb_path(place, call, path, full, sizeof(full));
 	if (error != 0)
 		return error;
 
-	/* Looks at the name. */
+	/* Looks at the name, once more when the server says it is not there: a name being replaced can be missing for a moment. */
 	error = rf_smb_look_path(place, call, full, &looked);
+	if (error == ENOENT) {
+		call->detail[0] = '\0';
+		error = rf_smb_look_path(place, call, full, &looked);
+	}
+
 	if (error != 0)
 		return error;
 
@@ -391,7 +531,7 @@ smb_read_link(
 	return EINVAL;
 }
 
-/* Opens a file to read. */
+/* Opens a file to read or to write, making it when RF_OPEN_NEW asks. */
 static int
 smb_open_file(
 	void *server,
@@ -403,25 +543,20 @@ smb_open_file(
 	struct rf_file **file)
 {
 	struct rf_smb_server *place;
-	struct smb_request request;
+	struct rf_smb_request request;
 	struct smb_client_reply reply;
 	struct rf_file *made;
-	char full[SMB_PATH_ROOM];
-	uint8_t *data;
+	char full[RF_SMB_PATH_ROOM];
 	int tries;
 	int error;
 
-	/* Nothing is open yet; a new file's mode is of no use here. */
+	/* Nothing is open yet; the server keeps no mode, so a new file's is of no use. */
 	*file = NULL;
 	(void)mode;
 
-	/* Nothing on the server is changed. */
-	if ((flags & (RF_OPEN_WRITE | RF_OPEN_NEW)) != 0)
-		return EROFS;
-
 	/* The file's path under the share. */
 	place = server;
-	error = smb_path(place, call, path, full, sizeof(full));
+	error = rf_smb_path(place, call, path, full, sizeof(full));
 	if (error != 0)
 		return error;
 
@@ -434,15 +569,33 @@ smb_open_file(
 	if (made == NULL)
 		return ENOMEM;
 
-	/* A server may answer "no such name" once for a name that is there while another replaces it. */
+	/* What is asked for; only making changes the server. */
 	memset(&request, 0, sizeof(request));
-	request.kind = SMB_REQUEST_OPEN;
+	request.kind = RF_SMB_OPEN;
 	request.path = full;
+	if ((flags & RF_OPEN_READ) != 0)
+		request.open |= SMB_OPEN_READ;
+	if ((flags & RF_OPEN_WRITE) != 0)
+		request.open |= SMB_OPEN_WRITE;
+	if ((flags & RF_OPEN_NEW) != 0) {
+		request.open |= SMB_OPEN_NEW;
+		request.changes = 1;
+	}
+
+	/* A server may answer "no such name" once for a name that is there while another replaces it. */
 	for (tries = 0; ; tries++) {
-		error = smb_request(place, call, &request, &reply, &data);
-		if (error == 0)
+		error = rf_smb_request(place, call, &request, &reply, NULL);
+		if (error == 0) {
 			error = rf_smb_status(call, reply.status, reply.error);
+			if (error != 0 && reply.has_handle != 0)
+				smb_drop_locked(place, &reply.handle);
+		}
+
 		if (error != ENOENT || tries != 0)
+			break;
+
+		/* A name that is being made is never asked for twice. */
+		if ((flags & RF_OPEN_NEW) != 0)
 			break;
 		call->detail[0] = '\0';
 	}
@@ -455,16 +608,20 @@ smb_open_file(
 		return error;
 	}
 
-	/* A folder is not read as a file. */
-	if (reply.info.kind == SMB_KIND_FOLDER) {
+	/* A folder is not read or written as a file, and nothing else is at all. */
+	if (reply.info.kind != SMB_KIND_FILE) {
 		smb_drop_locked(place, &reply.handle);
 		free(made);
-		return EISDIR;
+		if (reply.info.kind == SMB_KIND_FOLDER)
+			return EISDIR;
+		return EOPNOTSUPP;
 	}
 
 	/* Keeps the file, so that a close of the server frees it. */
 	made->handle = reply.handle;
 	smb_convert(&reply.info, &made->info);
+	if ((flags & RF_OPEN_WRITE) != 0)
+		made->writing = 1;
 	rf_smb_lock(place->smb);
 
 	made->next = place->files;
@@ -480,65 +637,12 @@ smb_open_file(
 	return 0;
 }
 
-/* Writes nothing: the backend reads only. */
-static int
-smb_write(
-	void *server,
-	struct rf_call *call,
-	struct rf_file *file,
-	uint64_t offset,
-	const void *bytes,
-	size_t size)
-{
-	/* Nothing of the server is asked. */
-	(void)server;
-	(void)call;
-	(void)file;
-	(void)offset;
-	(void)bytes;
-	(void)size;
-
-	/* Reports that nothing may be written. */
-	return EROFS;
-}
-
-/* Changes no size. */
-static int
-smb_resize(
-	void *server,
-	struct rf_call *call,
-	struct rf_file *file,
-	uint64_t size)
-{
-	/* Nothing of the server is asked. */
-	(void)server;
-	(void)call;
-	(void)file;
-	(void)size;
-
-	/* Reports that nothing may be changed. */
-	return EROFS;
-}
-
-/* A file that is only read has nothing to flush. */
-static int
-smb_flush(
-	void *server,
-	struct rf_call *call,
-	struct rf_file *file)
-{
-	/* Nothing of the server is asked. */
-	(void)server;
-	(void)call;
-	(void)file;
-
-	/* Succeeded: nothing was written. */
-	return 0;
-}
-
 /*
  * Closes a file and tells what it is after.  A file that was only read loses
- * nothing when the close fails, so the answer is always 0.
+ * nothing when the close fails, so the answer is 0 whatever the server said.
+ * A written file tells the close's refusal, or the lack of an answer: what the
+ * server holds of it is then not known, and its facts are told only by a close
+ * the server answered.
  */
 static int
 smb_close_file(
@@ -548,27 +652,40 @@ smb_close_file(
 	struct rf_info *info)
 {
 	struct rf_smb_server *place;
-	struct smb_request request;
+	struct rf_smb_request request;
 	struct smb_client_reply reply;
-	uint8_t *data;
 	int error;
 
-	/* What the open told stands when the server says no more. */
-	place = server;
-	*info = file->info;
-
 	/* Asks the server to close the handle and tell the facts. */
+	place = server;
 	memset(&request, 0, sizeof(request));
-	request.kind = SMB_REQUEST_CLOSE;
+	request.kind = RF_SMB_CLOSE;
 	request.handle = &file->handle;
-	error = smb_request(place, call, &request, &reply, &data);
+	request.changes = file->writing;
+	error = rf_smb_request(place, call, &request, &reply, NULL);
 
 	/* A close that was never queued goes when there is room. */
 	if (error != 0 && request.queued == 0)
 		smb_drop_locked(place, &file->handle);
-	if (error == 0 && reply.status == 0 && (reply.info.have & SMB_INFO_SIZE) != 0) {
-		smb_convert(&reply.info, info);
-		info->kind = file->info.kind;
+
+	/* What the open told stands for a file only read when the server says no more. */
+	if (file->writing == 0) {
+		*info = file->info;
+		if (error == 0 && reply.status == 0 && (reply.info.have & SMB_INFO_SIZE) != 0) {
+			smb_convert(&reply.info, info);
+			info->kind = file->info.kind;
+		}
+
+		error = 0;
+	} else {
+		/* A written file's facts before the close are of no use after it. */
+		memset(info, 0, sizeof(*info));
+		if (error == 0)
+			error = rf_smb_status(call, reply.status, reply.error);
+		if (error == 0 && (reply.info.have & SMB_INFO_SIZE) != 0) {
+			smb_convert(&reply.info, info);
+			info->kind = file->info.kind;
+		}
 	}
 
 	/* The file leaves the list whatever the answer was. */
@@ -587,11 +704,15 @@ smb_close_file(
 
 	free(file);
 
+	/* Reports why the written bytes may not all be there. */
+	if (error != 0)
+		return error;
+
 	/* Succeeded: the file is gone. */
 	return 0;
 }
 
-/* Tells nothing of an open file: no handle of SMB is opened to write yet. */
+/* Tells nothing of an open file: it is not done for SMB yet. */
 static int
 smb_look_file(
 	void *server,
@@ -626,44 +747,6 @@ smb_set_file(
 	(void)info;
 
 	/* Reports that nothing may be changed. */
-	return EROFS;
-}
-
-/* Changes no attribute. */
-static int
-smb_set(
-	void *server,
-	struct rf_call *call,
-	const char *path,
-	unsigned which,
-	const struct rf_info *info)
-{
-	/* Nothing of the server is asked. */
-	(void)server;
-	(void)call;
-	(void)path;
-	(void)which;
-	(void)info;
-
-	/* Reports that nothing may be changed. */
-	return EROFS;
-}
-
-/* Makes no folder. */
-static int
-smb_make_folder(
-	void *server,
-	struct rf_call *call,
-	const char *path,
-	unsigned mode)
-{
-	/* Nothing of the server is asked. */
-	(void)server;
-	(void)call;
-	(void)path;
-	(void)mode;
-
-	/* Reports that nothing may be made. */
 	return EROFS;
 }
 
@@ -728,9 +811,8 @@ smb_space(
 	uint64_t *left)
 {
 	struct rf_smb_server *place;
-	struct smb_request request;
+	struct rf_smb_request request;
 	struct smb_client_reply reply;
-	uint8_t *data;
 	int error;
 
 	/* A server without a share has no space to tell. */
@@ -742,8 +824,8 @@ smb_space(
 
 	/* Asks the share's file system. */
 	memset(&request, 0, sizeof(request));
-	request.kind = SMB_REQUEST_SPACE;
-	error = smb_request(place, call, &request, &reply, &data);
+	request.kind = RF_SMB_SPACE;
+	error = rf_smb_request(place, call, &request, &reply, NULL);
 	if (error == 0)
 		error = rf_smb_status(call, reply.status, reply.error);
 	if (error != 0)
@@ -757,130 +839,44 @@ smb_space(
 	return 0;
 }
 
-/* Puts the folder of the top in front of a path; ENOENT without a share. */
-static int
-smb_path(
-	const struct rf_smb_server *server,
-	struct rf_call *call,
-	const char *path,
-	char *full,
-	size_t size)
-{
-	const char *parting;
-	int written;
-
-	/* Only a share has files. */
-	if (server->has_tree == 0) {
-		(void)snprintf(call->detail, sizeof(call->detail), "%s", "share: none");
-		return ENOENT;
-	}
-
-	/* A "/" parts the folder from the path when both are there. */
-	parting = "";
-	if (server->folder[0] != '\0' && path[0] != '\0')
-		parting = "/";
-	written = snprintf(full, size, "%s%s%s", server->folder, parting, path);
-	if (written < 0 || (size_t)written >= size)
-		return ENAMETOOLONG;
-
-	/* Succeeded: the path under the share. */
-	return 0;
-}
-
-/*
- * Queues a request, waiting while the client has no room, and waits for its
- * answer.  Returns why there is none; the answer's own status is in reply.
- * data is a list's names, which the caller frees.
- */
-static int
-smb_request(
-	struct rf_smb_server *server,
-	struct rf_call *call,
-	struct smb_request *request,
-	struct smb_client_reply *reply,
-	uint8_t **data)
-{
-	struct rf_smb_ask *base;
-	struct smb_ask *ask;
-	int error;
-
-	/* Nothing is queued or answered yet. */
-	request->queued = 0;
-	*data = NULL;
-	memset(reply, 0, sizeof(*reply));
-
-	/* The request is queued with the lock held. */
-	rf_smb_lock(server->smb);
-
-	error = rf_smb_ask_new(server->smb, sizeof(*ask), smb_answer, &base);
-	if (error != 0) {
-		rf_smb_unlock(server->smb);
-		return error;
-	}
-	ask = (struct smb_ask *)base;
-	base->release = smb_answer_release;
-	for (;;) {
-		error = smb_queue(rf_smb_client(server->smb), server->tree, request, &base->id);
-		if (error != EAGAIN)
-			break;
-		error = rf_smb_again(server->smb, call);
-		if (error != 0)
-			break;
-	}
-
-	/* The answer is copied out while the lock is still held. */
-	if (error == 0) {
-		rf_smb_ask_queued(base);
-		request->queued = 1;
-		error = rf_smb_ask_wait(base, call);
-	}
-	if (base->wait.done != 0) {
-		*reply = ask->reply;
-		if (error == 0) {
-			*data = ask->data;
-			ask->data = NULL;
-		} else if (reply->has_handle != 0) {
-			rf_smb_drop(server->smb, &reply->handle);
-		}
-	}
-	rf_smb_ask_leave(base);
-
-	rf_smb_unlock(server->smb);
-
-	/* The connection that went away has no words of its own here. */
-	if (error == ENOTCONN && call->detail[0] == '\0')
-		(void)snprintf(call->detail, sizeof(call->detail), "%s", "connection lost");
-
-	/* Succeeded or not: whether the server answered. */
-	return error;
-}
-
 /* Queues one request on the client. */
 static int
 smb_queue(
 	struct smb_client *client,
 	uint32_t tree,
-	const struct smb_request *request,
+	const struct rf_smb_request *request,
 	uint32_t *id)
 {
 	int error;
 
 	/* The request's own call of the client. */
 	switch (request->kind) {
-	case SMB_REQUEST_LIST:
+	case RF_SMB_LIST:
 		error = smb_client_list(client, tree, request->path, id);
 		break;
-	case SMB_REQUEST_LIST_NEXT:
+	case RF_SMB_LIST_NEXT:
 		error = smb_client_list_next(client, request->handle, id);
 		break;
-	case SMB_REQUEST_OPEN:
-		error = smb_client_create(client, tree, request->path, SMB_OPEN_READ, 0, id);
+	case RF_SMB_OPEN:
+		error = smb_client_create(client, tree, request->path, request->open, 0, id);
 		break;
-	case SMB_REQUEST_CLOSE:
+	case RF_SMB_CLOSE:
 		error = smb_client_close_handle(client, request->handle, id);
 		break;
-	case SMB_REQUEST_SPACE:
+	case RF_SMB_SPACE:
 		error = smb_client_space(client, tree, id);
+		break;
+	case RF_SMB_FLUSH:
+		error = smb_client_flush(client, request->handle, id);
+		break;
+	case RF_SMB_SET:
+		error = smb_client_set(client, request->handle, request->change, id);
+		break;
+	case RF_SMB_SET_PATH:
+		error = smb_client_set_path(client, tree, request->path, request->change, id);
+		break;
+	case RF_SMB_LOOK:
+		error = smb_client_look(client, tree, request->path, id);
 		break;
 	default:
 		error = EINVAL;
@@ -901,6 +897,7 @@ smb_answer(
 
 	/* The data of the reply does not outlive it. */
 	ask = (struct smb_ask *)base;
+	ask->answered = 1;
 	ask->reply = *reply;
 	ask->reply.data = NULL;
 	ask->reply.size = 0;
@@ -1067,7 +1064,7 @@ smb_follow_entry(
 {
 	struct smb_info looked;
 	struct rf_call probe;
-	char child[SMB_PATH_ROOM];
+	char child[RF_SMB_PATH_ROOM];
 	const char *parting;
 	int written;
 	int error;
@@ -1075,7 +1072,7 @@ smb_follow_entry(
 	/* Only a link and a junction are looked into. */
 	if (entry->kind != SMB_KIND_OTHER || (entry->have & SMB_INFO_TAG) == 0)
 		return 0;
-	if (entry->reparse_tag != SMB_TAG_SYMLINK && entry->reparse_tag != SMB_TAG_JUNCTION)
+	if (entry->reparse_tag != RF_SMB_TAG_SYMLINK && entry->reparse_tag != RF_SMB_TAG_JUNCTION)
 		return 0;
 
 	/* The entry's path; one too long stays as it is. */

@@ -1113,7 +1113,11 @@ vkenc_open(
 	enc->qp_min = 0U;
 	if (probe.h264_caps.minQp >= 0)
 		enc->qp_min = (uint32_t)probe.h264_caps.minQp;
+
+	/* The highest it can take. */
 	enc->qp_max = 51U;
+
+	/* The device's, when it states one. */
 	if (probe.h264_caps.maxQp > 0)
 		enc->qp_max = (uint32_t)probe.h264_caps.maxQp;
 
@@ -1753,6 +1757,7 @@ vkenc_set_quantizer(
 {
 	struct vkvideo_enc *enc;
 
+	/* The encoder. */
 	enc = state;
 
 	/* A lost encoder takes nothing more. */

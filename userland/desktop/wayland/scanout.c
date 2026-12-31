@@ -582,6 +582,7 @@ scanout_facts(
 	uint32_t buffer_width;
 	uint32_t buffer_height;
 	uint64_t now;
+	int shot;
 
 	/* The pointer's stillness: a move restarts it. */
 	now = kwl_milliseconds();
@@ -629,9 +630,24 @@ scanout_facts(
 			facts->size_matches = 1U;
 	}
 
-	/* What may be drawn over it, a screenshot waiting or a screen recording, the other displays, a refusal of it. */
+	/* What may be drawn over it. */
 	facts->overlay = (unsigned)scanout_overlay(server, top);
-	facts->shot = (unsigned)(kwl_shot_waiting() || kwl_screenshot_waiting() || kwl_record_wants_frames());
+
+	/* A screenshot or a recording reads the composed frame. */
+	shot = kwl_shot_waiting();
+	if (!shot)
+		shot = kwl_screenshot_waiting();
+
+	/* The recording wants each frame. */
+	if (!shot)
+		shot = kwl_record_wants_frames();
+
+	/* Told as 0 or 1. */
+	facts->shot = 0U;
+	if (shot)
+		facts->shot = 1U;
+
+	/* The other displays, and a refusal. */
 	facts->heads = (unsigned)scanout_heads(server);
 	if (server->scanout_refused == top)
 		facts->refused = 1U;
@@ -746,6 +762,8 @@ scanout_overlay(
 	showing = kwl_status_panel_is_open();
 	if (showing)
 		return 1;
+
+	/* The recording's panel or count lies over it. */
 	showing = kwl_record_panel_showing();
 	if (showing)
 		return 1;

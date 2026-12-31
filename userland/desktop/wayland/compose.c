@@ -1040,6 +1040,7 @@ kwl_compose_draw(
 		compose->drawing_open = 0U;
 		compose->turn.frame = 0U;
 		compose->scene.valid = 0U;
+		compose->backdrop.key_valid = 0U;
 		if (compose->recorded != 0U)
 			kwl_record_frame_done(server, compose->recorded, 1);
 		compose->recorded = 0U;
@@ -3722,8 +3723,15 @@ kwl_compose_arrow(
 	struct kwl_server *server,
 	struct kwl_list *command)
 {
-	/* Where the cursor would be drawn: not before the pointer moved, nor over a bridge that lays its own. */
-	if (server->pointer_unmoved || kwl_bridge_cursor_takes(server))
+	int takes;
+
+	/* Where the cursor would be drawn: not before the pointer moved. */
+	if (server->pointer_unmoved)
+		return;
+
+	/* Nor over a bridge that lays its own. */
+	takes = kwl_bridge_cursor_takes(server);
+	if (takes)
 		return;
 
 	/* The arrow, its tip at the pointer. */
@@ -6213,6 +6221,7 @@ kwl_compose_submit_quiet(
 	/* A list that could not grow is not given (nor written any more). */
 	if (compose->list.failed) {
 		compose->drawing_open = 0U;
+		compose->backdrop.key_valid = 0U;
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
 	}
 
@@ -6855,6 +6864,7 @@ compose_completed(
 	/* A drawing that could not be recorded, submitted or waited for ends the compositor. */
 	if (outcome->result != VK_SUCCESS) {
 		compose->scene.valid = 0U;
+		compose->backdrop.key_valid = 0U;
 		if (slot->recorded != 0U)
 			kwl_record_frame_done(server, slot->recorded, 1);
 		slot->recorded = 0U;

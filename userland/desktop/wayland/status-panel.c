@@ -450,6 +450,8 @@ kwl_bar_popups_dismiss(
 		kwl_power_menu_dismiss(server, via);
 	if (keep != KWL_BAR_POPUP_CLOUD)
 		kwl_cloud_dismiss(server, via);
+
+	/* The recording's panel. */
 	if (keep != KWL_BAR_POPUP_RECORD)
 		kwl_record_panel_dismiss(server, via);
 }
@@ -463,6 +465,8 @@ kwl_bar_popups_dismiss_output(
 	unsigned slot,
 	const char *via)
 {
+	unsigned record_output;
+
 	if (slot >= KWL_PLANE_SLOTS)
 		return;
 	if (kwl_status_panel_open_output() == slot)
@@ -479,7 +483,10 @@ kwl_bar_popups_dismiss_output(
 		kwl_power_menu_dismiss(server, via);
 	if (kwl_cloud_open_output() == slot)
 		kwl_cloud_dismiss(server, via);
-	if (kwl_record_panel_open_output() == slot)
+
+	/* The recording's panel. */
+	record_output = kwl_record_panel_open_output();
+	if (record_output == slot)
 		kwl_record_panel_dismiss(server, via);
 }
 
@@ -650,6 +657,8 @@ status_layout(
 		status_add_row(STATUS_ROW_INPUT, &top, STATUS_ROW_HEIGHT);
 	if ((shows & 4U) != 0U)
 		status_add_row(STATUS_ROW_BATTERY, &top, STATUS_BATTERY_HEIGHT);
+
+	/* The screen recording, the notifications and Settings. */
 	status_add_row(STATUS_ROW_RECORD, &top, STATUS_ROW_HEIGHT);
 	status_add_row(STATUS_ROW_NOTIFICATIONS, &top, STATUS_ROW_HEIGHT);
 	status_add_row(STATUS_ROW_SETTINGS, &top, STATUS_ROW_HEIGHT);
@@ -824,6 +833,7 @@ status_act(
 	int32_t mute_x;
 	int32_t mute_y;
 	int sound;
+	unsigned phase;
 
 	/* Each kind. */
 	switch (row->kind) {
@@ -906,8 +916,11 @@ status_act(
 		break;
 	case STATUS_ROW_RECORD:
 		/* The screen recording: its panel, or the end of the one that runs; nothing while a file is saved. */
-		if (kwl_record_phase() == KWL_RECORD_SAVING)
+		phase = kwl_record_phase();
+		if (phase == KWL_RECORD_SAVING)
 			break;
+
+		/* The panel goes, then it starts or stops. */
 		status_close(server, "item");
 		printf("KWL STATUS act name=record\n");
 		kwl_record_toggle(server, "status");
@@ -1098,6 +1111,7 @@ status_draw_row(
 	unsigned alert;
 	size_t length;
 	int32_t width;
+	unsigned phase;
 
 	/* The card the row's controls stand on. */
 	glass_draw_solid(server, command, (float)row->x, (float)row->y, (float)row->width, (float)row->height, STATUS_ROW_RADIUS, card);
@@ -1173,7 +1187,8 @@ status_draw_row(
 		break;
 	case STATUS_ROW_RECORD:
 		/* The screen recording: what a press does, or that the file is being saved. */
-		switch (kwl_record_phase()) {
+		phase = kwl_record_phase();
+		switch (phase) {
 		case KWL_RECORD_IDLE:
 			glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + row->height / 2 + 6, kl_tr("Screen Recording"), row->width - 48, dark);
 			glass_draw_text(server, command, SIZE_TITLE, row->x + row->width - STATUS_MORE_WIDTH + 12, row->y + row->height / 2 + 8, "\xe2\x80\xba", STATUS_MORE_WIDTH, dark);
@@ -1185,6 +1200,8 @@ status_draw_row(
 			glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + row->height / 2 + 6, kl_tr("Stop Recording"), row->width - 20, dark);
 			break;
 		}
+
+		/* The recording's row is drawn. */
 		break;
 	default:
 		break;

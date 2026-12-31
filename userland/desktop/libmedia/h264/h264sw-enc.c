@@ -77,12 +77,17 @@ enc_query(
 	unsigned capacity,
 	unsigned *count)
 {
+	/* The count is where the answer goes. */
 	if (count == NULL)
 		return EINVAL;
+
+	/* No other codec is encoded here. */
 	if (codec != MEDIA_CODEC_H264) {
 		*count = 0U;
 		return 0;
 	}
+
+	/* One encoder, described when there is room for it. */
 	*count = 1U;
 	if (infos != NULL && capacity > 0U) {
 		memset(&infos[0], 0, sizeof(infos[0]));
@@ -111,6 +116,8 @@ enc_query(
 			MEDIA_ENCODER_INPUT_NV12 | MEDIA_ENCODER_INPUT_I420;
 		infos[0].flags = MEDIA_ENCODER_RATE_CHANGE;
 	}
+
+	/* Succeeded: what it can do. */
 	return 0;
 }
 
@@ -125,19 +132,31 @@ enc_open(
 	size_t c_bytes;
 	size_t mb_count;
 	int error;
+
+	/* Only H.264 from a CPU picture, in the baseline profile. */
 	if (config == NULL || state == NULL)
 		return EINVAL;
+
+	/* The codec. */
 	if (config->codec != MEDIA_CODEC_H264)
 		return MEDIA_PROBLEM_CONFIG;
+
+	/* The picture's layout. */
 	if (config->input != MEDIA_ENCODER_INPUT_NV12 &&
 	    config->input != MEDIA_ENCODER_INPUT_I420)
 		return MEDIA_PROBLEM_CONFIG;
+
+	/* The profile. */
 	if (config->profile != MEDIA_ENCODER_PROFILE_DEFAULT &&
 	    config->profile != MEDIA_ENCODER_PROFILE_H264_CONSTRAINED_BASELINE)
 		return MEDIA_PROBLEM_CONFIG;
+
+	/* The encoder's record. */
 	enc = (struct h264sw_enc *)calloc(1U, sizeof(*enc));
 	if (enc == NULL)
 		return ENOMEM;
+
+	/* The picture's size, in macroblocks and the planes' strides. */
 	enc->width = config->width;
 	enc->height = config->height;
 	enc->mb_w = (config->width + 15U) / 16U;
@@ -145,20 +164,29 @@ enc_open(
 	enc->stride_y = enc->mb_w * 16U;
 	enc->stride_c = enc->mb_w * 8U;
 	enc->input = config->input;
+
+	/* The quantizer of the configuration, within the range. */
 	enc->qp = config->qp > 0U ? config->qp : 26U;
 	if (enc->qp < H264ENC_QP_MIN)
 		enc->qp = H264ENC_QP_MIN;
+
+	/* Nor above it. */
 	if (enc->qp > H264ENC_QP_MAX)
 		enc->qp = H264ENC_QP_MAX;
+
+	/* The first picture is a key picture. */
 	enc->key_interval = config->key_interval > 0U ? config->key_interval : 60U;
 	enc->force_idr = 1;
 
 	/* CBR and VBR choose each picture's quantizer by the bits the pictures take. */
-	if ((config->rate_control == MEDIA_ENCODER_RATE_CBR || config->rate_control == MEDIA_ENCODER_RATE_VBR) &&
+	if ((config->rate_control == MEDIA_ENCODER_RATE_CBR ||
+	     config->rate_control == MEDIA_ENCODER_RATE_VBR) &&
 	    config->bitrate > 0U) {
 		enc->rate_on = 1;
 		h264enc_rate_init(&enc->rate, config->bitrate, config->max_bitrate);
 	}
+
+	/* The planes, the counts and the parameter sets' room. */
 	y_bytes = (size_t)enc->stride_y * (size_t)(enc->mb_h * 16U);
 	c_bytes = (size_t)enc->stride_c * (size_t)(enc->mb_h * 8U);
 	mb_count = (size_t)enc->mb_w * (size_t)enc->mb_h;
@@ -174,10 +202,17 @@ enc_open(
 	enc->coded_qp = (uint8_t *)malloc(mb_count);
 	enc->mb_state = (uint8_t *)calloc(1U, mb_count);
 	enc->ps_buf = (uint8_t *)malloc(256U);
-	if (enc->cur_y == NULL || enc->cur_u == NULL || enc->cur_v == NULL ||
-	    enc->ref_y == NULL || enc->ref_u == NULL || enc->ref_v == NULL ||
-	    enc->nz_y == NULL || enc->nz_u == NULL || enc->nz_v == NULL ||
-	    enc->coded_qp == NULL || enc->mb_state == NULL ||
+	if (enc->cur_y == NULL ||
+	    enc->cur_u == NULL ||
+	    enc->cur_v == NULL ||
+	    enc->ref_y == NULL ||
+	    enc->ref_u == NULL ||
+	    enc->ref_v == NULL ||
+	    enc->nz_y == NULL ||
+	    enc->nz_u == NULL ||
+	    enc->nz_v == NULL ||
+	    enc->coded_qp == NULL ||
+	    enc->mb_state == NULL ||
 	    enc->ps_buf == NULL) {
 		enc_close(enc);
 		return ENOMEM;
@@ -195,9 +230,11 @@ enc_open(
 	/* No macroblock is written yet. */
 	memset(enc->coded_qp, 255, mb_count);
 
+	/* The tables of the code and of this size, and the parameter sets. */
 	h264enc_residual_init();
 	h264enc_mb_tables(enc);
-	if (build_parameter_sets(enc, config) != 0) {
+	error = build_parameter_sets(enc, config);
+	if (error != 0) {
 		enc_close(enc);
 		return EINVAL;
 	}
@@ -208,6 +245,8 @@ enc_open(
 		enc_close(enc);
 		return error;
 	}
+
+	/* Succeeded: the encoder is the caller's. */
 	*state = enc;
 	return 0;
 }
@@ -240,7 +279,8 @@ enc_send(
 
 	/* A key picture when one is forced or due, else one predicted from the one before. */
 	is_idr = 0;
-	if (enc->force_idr != 0 || (flags & MEDIA_ENCODE_FORCE_KEY) != 0U ||
+	if (enc->force_idr != 0 ||
+	    (flags & MEDIA_ENCODE_FORCE_KEY) != 0U ||
 	    enc->frames_since_idr >= enc->key_interval) {
 		is_idr = 1;
 		enc->force_idr = 0;
@@ -282,19 +322,29 @@ enc_receive(
 	struct media_encoded *packet)
 {
 	struct h264sw_enc *enc;
+
+	/* No flag changes what is given. */
 	(void)flags;
+
+	/* Without a packet: drained for good, or not yet. */
 	enc = (struct h264sw_enc *)state;
 	if (enc->has_packet == 0) {
 		if (enc->draining != 0)
 			return MEDIA_ENCODER_DRAINED;
+
+		/* The caller sends a picture first. */
 		return EAGAIN;
 	}
+
+	/* The access unit of the last picture, given once. */
 	packet->data = enc->au_buf;
 	packet->size = enc->au_len;
 	packet->time_us = enc->pkt_time;
 	packet->decode_time_us = enc->pkt_time;
 	packet->flags = enc->pkt_key != 0 ? MEDIA_ENCODED_KEY : 0U;
 	enc->has_packet = 0;
+
+	/* Succeeded: the packet points into the encoder's buffer. */
 	return 0;
 }
 
@@ -327,6 +377,7 @@ enc_set_quantizer(
 {
 	struct h264sw_enc *enc;
 
+	/* The encoder. */
 	enc = (struct h264sw_enc *)state;
 
 	/* Refuses a quantizer outside the range the query states. */
@@ -348,6 +399,8 @@ enc_parameter_sets(
 	size_t *size)
 {
 	const struct h264sw_enc *enc;
+
+	/* Succeeded: the sets built at the open. */
 	enc = (const struct h264sw_enc *)state;
 	*data = enc->ps_buf;
 	*size = enc->ps_len;
@@ -361,6 +414,8 @@ enc_stats(
 	struct media_encoder_stats *stats)
 {
 	const struct h264sw_enc *enc;
+
+	/* The counts so far. */
 	enc = (const struct h264sw_enc *)state;
 	*stats = enc->stats;
 }
@@ -371,13 +426,18 @@ enc_close(
 	void *state)
 {
 	struct h264sw_enc *enc;
+
+	/* Nothing to free. */
 	if (state == NULL)
 		return;
+
+	/* The encoder. */
 	enc = (struct h264sw_enc *)state;
 
 	/* The bands go first: their threads end before the planes they code into. */
 	h264enc_bands_close(enc);
 
+	/* The planes, the tables and the record. */
 	free(enc->cur_y);
 	free(enc->cur_u);
 	free(enc->cur_v);
@@ -412,6 +472,8 @@ code_fixed(
 	configured = enc->qp;
 	if ((flags & MEDIA_ENCODE_HIGH_QUALITY) != 0U && enc->qp > 8U)
 		enc->qp = 8U;
+
+	/* Each macroblock loaded as it is coded. */
 	error = h264enc_bands_encode(enc, picture, is_idr, 0);
 	enc->qp = configured;
 	if (error != 0)
@@ -450,6 +512,8 @@ code_rated(
 	changed = 0U;
 	for (index = 0U; index < enc->band_count; index++)
 		changed += enc->bands[index].changed;
+
+	/* A key picture changes every one. */
 	if (is_idr != 0)
 		changed = macroblocks;
 
@@ -460,6 +524,8 @@ code_rated(
 		expected = band->changed;
 		if (is_idr != 0)
 			expected = band->rows * enc->mb_w;
+
+		/* The share of this band's changed part. */
 		band->share = 0U;
 		if (changed > 0U)
 			band->share = budget * expected * 2U / changed;
@@ -468,6 +534,8 @@ code_rated(
 	/* A picture that hardly changed also brings coarse macroblocks up, with what its budget leaves. */
 	for (index = 0U; index < enc->band_count; index++)
 		enc->bands[index].quota = 0U;
+
+	/* No coarse one is coded again yet. */
 	if (is_idr == 0 && changed * H264ENC_STILL_PART < macroblocks)
 		share_again(enc, changed, budget);
 
@@ -483,6 +551,8 @@ code_rated(
 		written += enc->bands[index].written;
 		qp_sum += enc->bands[index].qp_sum;
 	}
+
+	/* What the rate control learns from the picture. */
 	h264enc_rate_done(&enc->rate, (uint64_t)enc->au_len * 8U, written, qp_sum);
 
 	/* Succeeded: the picture is coded and accounted. */
@@ -510,8 +580,12 @@ share_again(
 	coarse = 0U;
 	for (index = 0U; index < enc->band_count; index++)
 		coarse += enc->bands[index].coarse;
+
+	/* None is coarse. */
 	if (coarse == 0U)
 		return;
+
+	/* The room the budget has for them. */
 	spare = h264enc_rate_spare(&enc->rate, changed, budget);
 	if (spare > coarse)
 		spare = coarse;
@@ -547,12 +621,14 @@ build_parameter_sets(
 	size_t pps_sz;
 	uint32_t crop_r;
 	uint32_t crop_b;
+	uint32_t level;
 
 	/* Encodes SPS RBSP. */
 	h264enc_bits_init(&bw, tmp, sizeof(tmp));
 	h264enc_bits_put(&bw, 66U, 8U);
 	h264enc_bits_put(&bw, 0x40U, 8U);
-	h264enc_bits_put(&bw, choose_level(enc, config), 8U);
+	level = choose_level(enc, config);
+	h264enc_bits_put(&bw, level, 8U);
 	h264enc_bits_ue(&bw, 0U);
 	h264enc_bits_ue(&bw, 0U);
 	h264enc_bits_ue(&bw, 2U);
@@ -562,6 +638,8 @@ build_parameter_sets(
 	h264enc_bits_ue(&bw, enc->mb_h - 1U);
 	h264enc_bits_put(&bw, 1U, 1U);
 	h264enc_bits_put(&bw, 1U, 1U);
+
+	/* The picture cropped to its size from whole macroblocks. */
 	crop_r = (enc->mb_w * 16U - enc->width) / 2U;
 	crop_b = (enc->mb_h * 16U - enc->height) / 2U;
 	if (crop_r > 0U || crop_b > 0U) {
@@ -573,6 +651,7 @@ build_parameter_sets(
 	} else {
 		h264enc_bits_put(&bw, 0U, 1U);
 	}
+
 	/* Emits VUI with max_num_reorder_frames=0 for zero-reorder low-latency DPB. */
 	h264enc_bits_put(&bw, 1U, 1U);
 	h264enc_bits_put(&bw, 0U, 1U);
@@ -592,8 +671,12 @@ build_parameter_sets(
 	h264enc_bits_ue(&bw, 0U);
 	h264enc_bits_ue(&bw, 1U);
 	h264enc_bits_end(&bw);
+
+	/* A set that did not fit is refused. */
 	if (bw.overflow != 0)
 		return EINVAL;
+
+	/* The SPS as a NAL unit, first in the buffer. */
 	sps_sz = h264enc_nal(tmp, bw.size, 0x67U, enc->ps_buf, 256U);
 	if (sps_sz == 0U)
 		return EINVAL;
@@ -616,12 +699,18 @@ build_parameter_sets(
 	h264enc_bits_put(&bw, 0U, 1U);
 	h264enc_bits_put(&bw, 0U, 1U);
 	h264enc_bits_end(&bw);
+
+	/* Nor one of the PPS. */
 	if (bw.overflow != 0)
 		return EINVAL;
+
+	/* It lies after the SPS. */
 	pps_sz = h264enc_nal(tmp, bw.size, 0x68U, enc->ps_buf + sps_sz,
 				256U - sps_sz);
 	if (pps_sz == 0U)
 		return EINVAL;
+
+	/* Succeeded: both sets, one after the other. */
 	enc->ps_len = sps_sz + pps_sz;
 	return 0;
 }
