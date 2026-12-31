@@ -91,6 +91,9 @@ ZEFI_SOURCES := \
 	$(UEFI_LOADER)/text-view.c \
 	$(UEFI_LOADER)/menu-run.c \
 	$(UEFI_LOADER)/partitions.c \
+	$(UEFI_LOADER)/disks.c \
+	$(UEFI_LOADER)/disk-model.c \
+	$(UEFI_LOADER)/disk-directory.c \
 	$(UEFI_LOADER)/boot-entries.c \
 	$(UEFI_LOADER)/machine-facts.c \
 	$(UEFI_LOADER)/mem.c \
@@ -98,6 +101,12 @@ ZEFI_SOURCES := \
 	bootloader/common/boot-override.c \
 	bootloader/common/memory-map.c \
 	bootloader/common/ufs-read.c \
+	bootloader/common/ok-device.c \
+	bootloader/common/ok-forth.c \
+	bootloader/common/ok-forth-run.c \
+	bootloader/common/ok-line.c \
+	bootloader/common/ok-screen.c \
+	bootloader/common/ok-list.c \
 	bootloader/common/boot-choice.c \
 	bootloader/common/boot-config-edit.c \
 	bootloader/common/boot-list.c \
@@ -167,12 +176,21 @@ $(BUILD)/uefi/BOOTX64.EFI: $(BUILD)/uefi/bootx64.o \
 			   $(BUILD)/uefi/common-boot-config-edit.o \
 			   $(BUILD)/uefi/common-boot-list.o \
 			   $(BUILD)/uefi/common-ufs-read.o \
+			   $(BUILD)/uefi/common-ok-device.o \
+			   $(BUILD)/uefi/common-ok-forth.o \
+			   $(BUILD)/uefi/common-ok-forth-run.o \
+			   $(BUILD)/uefi/common-ok-line.o \
+			   $(BUILD)/uefi/common-ok-screen.o \
+			   $(BUILD)/uefi/common-ok-list.o \
 			   $(BUILD)/uefi/menu-keys.o \
 			   $(BUILD)/uefi/menu-wait.o \
 			   $(BUILD)/uefi/screen.o \
 			   $(BUILD)/uefi/text-view.o \
 			   $(BUILD)/uefi/menu-run.o \
 			   $(BUILD)/uefi/partitions.o \
+			   $(BUILD)/uefi/disks.o \
+			   $(BUILD)/uefi/disk-model.o \
+			   $(BUILD)/uefi/disk-directory.o \
 			   $(BUILD)/uefi/boot-entries.o \
 			   $(BUILD)/uefi/machine-facts.o \
 			   $(BUILD)/uefi/common-canvas.o \
@@ -218,6 +236,30 @@ $(BUILD)/uefi/common-logo-path.o: bootloader/common/logo-path.c
 	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
 
 $(BUILD)/uefi/common-ufs-read.o: bootloader/common/ufs-read.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/uefi/common-ok-device.o: bootloader/common/ok-device.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/uefi/common-ok-forth.o: bootloader/common/ok-forth.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/uefi/common-ok-forth-run.o: bootloader/common/ok-forth-run.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/uefi/common-ok-line.o: bootloader/common/ok-line.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/uefi/common-ok-screen.o: bootloader/common/ok-screen.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/uefi/common-ok-list.o: bootloader/common/ok-list.c
 	@mkdir -p $(dir $@)
 	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
 
@@ -310,6 +352,18 @@ $(BUILD)/uefi/menu-run.o: $(UEFI_LOADER)/menu-run.c
 	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
 
 $(BUILD)/uefi/partitions.o: $(UEFI_LOADER)/partitions.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
+
+$(BUILD)/uefi/disks.o: $(UEFI_LOADER)/disks.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
+
+$(BUILD)/uefi/disk-model.o: $(UEFI_LOADER)/disk-model.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
+
+$(BUILD)/uefi/disk-directory.o: $(UEFI_LOADER)/disk-directory.c
 	@mkdir -p $(dir $@)
 	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
 
