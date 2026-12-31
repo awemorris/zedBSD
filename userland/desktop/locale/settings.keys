@@ -51,6 +51,36 @@ msg	About
 msg	This computer and the version of {1}.
 # The search's header (search.c, a page of its own drawn by se_page_header).
 msg	Search Results
+# The names of the settings the search lists (search.c search_settings), drawn with kl_tr(result->setting).
+msg	Wi-Fi radio
+msg	Networks around
+msg	Network key
+msg	Disconnect
+msg	IP address
+msg	Netmask
+msg	MAC address
+msg	MTU
+msg	Bytes received and sent
+msg	Connection status
+msg	DNS servers
+msg	Network activity
+msg	Solid look
+msg	Window opacity
+msg	Desktop picture
+msg	Resolution
+msg	Scale
+msg	Disk usage
+msg	Natural scrolling
+msg	Touchpad speed
+msg	Touchpad acceleration
+msg	Touchpad scrolling
+msg	Key repeat rate
+msg	System version
+msg	Processor
+msg	Graphics
+msg	Screen
+msg	Computer name
+msg	Uptime
 # The input methods' choices on the Languages page (page-languages.c languages_choices).
 msg	Japanese
 msg	{1}'s input method: romaji to kana, converted a phrase at a time.
@@ -251,8 +281,8 @@ msg	This computer is out of storage.
 msg	This name is already used.
 msg	The request failed.
 msg	Files that could not be synced
-# The Security Keys page's summary (pages.c se_pages).
-msg	The PIN and the security keys you sign in with.
+# The Sign-in page's summary (pages.c se_pages).
+msg	How you sign in to this computer and unlock it.
 # What a pairing, a removal or a connection came to (page-bluetooth.c).
 msg	The device is paired.
 msg	The phone is paired.
@@ -336,10 +366,10 @@ msg	Remove User
 msg	Change
 # The password's and the sign-in methods' popups (page-users-password.c), the PIN's (page-users-pin.c) and a popup's steps (dialog.c).
 msg	Password
-msg	PIN (Software Security Key)
+msg	PIN
 msg	Security Key
-msg	Not set up: set a PIN on the Security Keys page.
-msg	No key registered: add one on the Security Keys page.
+msg	Not set up: set a PIN on the Sign-in page.
+msg	No key registered: add one on the Sign-in page.
 msg	The password or a security key must stay on.
 # Remote Desktop, Storage, the look's pages and the network displays.
 msg	Tokyo Morning
@@ -365,3 +395,9 @@ msg	Unplug the key, then plug it back in (or take it away from the reader and ho
 msg	PIN and touch
 msg	Touch only (no PIN)
 msg	No PIN, and no touch to unlock
+# The PIN card's refusals (page-users-pin.c soft_refusals), drawn with kl_tr(soft_refusals[i].message).
+msg	The security chip did not answer. Nothing was changed.
+msg	Another system has locked the security chip, so the Secure PIN cannot be used.
+msg	This security chip cannot hold a Secure PIN.
+msg	The security chip takes no new PIN for now, after too many wrong tries. Leave the computer on and try again later.
+msg	Your account is locked: it cannot have a PIN.

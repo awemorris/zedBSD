@@ -73,6 +73,9 @@
 /* The most items of the folder shown whose status one check reads, so that a check of a long folder stays short. */
 #define UI_CHECK_ITEMS		128U
 
+/* How long the loop sleeps at most while an operation's job is at work, in milliseconds, so that its progress is drawn. */
+#define UI_TASK_WAIT_MS		150
+
 /*
  * The gap between panels and their corner radius for the opaque look (index 0)
  * and the glass look (index 1).  Panels reach the window's outer edges so they
@@ -207,6 +210,11 @@ fm_app_init(
 	if (app->work == NULL)
 		return ENOMEM;
 
+	/* The thread of the operations, apart from the readings, so that a long copy takes none of theirs. */
+	app->operations = fm_work_open();
+	if (app->operations == NULL)
+		return ENOMEM;
+
 	/* The cloud sync daemon watcher (non-blocking if absent). */
 	(void)fm_cloud_begin(app);
 
@@ -258,9 +266,15 @@ fm_app_release(
 {
 	int index;
 
-	/* The operations, stopped and let go, the widgets' input, the hero's pictures, the thumbnails and what the preview read. */
-	fm_cloud_end(app);
+	/*
+	 * The operations, stopped, waited for and let go while the cloud drives
+	 * are still known, then the widgets' input, the hero's pictures, the
+	 * thumbnails and what the preview read.
+	 */
 	fm_actions_release(app);
+	fm_work_close(app->operations);
+	app->operations = NULL;
+	fm_cloud_end(app);
 	fm_extract_close(app);
 	fm_widgets_release(app);
 	if (app->hero_pending != 0)
@@ -856,16 +870,17 @@ fm_ui_message_typed(
 
 /*
  * Reports how long the main loop may sleep before the file manager has
- * work again: 0 while a thumbnail a free maker can take, an operation or
- * a search is waiting to move on, a short while when a search is about to
- * start or a child makes a picture, and -1 when nothing waits (only input
- * wakes it).
+ * work again: 0 while a thumbnail a free maker can take, an operation
+ * without a job or a search is waiting to move on, a short while when a
+ * search is about to start, a child makes a picture or an operation's job is
+ * at work, and -1 when nothing waits (only input wakes it).
  */
 int
 fm_ui_wait(
 	struct fm_app *app)
 {
 	const struct fm_tab *tab;
+	struct fm_work *running;
 	int busy;
 	int free_maker;
 	int done;
@@ -923,8 +938,36 @@ fm_ui_wait(
 	busy = fm_picture_busy();
 	if (busy != 0)
 		return 20;
-	if (app->task_count > 0)
-		return 0;
+
+	/* A look at names that ended waits to be taken, unless another question is open (then its answer comes first). */
+	if (app->collision_look != NULL && app->dialog == FM_DIALOG_NONE) {
+		done = fm_work_wait(app->collision_look, 0U);
+		if (done != 0)
+			return 0;
+	}
+
+	/* The first task looked at; one still waiting is looked at as soon as no task is held. */
+	for (index = 0; index < app->task_count; index++) {
+		if (app->tasks[index]->unlooked == 0)
+			break;
+		if (app->collision_task == NULL)
+			return 0;
+	}
+
+	/*
+	 * A task without a job goes on at once, and so does the end of one with a
+	 * job; a job still at work wakes the loop, which is looked at again a
+	 * little later at the latest (below).
+	 */
+	running = NULL;
+	if (index < app->task_count) {
+		running = app->tasks[index]->work;
+		if (running == NULL)
+			return 0;
+		done = fm_work_wait(running, 0U);
+		if (done != 0)
+			return 0;
+	}
 
 	/* The program extracting an archive: looked at again soon. */
 	if (app->extract.process != NULL)
@@ -945,8 +988,11 @@ fm_ui_wait(
 		return 50;
 
 	/* A drag waits for a folder to spring open, or scrolls at an edge. */
-	if (app->drag_wait_ms >= 0 && (app->drag != 0 || app->drop_active != 0))
+	if (app->drag_wait_ms >= 0 && (app->drag != 0 || app->drop_active != 0)) {
+		if (running != NULL && app->drag_wait_ms > UI_TASK_WAIT_MS)
+			return UI_TASK_WAIT_MS;
 		return app->drag_wait_ms;
+	}
 
 	/* A new removable device blinks: frames soon. */
 	busy = fm_devices_blinking(app);
@@ -961,6 +1007,10 @@ fm_ui_wait(
 		app->dirty = 1;
 		return 16;
 	}
+
+	/* A task's job is at work: its progress is drawn now and then. */
+	if (running != NULL)
+		return UI_TASK_WAIT_MS;
 
 	/* Nothing waits. */
 	return -1;

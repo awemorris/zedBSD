@@ -407,6 +407,9 @@ enum glsl_node_kind {
 /* A node of a long chain in a web page's shader that was checked before the node above it. */
 #define GLSL_NODE_PREPARED	0x2000U
 
+/* A switch that a continue inside it leaves for the loop around it. */
+#define GLSL_NODE_CONTINUED	0x4000U
+
 /*
  * A memory arena: the blocks one compile or one link allocates from, all
  * freed together.  An allocation that fails jumps to `failure`.
@@ -742,6 +745,14 @@ struct glsl_symbol {
 	/* A sampler parameter given an element of an array at a computed subscript: the subscript's id, and the array's length (0: none). */
 	uint32_t sampler_index;
 	unsigned sampler_count;
+
+	/*
+	 * A struct parameter whose argument holds samplers: the program's
+	 * uniform of the first of them (0: none), and whether a computed
+	 * subscript of an array of structs led to it.
+	 */
+	unsigned leaf;
+	unsigned leaf_computed;
 };
 
 /*
@@ -1270,6 +1281,9 @@ int glsl_type_equal(const struct glsl_type *left, const struct glsl_type *right)
 int glsl_type_numeric(const struct glsl_type *type);
 int glsl_type_contains_sampler(const struct glsl_type *type);
 unsigned glsl_type_sampler_units(const struct glsl_type *type);
+int glsl_type_has_data(const struct glsl_type *type);
+unsigned glsl_type_member(const struct glsl_type *type, unsigned field);
+unsigned glsl_type_leaves(const struct glsl_type *type);
 unsigned glsl_type_scalars(const struct glsl_type *type);
 unsigned glsl_type_locations(const struct glsl_type *type);
 void glsl_type_name(const struct glsl_type *type, char *out, size_t size);

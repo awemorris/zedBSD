@@ -15,11 +15,9 @@
  * type from the arguments.  The arguments are walked in passes, one to learn
  * their count, stage and shapes, and one to take each as the type decided, so
  * that nothing descends into an argument.
- *
- * A call with an argument that is not worked out yet is not judged, and is not
- * worked out either.
  */
 
+#include "wgsl/builtin.h"
 #include "wgsl/check-internal.h"
 
 #include <errno.h>
@@ -49,7 +47,6 @@ struct construct_arguments {
 	uint32_t first;		/* the node of the first argument, or 0 */
 	uint32_t count;		/* how many there are */
 	uint32_t stage;		/* the latest of their stages; a constant when there are none */
-	int unknown;		/* whether one of them is not worked out yet */
 };
 
 /* What a type is made of, as a constructor sees a scalar, a vector or a matrix. */
@@ -78,6 +75,7 @@ static int construct_kind(struct wgsl_checker *checker, const struct construct_a
 static int construct_inferred_vector(struct wgsl_checker *checker, uint32_t node, const struct construct_arguments *arguments, uint32_t size);
 static int construct_inferred_matrix(struct wgsl_checker *checker, uint32_t node, const struct construct_arguments *arguments, uint32_t columns, uint32_t rows);
 static int construct_inferred_array(struct wgsl_checker *checker, uint32_t node, const struct construct_arguments *arguments);
+static int construct_element_type(struct wgsl_checker *checker, uint32_t argument, uint32_t *type);
 static uint32_t construct_leaf(const struct wgsl_checker *checker, uint32_t type);
 static int construct_same_shape(const struct wgsl_checker *checker, uint32_t first, uint32_t second);
 static int construct_retype(struct wgsl_checker *checker, uint32_t node, uint32_t type, uint32_t kind, uint32_t *made);
@@ -97,12 +95,8 @@ wgsl_construct_typed(
 	uint32_t callee;
 	int status;
 
-	/* An argument that is not worked out leaves the whole unjudged. */
+	/* The arguments are counted first. */
 	construct_gather(checker, node, &arguments);
-	if (arguments.unknown != 0) {
-		wgsl_expression_give(checker, node, 0U, WGSL_STAGE_UNKNOWN, 0U);
-		return 0;
-	}
 
 	/* Only a constructible type has values of its own. */
 	callee = checker->checked->module->nodes[node].a;
@@ -162,14 +156,8 @@ wgsl_construct_inferred(
 	uint32_t index;
 	int status;
 
-	/* An argument that is not worked out leaves the whole unjudged. */
-	construct_gather(checker, node, &arguments);
-	if (arguments.unknown != 0) {
-		wgsl_expression_give(checker, node, 0U, WGSL_STAGE_UNKNOWN, 0U);
-		return 0;
-	}
-
 	/* Every argument is a value. */
+	construct_gather(checker, node, &arguments);
 	status = construct_load(checker, &arguments);
 	if (status != 0)
 		return status;
@@ -206,15 +194,12 @@ construct_gather(
 	arguments->first = nodes[node].b;
 	arguments->count = 0;
 	arguments->stage = WGSL_STAGE_CONST;
-	arguments->unknown = 0;
 
 	/* The stages are in the order in which the values become known. */
 	for (argument = arguments->first; argument != 0U; argument = nodes[argument].next) {
 		arguments->count++;
 		stage = checker->checked->node_stages[argument];
-		if (stage == WGSL_STAGE_UNKNOWN)
-			arguments->unknown = 1;
-		else if (stage > arguments->stage)
+		if (stage > arguments->stage)
 			arguments->stage = stage;
 	}
 }
@@ -1035,13 +1020,13 @@ construct_inferred_array(
 	}
 
 	/* The first argument gives the shape; every argument has it and adds its scalar kind. */
-	status = wgsl_expression_value(checker, arguments->first, &base);
+	status = construct_element_type(checker, arguments->first, &base);
 	if (status != 0)
 		return status;
 	wgsl_share_begin(&share, CONSTRUCT_SCALARS);
 	nodes = checker->checked->module->nodes;
 	for (argument = arguments->first; argument != 0U; argument = nodes[argument].next) {
-		status = wgsl_expression_value(checker, argument, &type);
+		status = construct_element_type(checker, argument, &type);
 		if (status != 0)
 			return status;
 		same = construct_same_shape(checker, base, type);
@@ -1081,6 +1066,36 @@ construct_inferred_array(
 		return status;
 
 	/* Succeeded: the array. */
+	return 0;
+}
+
+/*
+ * Gives the type of an argument as an element of an array takes it: an abstract
+ * structure that a built-in function gives is that of f32 and i32.
+ */
+static int
+construct_element_type(
+	struct wgsl_checker *checker,
+	uint32_t argument,
+	uint32_t *type)
+{
+	const struct wgsl_type *found;
+	int status;
+
+	/* The argument is loaded. */
+	status = wgsl_expression_value(checker, argument, type);
+	if (status != 0)
+		return status;
+
+	/* Only a structure that a function gives is changed. */
+	found = wgsl_type_at(&checker->checked->types, *type);
+	if (found->kind != WGSL_TYPE_STRUCT || found->count < WGSL_BUILTIN_RESULT_NAME)
+		return 0;
+	status = wgsl_expression_concrete(checker, argument, *type, type);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the concrete structure. */
 	return 0;
 }
 

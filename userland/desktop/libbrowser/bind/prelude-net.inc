@@ -21,7 +21,8 @@ static const char prelude_net_source_0[] =
 	"// decodeText(buffer, label, sniff) reads bytes in the encoding a label names (sniff 1: an HTML meta prescan, 2: an XML\n"
 	"// declaration, when the label names none) as [text, encodingNumber], integrityMatches(metadata, buffer) tells whether bytes\n"
 	"// match integrity metadata, and\n"
-	"// parseDocument(text, type, unsafe, url, mime, encodingNumber) makes the document of a response (null when the XML is not well formed).\n"
+	"// parseDocument(text, type, unsafe, url, mime, encodingNumber) makes the document of a response (null when the XML is not well formed),\n"
+	"// and setWasmSource(function) keeps the function(source, done, failed) that reads a response for WebAssembly's streaming forms.\n"
 	"// The native send drops the forbidden request-headers of Fetch from a script's lines and adds the Referer (the host adds the Origin).\n"
 	"// tools/gen-prelude.py makes bind/prelude-net.inc from this file.\n"
 	"(function (native, g) {\n"
@@ -133,7 +134,7 @@ static const char prelude_net_source_0[] =
 	"      });\n"
 	"    });\n"
 	"  }\n"
-	"  var STATUS_TEXT = { 200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 206: 'Partial Content', 301: 'Moved Permanently',\n"
+	"  var STATUS_TEXT = { 200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 205: 'Reset Content', 206: 'Partial Content', 301: 'Moved Permanently',\n"
 	"    302: 'Found', 303: 'See Other', 304: 'Not Modified', 307: 'Temporary Redirect', 308: 'Permanent Redirect', 400: 'Bad Request',\n"
 	"    401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed', 408: 'Request Timeout', 409: 'Conflict',\n"
 	"    410: 'Gone', 413: 'Payload Too Large', 429: 'Too Many Requests', 500: 'Internal Server Error', 501: 'Not Implemented',\n"
@@ -224,9 +225,9 @@ static const char prelude_net_source_0[] =
 	"      get ignoreBOM() { return false; }\n"
 	"      decode(input) {\n"
 	"        var b;\n"
-	"        if (input === undefined) return '';\n"
-	"        b = input instanceof ArrayBuffer ? new Uint8Array(input) : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);\n";
+	"        if (input === undefined) return '';\n";
 static const char prelude_net_source_1[] =
+	"        b = input instanceof ArrayBuffer ? new Uint8Array(input) : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);\n"
 	"        if (b.length >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) b = b.subarray(3);\n"
 	"        return utf8Decode(b);\n"
 	"      }\n"
@@ -528,10 +529,10 @@ static const char prelude_net_source_1[] =
 	"  var SAFE_UINT8_ARRAY = Uint8Array, DATE_NOW = Date.now, OBJECT_CREATE = Object.create;\n"
 	"  var WEAK_SET_HAS, WEAK_SET_ADD, SAFE_WEAK_SET = WeakSet;\n"
 	"  WEAK_SET_HAS = UNCURRY(WeakSet.prototype.has);\n"
-	"  WEAK_SET_ADD = UNCURRY(WeakSet.prototype.add);\n"
-	"  var FORM_ELEMENTS = getterOf(g.HTMLFormElement, 'elements'), COLLECTION_LENGTH = getterOf(g.HTMLCollection, 'length');\n"
-	"  var NAMESPACE_URI = getterOf(g.Element, 'namespaceURI'), LOCAL_NAME = getterOf(g.Element, 'localName');\n";
+	"  WEAK_SET_ADD = UNCURRY(WeakSet.prototype.add);\n";
 static const char prelude_net_source_2[] =
+	"  var FORM_ELEMENTS = getterOf(g.HTMLFormElement, 'elements'), COLLECTION_LENGTH = getterOf(g.HTMLCollection, 'length');\n"
+	"  var NAMESPACE_URI = getterOf(g.Element, 'namespaceURI'), LOCAL_NAME = getterOf(g.Element, 'localName');\n"
 	"  var GET_ATTRIBUTE = methodOf(g.Element, 'getAttribute'), HAS_ATTRIBUTE = methodOf(g.Element, 'hasAttribute');\n"
 	"  var ELEMENT_MATCHES = methodOf(g.Element, 'matches');\n"
 	"  var PARENT_ELEMENT = getterOf(g.Node, 'parentElement'), COMPARE_POSITION = methodOf(g.Node, 'compareDocumentPosition');\n"
@@ -799,12 +800,12 @@ static const char prelude_net_source_2[] =
 	"    fd.forEach(function (v, k) { p.append(k, typeof v === 'string' ? v : v.name); });\n"
 	"    return p.toString();\n"
 	"  }\n"
-	"\n"
+	"\n";
+static const char prelude_net_source_3[] =
 	"  // ---- The body of a Request or a Response: its source (null, a string or a Uint8Array), and its Content-Type when none was given\n"
 	"  function extractBody(body) {\n"
 	"    var boundary;\n"
-	"    if (body === undefined || body === null) return { src: null, type: null };\n";
-static const char prelude_net_source_3[] =
+	"    if (body === undefined || body === null) return { src: null, type: null };\n"
 	"    if (typeof body === 'string') return { src: body, type: 'text/plain;charset=UTF-8' };\n"
 	"    if (g.URLSearchParams && body instanceof g.URLSearchParams) return { src: body.toString(), type: 'application/x-www-form-urlencoded;charset=UTF-8' };\n"
 	"    if (body instanceof FormData) {\n"
@@ -862,6 +863,7 @@ static const char prelude_net_source_3[] =
 	"  }\n"
 	"  // Whether the signal of the fetch a body came from was aborted, and its reason: a response shares it with its clones.\n"
 	"  function newAbort() { return { __proto__: null, aborted: false, reason: undefined }; }\n"
+	"  // The members that read a body, put on C's prototype; returns the function that takes the body of an object of C's.\n"
 	"  function bodyMixin(C) {\n"
 	"    var P = C.prototype;\n"
 	"    // The byte stream of a body: one chunk (the whole body) when it is first read, then the end.  Nothing is pulled before a read.\n"
@@ -952,13 +954,17 @@ static const char prelude_net_source_3[] =
 	"        return fd;\n"
 	"      });\n"
 	"    });\n"
+	"    return consume;\n"
 	"  }\n"
 	"\n"
 	"  // ---- Response\n"
+	"  // The Response objects made here (a brand the page cannot give another object).\n"
+	"  var RESPONSES = new SAFE_WEAK_SET();\n"
 	"  class Response {\n"
 	"    constructor(body = undefined, init) {\n"
 	"      var b, stream = null, status, statusText, headers;\n"
 	"      BRAND_PLATFORM(this, 'Response');\n"
+	"      WEAK_SET_ADD(RESPONSES, this);\n"
 	"      if (STREAMS && STREAMS.is(body)) {\n"
 	"        if (STREAMS.unusable(body)) throw new SAFE_TYPE_ERROR(\"Failed to construct 'Response': Response body object should not be disturbed or locked\");\n"
 	"        stream = body;\n"
@@ -999,7 +1005,8 @@ static const char prelude_net_source_3[] =
 	"    clone() {\n"
 	"      var r, branches;\n"
 	"      if (this._used || (this._stream && (this._stream.locked || this._stream._disturbed))) throw new TypeError(\"Failed to execute 'clone' on 'Response': Response body is already used\");\n"
-	"      r = new Response(null, { __proto__: null, status: this._status === 0 ? 200 : this._status, statusText: this._statusText, headers: this._headers });\n"
+	"      // The status is put in afterwards: one from the network may be outside what the constructor takes.\n"
+	"      r = new Response(null, { __proto__: null, status: 200, statusText: this._statusText, headers: this._headers });\n"
 	"      this._cloned = r._cloned = true;\n"
 	"      r._headers._guard = this._headers._guard;\n"
 	"      r._abort = this._abort;\n"
@@ -1031,10 +1038,30 @@ static const char prelude_net_source_3[] =
 	"      return r;\n"
 	"    }\n"
 	"  }\n"
-	"  bodyMixin(Response);\n"
+	"  var consumeResponse = bodyMixin(Response);\n"
+	"  var HEADERS_GET = UNCURRY(Headers.prototype.get);\n"
 	"  tag(Response, 'Response');\n"
 	"  def(g, 'Response', Response);\n"
 	"  def(g, 'Headers', Headers);\n"
+	"\n"
+	"  // The bytes of the response a script gives to WebAssembly.compileStreaming or instantiateStreaming: done(bytes, or null for no\n"
+	"  // body) or failed(reason) is called once.  The response is read through its own fields, whatever a page put over its members.\n"
+	"  native.setWasmSource(function (source, done, failed) {\n"
+	"    var WHERE = \"Failed to execute 'compile' on 'WebAssembly': \";\n"
+	"    var bytes = PROMISE_THEN(PROMISE_RESOLVE(source), function (response) {\n"
+	"      var type;\n"
+	"      if (response === null || typeof response !== 'object' || !WEAK_SET_HAS(RESPONSES, response))\n"
+	"        throw new SAFE_TYPE_ERROR(WHERE + 'An argument must be provided, which must be a Response or Promise<Response> object');\n"
+	"      if (response._status < 200 || response._status > 299) throw new SAFE_TYPE_ERROR(WHERE + 'HTTP status code is not ok');\n"
+	"      type = HEADERS_GET(response._headers, 'content-type');\n"
+	"      if (type === null || lower(trimHTTP(type)) !== 'application/wasm')\n"
+	"        throw new SAFE_TYPE_ERROR(WHERE + \"Incorrect response MIME type. Expected 'application/wasm'.\");\n"
+	"      if (response._used || (response._stream && (response._stream.locked || response._stream._disturbed)))\n"
+	"        throw new SAFE_TYPE_ERROR(WHERE + 'Cannot compile WebAssembly.Module from an already read Response');\n"
+	"      return PROMISE_THEN(consumeResponse(response), function (src) { return typeof src === 'string' ? utf8Encode(src) : src; });\n"
+	"    });\n"
+	"    PROMISE_THEN(bytes, done, failed);\n"
+	"  });\n"
 	"\n"
 	"  // ---- Request\n"
 	"  var METHODS = { __proto__: null, DELETE: 1, GET: 1, HEAD: 1, OPTIONS: 1, POST: 1, PUT: 1 };\n"
@@ -1061,7 +1088,8 @@ static const char prelude_net_source_3[] =
 	"          givenReferrer, givenReferrerPolicy, givenSignal, baseSignal;\n"
 	"      if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The provided value is not of type 'RequestInit'.\");\n"
 	"      if (init === undefined || init === null) init = { __proto__: null };\n"
-	"      BRAND_PLATFORM(this, 'Request');\n"
+	"      BRAND_PLATFORM(this, 'Request');\n";
+static const char prelude_net_source_4[] =
 	"      hidden(this, '_url', absoluteURL(src ? src._url : SAFE_STRING(input), apiBase()));\n"
 	"      hidden(this, '_blob', REGEXP_TEST(/^blob:/i, this._url) ? (src ? src._blob : native.objectUrlRecord(this._url)) : null);\n"
 	"      // The members are read once each, in the order a dictionary is converted (that of their names), and a string is made of\n"
@@ -1093,8 +1121,7 @@ static const char prelude_net_source_3[] =
 	"      if (givenReferrerPolicy !== undefined) givenReferrerPolicy = SAFE_STRING(givenReferrerPolicy);\n"
 	"      givenSignal = init.signal;\n"
 	"      method = givenMethod !== undefined ? givenMethod : (src ? SAFE_STRING(src._method) : 'GET');\n"
-	"      if (METHODS[STRING_UPPER(method)]) method = STRING_UPPER(method);\n";
-static const char prelude_net_source_4[] =
+	"      if (METHODS[STRING_UPPER(method)]) method = STRING_UPPER(method);\n"
 	"      if (!REGEXP_TEST(/^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/, method)) throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': '\" + method + \"' is not a valid HTTP method.\");\n"
 	"      if (REGEXP_TEST(/^(connect|trace|track)$/i, method)) throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': '\" + method + \"' HTTP method is unsupported.\");\n"
 	"      if (givenMode !== undefined && (!oneOf(MODES, givenMode) || givenMode === 'navigate'))\n"
@@ -1286,7 +1313,8 @@ static const char prelude_net_source_4[] =
 	"      function hasBody(status) { return !(status === 204 || status === 205 || status === 304 || request._method === 'HEAD'); }\n"
 	"      // The Response of a status, final URL, header lines and type (not opaque), with no body yet.\n"
 	"      function makeResponse(status, finalUrl, lines, type) {\n"
-	"        var r = new Response(null, { __proto__: null, status: status < 200 ? 200 : status, headers: new Headers() });\n"
+	"        // The status is put in below: a server may send one outside what the constructor takes, 600 and more.\n"
+	"        var r = new Response(null, { __proto__: null, status: 200, headers: new Headers() });\n"
 	"        r._status = status;\n"
 	"        r._statusText = STATUS_TEXT[status] || '';\n"
 	"        r._headers = parseHeaderLines(lines);\n"
@@ -1303,7 +1331,8 @@ static const char prelude_net_source_4[] =
 	"      // response comes out once the whole body has been judged.\n"
 	"      try { id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer, type) {\n"
 	"        if (finished) return;\n"
-	"        finished = true;\n"
+	"        finished = true;\n";
+static const char prelude_net_source_5[] =
 	"        release();\n"
 	"        // The response was resolved at its head: its body ends (or fails) now.\n"
 	"        if (headed) {\n"
@@ -1341,8 +1370,7 @@ static const char prelude_net_source_4[] =
 	"        response = makeResponse(status, finalUrl, lines, type);\n"
 	"        if (hasBody(status)) { response._body = new Uint8Array(buffer); response._owned = true; }\n"
 	"        if (signal && onabort && response._body === null) EVENT_TARGET_REMOVE(signal, 'abort', onabort);\n"
-	"        resolve(response);\n";
-static const char prelude_net_source_5[] =
+	"        resolve(response);\n"
 	"      }, request._credentials, request._mode, request._referrer, request._referrerPolicy, request._redirect, request._cache, request._integrity !== '' ? undefined : function (kind, a, b, c, d) {\n"
 	"        if (finished) return;\n"
 	"        // The head: the response is out, its body still coming.\n"
@@ -1647,7 +1675,8 @@ static const char prelude_net_source_5[] =
 	"      else if (id !== undefined) native.cancel(id);\n"
 	"    }\n"
 	"    function EventSource(url) {\n"
-	"      var self, s, init, text, address, protocol;\n"
+	"      var self, s, init, text, address, protocol;\n";
+static const char prelude_net_source_6[] =
 	"      if (new.target === undefined) throw new SAFE_TYPE_ERROR(WHERE + \"Please use the 'new' operator, this DOM object constructor cannot be called as a function.\");\n"
 	"      if (arguments.length < 1) throw new SAFE_TYPE_ERROR(WHERE + '1 argument required, but only 0 present.');\n"
 	"      text = SAFE_STRING(url);\n"
@@ -1681,8 +1710,7 @@ static const char prelude_net_source_5[] =
 	"      OBJECT_DEFINE_PROPERTY(proto, name, { __proto__: null, value: i, enumerable: true });\n"
 	"    });\n"
 	"    def(proto, 'close', { close() {\n"
-	"      var s = stateOf(this);\n";
-static const char prelude_net_source_6[] =
+	"      var s = stateOf(this);\n"
 	"      if (s.state === CLOSED) return;\n"
 	"      setClosed(s);\n"
 	"      stop(s);\n"
@@ -1943,7 +1971,8 @@ static const char prelude_net_source_6[] =
 	"    var at = bytes.length - 1, back = 0, lead, need;\n"
 	"    while (at >= 0 && back < 3 && (bytes[at] & 0xC0) === 0x80) { at--; back++; }\n"
 	"    if (at < 0) return bytes;\n"
-	"    lead = bytes[at];\n"
+	"    lead = bytes[at];\n";
+static const char prelude_net_source_7[] =
 	"    need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;\n"
 	"    return need > back + 1 ? bytes.subarray(0, at) : bytes;\n"
 	"  }\n"
@@ -1985,8 +2014,7 @@ static const char prelude_net_source_6[] =
 	"  var READER_EVENTS = ['loadstart', 'progress', 'load', 'abort', 'error', 'loadend'];\n"
 	"  class FileReader extends EventTarget {\n"
 	"    constructor() {\n"
-	"      super();\n";
-static const char prelude_net_source_7[] =
+	"      super();\n"
 	"      hidden(this, '_state', 0); hidden(this, '_result', null); hidden(this, '_error', null); hidden(this, '_run', 0);\n"
 	"    }\n"
 	"    get readyState() { return this._state; }\n"
@@ -2236,7 +2264,8 @@ static const char prelude_net_source_7[] =
 	"      }\n"
 	"      for (i = 1; i < n; i++) {\n"
 	"        p = copy[i];\n"
-	"        key = keys[i];\n"
+	"        key = keys[i];\n";
+static const char prelude_net_source_8[] =
 	"        for (j = i - 1; j >= 0 && keys[j] > key; j--) {\n"
 	"          copy[j + 1] = copy[j];\n"
 	"          keys[j + 1] = keys[j];\n"
@@ -2287,8 +2316,7 @@ static const char prelude_net_source_7[] =
 	"      this._status = status;\n"
 	"      this._statusText = STATUS_TEXT[status] || '';\n"
 	"      this._responseHeaders = parseHeaderLines(lines);\n"
-	"      this._responseUrl = finalUrl;\n";
-static const char prelude_net_source_8[] =
+	"      this._responseUrl = finalUrl;\n"
 	"      if (/^data:/i.test(this._url) && !this._responseHeaders.has('content-type'))\n"
 	"        this._responseHeaders.set('content-type', dataUrlType(this._url));\n"
 	"      length = this._responseHeaders.get('content-length');\n"

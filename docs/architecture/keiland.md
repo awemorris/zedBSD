@@ -2668,7 +2668,8 @@ passkey uses the same routine as the console `login`
 
 1. Look the account up in `/etc/passwd`, then its hash in `/etc/shadow`
    (readable only by root).
-2. A hash starting with `!` or `*` is a locked account and takes no password.
+2. A hash starting with `!` or `*` is a locked account and takes no password
+   (`*passkey`, an account without a password, takes none either).
    An empty hash takes only an empty password.
 3. Otherwise hash the password with `crypt()` and the stored salt (SHA-512
    crypt), and compare.
@@ -2696,12 +2697,12 @@ signing in, and two others:
 | `STYLES` | The ways the session user can unlock now, as the greeter's `STYLES`. |
 | `KEYOWNER` | As the greeter's, for the session user's keys only. |
 | `CANCEL` | Stop a security key attempt under way. |
-| `ENROLLED` | The session user's PIN and security keys, without secrets (Settings' Users and Security Keys pages). |
+| `ENROLLED` | The session user's PIN and security keys, without secrets (Settings' Users and Sign-in pages). |
 | `ENROLL pin` / `ENROLL fido2 label`, then the current password and the new PIN or the key's PIN on the next lines | Set the PIN or register a security key for the session user. |
 | `REMOVE pin` / `REMOVE fido2 id`, then the current password on the next line | Remove the PIN or a security key of the session user. |
 | `SETOPTIONS key-pin key-touch` (each 0 or 1), then the current password on the next line | Choose whether a sign-in with a key asks the key's PIN, and an unlock its touch. |
 | `SETMETHODS methods` (`password,pin,fido2` or part of it), then the current password on the next line | Choose the sign-in methods of the login and lock screens. |
-| `CHANGE origin what`, `CONFIRM id style`, `GIVE id pin\|account`, `CHANGE CANCEL` | A change of the PIN that sessiond keeps and has confirmed. `sessiond` answers these; the compositor does not send them yet, so the change is **not implemented yet** ([Changing the PIN from the desktop](security.md#changing-the-pin-from-the-desktop-not-implemented-yet)). |
+| `CHANGE origin what`, `CONFIRM id style`, `GIVE id pin\|account`, `CHANGE CANCEL` | A change of the PIN that sessiond keeps and has confirmed ([Changing the PIN from the desktop](security.md#changing-the-pin-from-the-desktop)). |
 | `KEYINFO` | What key is there: `KEYINFO count=N`, and for one key its name, whether it has a PIN, the tries left and the PIN's fewest characters. |
 | `KEYPIN set`, then the new PIN on the next line / `KEYPIN change`, then the key's PIN and the new one | Set or change the key's own PIN. |
 | `KEYRESET`, then the current password on the next line | Reset the key: `REPLUG` while it is to be plugged in again, `TOUCH`, then `OK removed=N`. |
@@ -2716,9 +2717,10 @@ socket that another process could connect to exists.
 The lock screen is drawn by the user's own compositor, which runs as the user.
 It sends what the user typed to sessiond with `UNLOCK`, so the compositor
 never sees a password hash, a PIN hash or a key's stored public key. Settings'
-Security Keys page sets the PIN and registers security keys through the
-compositor's system extension, which passes the request to sessiond on the same
-control socket.
+Sign-in page changes the PIN and registers security keys through the
+compositor's system extension, which passes the requests to sessiond on the
+same control socket; for the PIN, Settings sends no secret
+([Changing the PIN from the desktop](security.md#changing-the-pin-from-the-desktop)).
 
 The desktop's on-screen keyboard does not open on the login screen and the lock
 screen; they have a keypad of their own under the field (`lock-keypad.c`). It
@@ -2750,6 +2752,27 @@ the window shows "Loading..." after 300 ms and, after ten seconds, that it is
 still waiting. A mount whose server does not answer is told apart from a folder
 that cannot be opened. A folder already shown keeps its old items until the new
 reading is complete, and the desktop never shows a reading part way.
+
+A copy, a move, a removal or a move to the Trash is planned and carried out on
+one more thread, in a pool of its own, so that a long operation takes none of
+the readings' threads (`task-run.c`). One operation runs at a time, in the order
+asked. While its thread works, only that thread touches the operation; the
+window draws the progress the thread copies out under the pool's lock, and a
+press of the cancel button asks it to stop, which it does once the file system
+call it is in returns. Closing the window stops every operation and waits, so
+that an item being replaced is put back before the program ends. What undo needs
+to know from the file system (whether a copy has a Trash to be moved to) is asked
+by that thread too.
+
+## What a drop does in Files
+
+A drop without a key held moves the items within a file system and copies them
+to another one. The window decides as far as the names of the mounts tell
+(`fm_mounts_same`): different mounts, one of them a server's, make a copy.
+Where they do not tell, or one mount holds both paths, the drop asks for
+`FM_TASK_DROP`: a move whose plan first compares the file system of the first
+item with that of the folder, through a link too, and turns into a copy when
+they differ. The log and the Undo history name what the operation became.
 
 ## Files and cloud storage badges
 

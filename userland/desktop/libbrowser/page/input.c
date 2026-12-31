@@ -565,12 +565,16 @@ page_key_event(
 	int differs;
 	int error;
 
+	/* The default action of a key pressed can tell a key held down from a new press. */
+	*canceled = 0;
+	differs = strcmp(type, "keydown");
+	if (differs == 0)
+		page->key_repeated = key->repeat;
+
 	/*
 	 * A key pressed takes the focus back from the mouse, and the focused element shows it, before the listeners hear of
 	 * the key; a shortcut of Control, Alt or Meta does neither.
 	 */
-	*canceled = 0;
-	differs = strcmp(type, "keydown");
 	chord = input_key_chord(key);
 	if (differs == 0 && !chord) {
 		page->focus_from_mouse = 0;

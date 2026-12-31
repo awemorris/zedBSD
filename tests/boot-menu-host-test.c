@@ -8,7 +8,7 @@
 /*
  * Host test of the boot menu's state (bootloader/common/boot-menu.c,
  * boot-menu-config.c, boot-menu-edits.c, boot-menu-options.c,
- * boot-menu-recovery.c and boot-menu-cli.c), linked with the configuration editor, the loader's two
+ * boot-menu-recovery.c, boot-menu-cli.c and boot-menu-env.c), linked with the configuration editor, the loader's two
  * parsers and the list of kernels and images.
  *
  * Every screen is written out as a block of text and compared with a block
@@ -21,7 +21,9 @@
  */
 
 #include "../bootloader/common/boot-menu.h"
+#include "../bootloader/common/boot-menu-ok.h"
 #include "../bootloader/common/boot-override.h"
+#include "../bootloader/common/start-screen.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -101,6 +103,11 @@ static struct zbl_config saved_config;
 static struct zbl_config before_config;
 static struct zbl_menu menu;
 
+/* The command line's storage and the rows it starts with. */
+static struct zbl_ok ok_storage;
+static struct zbl_start_screen start_rows;
+static struct zbl_start_screen banner_rows;
+
 /* The room the checks use. */
 static struct zbl_config_workspace workspace;
 static char screen_text[SCREEN_SIZE];
@@ -135,6 +142,7 @@ static void test_warnings(void);
 static void test_unmade(void);
 static void test_before(void);
 static void test_seconds(void);
+static void test_started(void);
 static void test_list_states(void);
 static void test_bounds(void);
 static uint32_t random_number(uint32_t bound);
@@ -164,14 +172,25 @@ static void test_long_line(void);
 static void expect_text_of(const char *what, const struct zbl_config *config, const char *wanted);
 static void expect_special(const char *name, const char *wanted);
 static void open_recovery(void);
+static void rows_make(void);
 static void open_cli(void);
+static void open_prompt(void);
 static enum zbl_menu_action command(const char *line);
+static const struct zbl_ok_row *kept_row(unsigned index);
+static const char *folded(const char *text, unsigned width);
+static const char *output_after(const char *line);
 static enum zbl_menu_action expect_output(const char *line, const char *wanted);
+static void expect_text_end(const char *wanted, const char *got);
+static struct zbl_ok_view view_row(unsigned index);
+static const char *view_text(void);
+static const char *bottom_row(void);
 static void test_recovery(void);
 static void test_failed(void);
 static void test_cli(void);
-static void test_cli_many(void);
-static void test_cli_room(void);
+static void test_cli_commands(void);
+static void test_cli_names(void);
+static void test_cli_pages(void);
+static void test_cli_boot(void);
 static void test_cli_equals_screens(void);
 static void test_list_once(void);
 static void test_others(void);
@@ -190,6 +209,7 @@ main(void)
 	test_unmade();
 	test_before();
 	test_seconds();
+	test_started();
 	test_list_states();
 	test_bounds();
 	test_options_screen();
@@ -207,8 +227,10 @@ main(void)
 	test_recovery();
 	test_failed();
 	test_cli();
-	test_cli_many();
-	test_cli_room();
+	test_cli_commands();
+	test_cli_names();
+	test_cli_pages();
+	test_cli_boot();
 	test_cli_equals_screens();
 	test_list_once();
 	test_others();
@@ -337,6 +359,11 @@ machine_reset(const char *saved)
 	machine.year = 2026;
 	machine.may_save = 1;
 	machine.may_open_firmware = 1;
+	rows_make();
+	machine.boot_partition = 1;
+	machine.ok = &ok_storage;
+	machine.start = &start_rows;
+	machine.banner = &banner_rows;
 	if (saved != NULL) {
 		expect(zbl_config_load(&saved_config, saved, strlen(saved)) == ZBL_CONFIG_OK, "load saved");
 		machine.saved = &saved_config;
@@ -489,7 +516,7 @@ screen(void)
 		APPEND("space: %s\n", page.space);
 	if (strcmp(page.enter, "choose") != 0)
 		APPEND("enter: %s\n", page.enter);
-	if (page.console)
+	if (zbl_menu_console(&menu))
 		APPEND("console\n");
 #undef APPEND
 	return screen_text;
@@ -695,8 +722,6 @@ test_mock_screens(void)
 	expect_text("cli", screen(),
 		    "# Command line\n"
 		    "sub: Everything the menu does, typed.\n"
-		    "  | zedBSD boot loader. Type help for the commands.\n"
-		    ">  _> _\n"
 		    "enter: run\n"
 		    "console\n");
 	press(ZBL_MENU_KEY_ESCAPE);
@@ -1552,6 +1577,59 @@ test_seconds(void)
 		expect(zbl_menu_second(&menu) == ZBL_MENU_NONE, "nothing saved");
 }
 
+/* Settings of one start: what an unchanged menu starts, and nothing else. */
+static void
+test_started(void)
+{
+	static const char once[] = "kernel=vmunix-UAT-34\nrootpart=PARTUUID=" ROOT_GUID "\n";
+	static struct zbl_config once_config;
+	struct zbl_menu_page page;
+	struct zbl_menu_row row;
+	unsigned call;
+
+	expect(zbl_config_load(&once_config, once, strlen(once)) == ZBL_CONFIG_OK, "load once");
+	for (call = 0; call < 2; call++) {
+		/* With saved settings, and with none. */
+		machine_reset(call == 0 ? PARTITION_CFG : NULL);
+		add_example();
+		machine.started = &once_config;
+		start();
+		zbl_menu_row(&menu, 0, &row);
+		expect(!row.off, "Start zedBSD can be taken");
+		expect(press(ZBL_MENU_KEY_ENTER) == ZBL_MENU_BOOT, "Start zedBSD boots");
+		expect(zbl_menu_result(&menu) == &once_config, "the settings of one start");
+		expect(menu.base.size == (call == 0 ? strlen(PARTITION_CFG) : 0U), "the base is the saved text");
+		expect(menu.saved_good == (call == 0), "what is saved is judged by itself");
+
+		/* The countdown goes to the same settings. */
+		start();
+		while (menu.seconds > 1U)
+			zbl_menu_second(&menu);
+		expect(zbl_menu_second(&menu) == ZBL_MENU_BOOT, "the sixtieth second boots");
+		expect(zbl_menu_result(&menu) == &once_config, "the settings of one start after the wait");
+	}
+
+	/* An untouched failure restarts the machine when asked to; a key ends that for good. */
+	for (call = 0; call < 2; call++) {
+		start();
+		zbl_menu_fail(&menu, "Why.", &once_config);
+		expect(menu.seconds == 0U, "a failure counts nothing by itself");
+		zbl_menu_restart_count(&menu);
+		zbl_menu_page(&menu, &page);
+		expect_text("restart", page.note, "This was a one-time start. The machine restarts with the usual settings in 60 seconds unless a key is pressed.");
+		while (menu.seconds > 1U)
+			expect(zbl_menu_second(&menu) != ZBL_MENU_RESTART, "not yet");
+		if (call == 0) {
+			expect(zbl_menu_second(&menu) == ZBL_MENU_RESTART, "the sixtieth second restarts");
+			continue;
+		}
+		expect(press(ZBL_MENU_KEY_OTHER) == ZBL_MENU_DRAW, "the note goes away");
+		zbl_menu_page(&menu, &page);
+		expect(page.note[0] == '\0', "no note");
+		expect(zbl_menu_second(&menu) == ZBL_MENU_NONE, "never again");
+	}
+}
+
 /* The disk read once, and the lines a list without items shows. */
 static void
 test_list_states(void)
@@ -2309,7 +2387,7 @@ test_save(void)
 		zbl_menu_page(&menu, &page);
 		expect_text("under the title", page.sub, cases[index].sub);
 		expect_text("the warning", page.warning, SAVE_WARNING);
-		expect(page.console == 0, "not a command line");
+		expect(!zbl_menu_console(&menu), "not a command line");
 	}
 
 	/* The whole screen, then saving. */
@@ -2558,17 +2636,15 @@ test_long_line(void)
 	zbl_menu_page(&menu, &page);
 	expect(strlen(page.line) == ZBL_KERN_CONFIG_FILE_MAX, "every byte of the line");
 	expect(page.line[ZBL_KERN_CONFIG_FILE_MAX - 1] == 'Z', "the last byte");
-	expect(page.console == 0, "not a command line");
+	expect(!zbl_menu_console(&menu), "not a command line");
 	press(ZBL_MENU_KEY_ESCAPE);
 	choose("Command line");
-	zbl_menu_page(&menu, &page);
-	expect(page.console == 1, "the command line");
+	expect(zbl_menu_console(&menu), "the command line");
 }
 
 /* The line under the title of a recovery and of the command line. */
 #define RECOVERY_SUB "sub: Starts a system image from the EFI partition with a text console. The installed system is not used and stays as it is.\n"
 #define CLI_HEAD "# Command line\nsub: Everything the menu does, typed.\n"
-#define GREETING "zedBSD boot loader. Type help for the commands."
 
 /* What a recovery of the given version and data image boots. */
 #define RECOVERY_CFG(version, data) \
@@ -2584,20 +2660,6 @@ test_long_line(void)
 
 /* The partition's configuration that boots the kernel before. */
 #define OLD_CFG "kernel=rootpart:/boot/vmunix.old\n" ROOT_LINE SWAP_LINE "login=graphical\n"
-
-/* The help the command line writes. */
-#define HELP_TEXT \
-	"show            what would be started\n" \
-	"ls [PART]       kernels and images\n" \
-	"kernel NAME     choose the kernel\n" \
-	"system NAME     choose the system image, or partition [N]\n" \
-	"data NAME       choose the data image\n" \
-	"set NAME=VALUE  add an option\n" \
-	"unset NAME      take an option away\n" \
-	"before          take the settings before\n" \
-	"boot            start once\n" \
-	"save            save as the usual start\n" \
-	"menu            back to the menu\n"
 
 /* Compares the whole text of a configuration. */
 static void
@@ -2630,40 +2692,6 @@ open_recovery(void)
 {
 	if (choose("Recovery") == ZBL_MENU_LIST)
 		zbl_menu_listed(&menu, 1);
-}
-
-/* Opens the command line from the main screen, reading the disk when asked to. */
-static void
-open_cli(void)
-{
-	if (choose("Command line") == ZBL_MENU_LIST)
-		zbl_menu_listed(&menu, 1);
-}
-
-/* Types a command and Enter. */
-static enum zbl_menu_action
-command(const char *line)
-{
-	type_text(line);
-	return press(ZBL_MENU_KEY_ENTER);
-}
-
-/* Types a command and compares what it adds to the output. */
-static enum zbl_menu_action
-expect_output(const char *line, const char *wanted)
-{
-	static char got[ZBL_MENU_LOG_SIZE + 1];
-	enum zbl_menu_action action;
-	size_t before;
-	size_t added;
-
-	before = menu.log_length;
-	action = command(line);
-	added = menu.log_length - before;
-	memcpy(got, menu.log + before, added);
-	got[added] = '\0';
-	expect_text(line, got, wanted);
-	return action;
 }
 
 /* The images a recovery offers, the data it takes and the text it boots. */
@@ -3041,414 +3069,847 @@ test_failed(void)
 	expect(press(ZBL_MENU_KEY_ESCAPE) == ZBL_MENU_LEAVE, "nothing behind");
 }
 
-/* The command line's commands and their output. */
+/* What the command line's help writes. */
+#define HELP_TEXT \
+	"boot [DEVICE] [FILE] [NAME=VALUE ...]\n" \
+	"                      start zedBSD, with changes for this start only\n" \
+	"printenv [NAME]       show the settings\n" \
+	"setenv NAME VALUE     change a setting for this start\n" \
+	"unsetenv NAME         take a setting away\n" \
+	"set-default NAME      take a setting back to the saved one\n" \
+	"set-defaults          take all settings back to the saved ones\n" \
+	"before                take the settings saved before\n" \
+	"save                  save the settings as the usual ones\n" \
+	"dir [PART]            list the kernels and images\n" \
+	"banner                show the machine and the version\n" \
+	"menu                  go to the menu\n" \
+	"reset-all             restart the machine\n" \
+	"power-off             turn the machine off\n" \
+	"words                 list all words\n" \
+	"help [NAME]           tell of one command\n"
+
+/* The swap line as the boot line shows it, and the parameters after a boot of the partition. */
+#define SWAP_ARG "swap0=PARTUUID=" SWAP_GUID
+#define BOOT_ARGS SWAP_ARG " login=graphical"
+
+/* The head of the table of printenv. */
+#define TABLE_HEAD "Variable Name   Value                           Saved Value\n\n"
+
+/* Gives the rows of the first screen and of the banner as the loader would. */
+static void
+rows_make(void)
+{
+	static const char *const first[] = {
+		"", "  Example Machine", "  zedBSD 1.0", "  Example CPU", "  Memory 16 GB", "  Ethernet 00:11:22:33:44:55", "",
+		"Boot device: disk0:2  File and args: /boot/vmunix login=graphical", "Press Return for the menu.", ".....",
+	};
+	static const char *const banner[] = { "", "  Example Machine", "  zedBSD 1.0", "  Example CPU" };
+	unsigned index;
+
+	memset(&start_rows, 0, sizeof(start_rows));
+	for (index = 0; index < sizeof(first) / sizeof(first[0]); index++)
+		snprintf(start_rows.lines[index], sizeof(start_rows.lines[index]), "%s", first[index]);
+	start_rows.count = index;
+	memset(&banner_rows, 0, sizeof(banner_rows));
+	for (index = 0; index < sizeof(banner) / sizeof(banner[0]); index++)
+		snprintf(banner_rows.lines[index], sizeof(banner_rows.lines[index]), "%s", banner[index]);
+	banner_rows.count = index;
+}
+
+/* Opens the command line from the main screen, reading the disk when asked to. */
+static void
+open_cli(void)
+{
+	if (choose("Command line") == ZBL_MENU_LIST)
+		zbl_menu_listed(&menu, 1);
+	zbl_menu_console_size(&menu, 80, 34);
+}
+
+/* Opens the command line as the first screen's Return does, so that the countdown stays. */
+static void
+open_prompt(void)
+{
+	if (zbl_menu_open_cli(&menu) == ZBL_MENU_LIST)
+		zbl_menu_listed(&menu, 1);
+	zbl_menu_console_size(&menu, 80, 34);
+}
+
+/* Types a command and Enter, going on while it runs. */
+static enum zbl_menu_action
+command(const char *line)
+{
+	enum zbl_menu_action action;
+	unsigned turns;
+
+	type_text(line);
+	action = press(ZBL_MENU_KEY_ENTER);
+	for (turns = 0; action == ZBL_MENU_RUN && turns < 1000; turns++)
+		action = zbl_menu_run(&menu);
+	return action;
+}
+
+/* One of the kept rows of the output, 0 the oldest. */
+static const struct zbl_ok_row *
+kept_row(unsigned index)
+{
+	return &ok_storage.screen.kept[(ok_storage.screen.first + index) % ZBL_OK_KEPT_MAX];
+}
+
+/* Folds lines at the screen's width into rows, each ending in a new line. */
+static const char *
+folded(const char *text, unsigned width)
+{
+	static char rows[16384];
+	size_t used = 0;
+	size_t length;
+	size_t at;
+	size_t part;
+
+	while (*text != '\0') {
+		length = strcspn(text, "\n");
+		at = 0;
+		do {
+			part = length - at;
+			if (part > width)
+				part = width;
+			memcpy(rows + used, text + at, part);
+			used += part;
+			rows[used++] = '\n';
+			at += part;
+		} while (at < length);
+		text += length;
+		if (*text == '\n')
+			text++;
+	}
+	rows[used] = '\0';
+	return rows;
+}
+
+/* The rows under the last echo of a typed line. */
+static const char *
+output_after(const char *line)
+{
+	static char got[16384];
+	static char echo[600];
+	const char *first;
+	size_t used = 0;
+	size_t width = ok_storage.screen.columns;
+	size_t rows;
+	unsigned index;
+	unsigned found = 0;
+	int seen = 0;
+
+	snprintf(echo, sizeof(echo), "ok %s", line);
+	rows = (strlen(echo) + width - 1) / width;
+	first = folded(echo, (unsigned)width);
+	for (index = 0; index < ok_storage.screen.count; index++) {
+		if (strncmp(kept_row(index)->text, first, strcspn(first, "\n")) == 0 &&
+		    kept_row(index)->length == strcspn(first, "\n")) {
+			found = index;
+			seen = 1;
+		}
+	}
+	expect(seen, "the line is echoed");
+	for (index = found + (unsigned)rows; seen && index < ok_storage.screen.count; index++)
+		used += (size_t)snprintf(got + used, sizeof(got) - used, "%s\n", kept_row(index)->text);
+	got[used] = '\0';
+	return got;
+}
+
+/* Types a command and compares what it writes under its echo. */
+static enum zbl_menu_action
+expect_output(const char *line, const char *wanted)
+{
+	enum zbl_menu_action action;
+
+	action = command(line);
+	expect_text(line, output_after(line), folded(wanted, ok_storage.screen.columns));
+	return action;
+}
+
+/* One row as it is seen. */
+static struct zbl_ok_view
+view_row(unsigned index)
+{
+	struct zbl_ok_view view;
+
+	zbl_menu_console_row(&menu, index, &view);
+	return view;
+}
+
+/* The seen rows as one text, without the empty ones at the bottom. */
+static const char *
+view_text(void)
+{
+	static char text[4096];
+	struct zbl_ok_view view;
+	size_t used = 0;
+	size_t end = 0;
+	unsigned index;
+
+	for (index = 0; index < ok_storage.screen.rows; index++) {
+		view = view_row(index);
+		used += (size_t)snprintf(text + used, sizeof(text) - used, "%s\n", view.text);
+		if (view.length != 0 || view.cursor >= 0)
+			end = used;
+	}
+	text[end] = '\0';
+	return text;
+}
+
+/* The last seen row that is not empty. */
+static const char *
+bottom_row(void)
+{
+	static char text[ZBL_OK_COLUMNS_MAX + 1];
+	struct zbl_ok_view view;
+	unsigned index;
+
+	text[0] = '\0';
+	for (index = 0; index < ok_storage.screen.rows; index++) {
+		view = view_row(index);
+		if (view.length != 0 || view.cursor >= 0)
+			snprintf(text, sizeof(text), "%s", view.text);
+	}
+	return text;
+}
+
+/* The screen of the command line, the keys of the prompt and the countdown. */
 static void
 test_cli(void)
 {
-	static const char before_text[] = "kernel=rootpart:/boot/vmunix.old\n" ROOT_LINE;
-	static char wanted[ZBL_MENU_LOG_SIZE];
 	struct zbl_menu_page page;
-	struct zbl_menu_row row;
-	size_t used;
+	struct zbl_ok_view view;
 	unsigned index;
 
-	/* The screen. */
+	/* The menu's row opens it: the first screen's rows, the mark beside the banner, then the prompt. */
 	machine_reset(PARTITION_CFG);
 	add_example();
 	start();
+	expect(!zbl_menu_console(&menu), "not yet");
 	expect(choose("Command line") == ZBL_MENU_LIST, "the command line asks for the disk");
 	zbl_menu_listed(&menu, 1);
-	expect_text("cli", screen(),
-		    CLI_HEAD
-		    "  | " GREETING "\n"
-		    ">  _> _\n"
-		    "enter: run\n"
-		    "console\n");
-
-	/* The keys that move do nothing. */
-	expect(press(ZBL_MENU_KEY_UP) == ZBL_MENU_NONE, "up");
-	expect(press(ZBL_MENU_KEY_HOME) == ZBL_MENU_NONE, "home");
-	expect(press(ZBL_MENU_KEY_PAGE_UP) == ZBL_MENU_NONE, "page up");
-	expect(press(ZBL_MENU_KEY_LEFT) == ZBL_MENU_NONE, "left");
-	expect(strcmp(selected_name(), "> ") == 0, "the typed row stays selected");
-
-	/* Nothing typed does nothing; letters with Ctrl or Alt are not typed; Backspace takes one back. */
-	expect_output("", "");
-	expect(press(ZBL_MENU_KEY_BACKSPACE) == ZBL_MENU_NONE, "nothing to erase");
-	expect(type_char('x', ZBL_BOOT_OVERRIDE_KMSG) == ZBL_MENU_NONE, "ctrl letter");
-	expect(type_char('x', ZBL_BOOT_OVERRIDE_ALT) == ZBL_MENU_NONE, "alt letter");
-	type_text("helpx");
-	expect(press(ZBL_MENU_KEY_BACKSPACE) == ZBL_MENU_DRAW, "erase");
-	expect(menu.typed_length == 4, "four letters");
-	expect_output("", "> help\n" HELP_TEXT);
-
-	/* The commands named by nothing known, and their echo. */
-	expect_output("foo bar", "> foo bar\nfoo: no such command. Type help.\n");
-
-	/* show writes the made configuration. */
-	expect_output("show",
-		      "> show\n"
-		      "kernel=rootpart:/boot/vmunix\n"
-		      "rootpart=PARTUUID=" ROOT_GUID "\n"
-		      "swap0=PARTUUID=" SWAP_GUID "\n"
-		      "login=graphical\n");
-
-	/* ls writes the kernels, the images and the data, as the lists say them. */
-	used = (size_t)snprintf(wanted, sizeof(wanted), "> ls\n");
-	{
-		static const char *const items[][2] = {
-			{ "vmunix", "in use, Dec 31 03:20" },
-			{ "vmunix.old", "the one before, Dec 30 22:41" },
-			{ "vmunix-bd5d915f1f", "Dec 30 18:00" },
-			{ "vmunix-0554e950d9", "Dec 29 18:01" },
-			{ "vmunix-7b1d1ee4e0", "Dec 28 18:02" },
-			{ "vmunix-a88284cd75", "Dec 27 18:03" },
-			{ "vmunix-c0957bb519", "Dec 26 18:04" },
-			{ "vmunix-e6b966a411", "Dec 25 18:05" },
-			{ "vmunix-f93ecbdda8", "Dec 24 18:06" },
-			{ "vmunix-20255d95c9", "Dec 23 18:07" },
-			{ "vmunix-UAT-35", "version UAT-35" },
-			{ "vmunix-UAT-34", "version UAT-34" },
-			{ "rootfs-UAT-35.img", "read-only image, 312 MB" },
-			{ "rootfs-UAT-34.img", "read-only image, 308 MB" },
-			{ "data.img", "keeps changes, 2 GB" },
-			{ "data-test.img", "keeps changes, 512 MB" },
-		};
-
-		for (index = 0; index < sizeof(items) / sizeof(items[0]); index++)
-			used += (size_t)snprintf(wanted + used, sizeof(wanted) - used, "%-24s%s\n", items[index][0], items[index][1]);
+	expect(zbl_menu_console(&menu), "the command line");
+	zbl_menu_console_size(&menu, 80, 34);
+	expect_text("cli", view_text(),
+		    "\n  Example Machine\n  zedBSD 1.0\n  Example CPU\n  Memory 16 GB\n  Ethernet 00:11:22:33:44:55\n\n"
+		    "Boot device: disk0:2  File and args: /boot/vmunix login=graphical\nPress Return for the menu.\n.....\n"
+		    "ok \n");
+	for (index = 0; index < 34; index++) {
+		view = view_row(index);
+		expect(view.mark == (index >= 1 && index <= 5 ? (int)index - 2 : ZBL_OK_NO_MARK), "the mark's rows");
+		expect(view.cursor == (index == 10 ? 3 : -1), "the cursor after ok");
 	}
-	expect_output("ls", wanted);
-	expect_output("ls UAT-34",
-		      "> ls UAT-34\n"
-		      "vmunix-UAT-34           version UAT-34\n"
-		      "rootfs-UAT-34.img       read-only image, 308 MB\n");
-	expect_output("ls nothing", "> ls nothing\n");
-
-	/* kernel chooses a partition's kernel first, the FAT volume's by name of any case. */
-	expect_output("kernel vmunix.old", "> kernel vmunix.old\nkernel: vmunix.old\n");
-	expect_made("kernel before", OLD_CFG);
-	expect_output("kernel VMUNIX.OLD", "> kernel VMUNIX.OLD\nnot found: VMUNIX.OLD\n");
-	expect_output("kernel boot0:vmunix.old", "> kernel boot0:vmunix.old\nnot found: boot0:vmunix.old\n");
-	expect_output("kernel vmunix-uat-35", "> kernel vmunix-uat-35\nkernel: vmunix-UAT-35\n");
-	expect_made("a FAT kernel", "kernel=vmunix-UAT-35\n" ROOT_LINE SWAP_LINE "login=graphical\n");
-	expect_output("kernel boot0:vmunix-UAT-34", "> kernel boot0:vmunix-UAT-34\nkernel: vmunix-UAT-34\n");
-	expect_output("kernel", "> kernel\nnot found: (no name)\n");
-	expect_output("kernel nothing", "> kernel nothing\nnot found: nothing\n");
-
-	/* A name with a slash is written as kernel=. */
-	expect_output("kernel rootpart:/boot/vmunix.x", "> kernel rootpart:/boot/vmunix.x\nkernel: rootpart:/boot/vmunix.x\n");
-	expect_made("a typed kernel", "kernel=rootpart:/boot/vmunix.x\n" ROOT_LINE SWAP_LINE "login=graphical\n");
-
-	/* system takes an image or a partition. */
-	expect_output("system rootfs-UAT-35.img", "> system rootfs-UAT-35.img\nsystem: rootfs-UAT-35.img\n");
-	expect_made("an image", IMAGE_CFG);
-	expect_output("kernel vmunix.old", "> kernel vmunix.old\nnot found: vmunix.old\n");
-	expect_output("kernel x/y", "> kernel x/y\nChoose the kernel of an image with Kernel.\n");
-	expect_made("refused", IMAGE_CFG);
-	expect(page_warning()[0] == '\0', "no warning field for the refusal");
-
-	/* data chooses the image's data. */
-	expect_output("data data-test.img", "> data data-test.img\ndata: data-test.img\n");
-	expect_made("a data image", IMAGE_HEAD
-		    "kernel=vmunix-UAT-35\n"
-		    "overlay-root=boot0:rootfs-UAT-35.img\n"
-		    "overlay-data=boot0:data-test.img\n");
-	expect_output("data nope", "> data nope\nnot found: nope\n");
-	expect_output("data", "> data\nnot found: (no name)\n");
-	expect_output("system nothing.img", "> system nothing.img\nnot found: nothing.img\n");
-	expect_output("system", "> system\nnot found: (no name)\n");
-	expect_output("system partition 9", "> system partition 9\nnot found: partition 9\n");
-	expect_output("system partition", "> system partition\nsystem: zedBSD partition\n");
-	expect_made("the partition again", PARTITION_CFG);
-	expect_output("data data.img", "> data data.img\nData is in the partition.\n");
-
-	/* set and unset record lines; a refusal keeps nothing. */
-	expect_output("set", "> set\nusage: set NAME=VALUE\n");
-	expect_output("unset", "> unset\nusage: unset NAME\n");
-	expect_output("unset a b", "> unset a b\nusage: unset NAME\n");
-	expect_output("unset a=1", "> unset a=1\nusage: unset NAME\n");
-	expect_output("set a", "> set a\nWrite each option as name=value.\n");
-	expect_output("set a=1 b", "> set a=1 b\nWrite each option as name=value.\n");
-	expect_made("nothing kept", PARTITION_CFG);
-	expect_output("set xe.native=off display.mode=1920x1080", "> set xe.native=off display.mode=1920x1080\n");
-	expect_made("two set", PARTITION_CFG "xe.native=off\ndisplay.mode=1920x1080\n");
-	expect_output("unset login", "> unset login\n");
-	expect_made("login taken out", "kernel=rootpart:/boot/vmunix\n" ROOT_LINE SWAP_LINE "xe.native=off\ndisplay.mode=1920x1080\n");
-
-	/* Without the settings before there is nothing to take. */
-	expect_output("before", "> before\nThere are no other settings.\n");
-
-	/* boot starts once; save goes to the screen that saves. */
-	expect(expect_output("boot", "> boot\n") == ZBL_MENU_BOOT, "boot");
-	expect(zbl_menu_result(&menu) == &menu.made, "the made text");
-	expect(expect_output("save", "> save\n") == ZBL_MENU_DRAW, "save");
 	zbl_menu_page(&menu, &page);
-	expect_text("the screen that saves", page.title, "Save as the usual start?");
-	expect(choose("Cancel") == ZBL_MENU_DRAW, "cancel");
-	zbl_menu_page(&menu, &page);
-	expect_text("back", page.title, "Command line");
-	expect(strcmp(selected_name(), "> ") == 0, "the typed row");
-	command("save");
-	expect(choose("Save and start") == ZBL_MENU_SAVE_AND_BOOT, "saved");
-	press(ZBL_MENU_KEY_ESCAPE);
-	zbl_menu_page(&menu, &page);
-	expect_text("back again", page.title, "Command line");
+	expect_text("title", page.title, "Command line");
+	expect(page.rows == 0, "no rows of the menu");
 
-	/* menu and Escape go back; the typed text is dropped, the output stays. */
-	expect(command("menu") == ZBL_MENU_DRAW, "menu");
-	zbl_menu_page(&menu, &page);
-	expect_text("the main screen", page.title, "zedBSD");
-	choose("Command line");
+	/* The same size keeps the output; another starts it again. */
+	expect(expect_output("help help", "help [NAME]           tell of one command\n") == ZBL_MENU_DRAW, "help help");
+	zbl_menu_console_size(&menu, 80, 34);
+	expect(strstr(view_text(), "ok help help\n") != NULL, "kept");
+	zbl_menu_console_size(&menu, 80, 30);
+	expect(strstr(view_text(), "ok help help\n") == NULL, "started again");
+	expect(strstr(view_text(), "Press Return") != NULL, "with the first screen");
+
+	/* Escape goes back and the rows and the typed line stay. */
+	zbl_menu_console_size(&menu, 80, 34);
+	command("help help");
 	type_text("half");
 	expect(press(ZBL_MENU_KEY_ESCAPE) == ZBL_MENU_DRAW, "escape");
-	choose("Command line");
-	expect(strcmp(selected_name(), "> ") == 0, "typed again from nothing");
-	screen();
-	expect(strstr(screen_text, "> menu") != NULL, "the output stays");
+	expect(!zbl_menu_console(&menu), "the menu");
+	zbl_menu_page(&menu, &page);
+	expect_text("the main screen", page.title, "zedBSD");
+	open_cli();
+	expect(strstr(view_text(), "ok help help\n") != NULL, "the output stays");
+	expect_text("the typed line stays", bottom_row(), "ok half");
+	type_char('u', ZBL_BOOT_OVERRIDE_KMSG);
+	expect_text("cut", bottom_row(), "ok ");
+	expect(press(ZBL_MENU_KEY_UP) == ZBL_MENU_DRAW, "the line before");
+	expect_text("history", bottom_row(), "ok help help");
+	type_char('u', ZBL_BOOT_OVERRIDE_KMSG);
 
-	/* The settings before, by Choose's rule. */
+	/* An empty line; keys that change nothing. */
+	expect_output("", "");
+	expect(press(ZBL_MENU_KEY_BACKSPACE) == ZBL_MENU_NONE, "nothing to erase");
+	expect(press(ZBL_MENU_KEY_PAGE_UP) == ZBL_MENU_NONE, "page up");
+	expect(type_char('x', ZBL_BOOT_OVERRIDE_ALT) == ZBL_MENU_NONE, "alt letter");
+
+	/* A typed line longer than a row folds. */
+	for (index = 0; index < 100; index++)
+		type_char('a', 0);
+	expect(strstr(view_text(), "ok aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaaaaaaaaaaaaaaaaaaa\n") != NULL, "folded");
+	type_char('u', ZBL_BOOT_OVERRIDE_KMSG);
+
+	/* An unfinished definition has its own prompt; Escape ends it, and Escape again leaves. */
+	command(": two");
+	expect_text("compiling", bottom_row(), "] ");
+	command("2 ;");
+	expect_text("ended", bottom_row(), "ok ");
+	expect_output("two .", "2 \n");
+	command(": open");
+	expect(press(ZBL_MENU_KEY_ESCAPE) == ZBL_MENU_DRAW, "end the definition");
+	expect(zbl_menu_console(&menu), "still on it");
+	expect(strstr(view_text(), "Stopped.\n") != NULL, "stopped");
+	expect_text("the prompt", bottom_row(), "ok ");
+	expect(press(ZBL_MENU_KEY_ESCAPE) == ZBL_MENU_DRAW, "leave");
+	expect(!zbl_menu_console(&menu), "left");
+
+	/* An error stands on its own row, also after output that did not end its line. */
+	open_cli();
+	expect_output(".\" abc\"", "abc\n");
+	expect_output("nothing", "nothing ?\n");
+
+	/* A loop that never ends lets the keys be read, and Escape stops it. */
+	type_text("begin 0 until");
+	expect(press(ZBL_MENU_KEY_ENTER) == ZBL_MENU_RUN, "running");
+	expect(press(ZBL_MENU_KEY_DOWN) == ZBL_MENU_RUN, "other keys are dropped");
+	expect(zbl_menu_run(&menu) == ZBL_MENU_RUN, "goes on");
+	expect(strcmp(bottom_row(), "ok ") != 0, "no prompt while running");
+	expect(press(ZBL_MENU_KEY_ESCAPE) == ZBL_MENU_DRAW, "stop");
+	expect(strstr(view_text(), "Stopped.\n") != NULL, "said so");
+	expect(zbl_menu_run(&menu) == ZBL_MENU_NONE, "nothing left");
+	expect_output("1 2 + .", "3 \n");
+	type_text("begin banner 0 until");
+	expect(press(ZBL_MENU_KEY_ENTER) == ZBL_MENU_RUN, "a loop of commands stops for the keys too");
+	expect(press(ZBL_MENU_KEY_ESCAPE) == ZBL_MENU_DRAW, "and Escape stops it");
+	expect_output("menu", "");
+	expect(!zbl_menu_console(&menu), "menu leaves");
+
+	/* A menu untouched boots at its seconds with the command line open too. */
+	machine_reset(PARTITION_CFG);
+	add_example();
+	start();
+	open_prompt();
+	expect(strstr(view_text(), "zedBSD starts in 60 seconds unless a key is pressed.\nok \n") != NULL, "the seconds");
+	for (index = 0; index < 59; index++)
+		expect(zbl_menu_second(&menu) != ZBL_MENU_BOOT, "not yet");
+	expect(zbl_menu_second(&menu) == ZBL_MENU_BOOT, "the sixtieth");
+	expect(zbl_menu_result(&menu) == machine.saved, "what would have started");
+	expect(zbl_menu_console_started(&menu) == 0, "not asked on the command line");
+
+	/* A key stops them for good, also after the menu and back. */
+	start();
+	open_prompt();
+	type_char('x', 0);
+	for (index = 0; index < 1000; index++)
+		expect(zbl_menu_second(&menu) == ZBL_MENU_NONE, "never");
+	press(ZBL_MENU_KEY_ESCAPE);
+	for (index = 0; index < 100; index++)
+		expect(zbl_menu_second(&menu) == ZBL_MENU_NONE, "nor on the menu");
+	open_cli();
+	for (index = 0; index < 100; index++)
+		expect(zbl_menu_second(&menu) == ZBL_MENU_NONE, "nor back again");
+}
+
+/* help, words, printenv, setenv, unsetenv, set-default, set-defaults, before, save and banner. */
+static void
+test_cli_commands(void)
+{
+	static const char before_text[] = "kernel=rootpart:/boot/vmunix.old\n" ROOT_LINE;
+	static char all[4096];
+	static char wrapped[4096];
+	struct zbl_menu_page page;
+	const char *name;
+	size_t used;
+	size_t row;
+	unsigned index;
+
+	/* help, one command or a word. */
+	machine_reset(PARTITION_CFG);
+	add_example();
+	start();
+	open_cli();
+	zbl_menu_console_size(&menu, 80, 34);
+	expect_output("help", HELP_TEXT);
+	expect_output("help boot",
+		      "boot [DEVICE] [FILE] [NAME=VALUE ...]\n"
+		      "                      start zedBSD, with changes for this start only\n"
+		      "DEVICE is disk0:3 or disk0:1,IMAGE.  FILE is a kernel: vmunix.old, /boot/vmunix.old or disk0:1,NAME.\n");
+	expect_output("help setenv",
+		      "setenv NAME VALUE     change a setting for this start\n"
+		      "boot-device, boot-file and data-file choose what is started.\n");
+	expect_output("help set-default", "set-default NAME      take a setting back to the saved one\n");
+	expect_output("help dup", "dup is a Forth word.\n");
+	expect_output("help nothing", "nothing ?\n");
+
+	/* words: every name, as many to a row as fit, none cut. */
+	command("words");
+	used = 0;
+	row = 0;
+	all[0] = '\0';
+	wrapped[0] = '\0';
+	for (index = 0;; index++) {
+		name = zbl_ok_forth_name(&ok_storage.forth, index);
+		if (name == NULL)
+			break;
+		if (row != 0 && row + 1 + strlen(name) > 80) {
+			used += (size_t)snprintf(wrapped + used, sizeof(wrapped) - used, "\n");
+			row = 0;
+		}
+		used += (size_t)snprintf(wrapped + used, sizeof(wrapped) - used, "%s%s", row != 0 ? " " : "", name);
+		row += (row != 0 ? 1 : 0) + strlen(name);
+	}
+	snprintf(all, sizeof(all), "%s\n", wrapped);
+	expect_text("words", output_after("words"), all);
+	expect(strstr(all, "power-off words help\n") != NULL, "the commands are words");
+
+	/* printenv: the untouched settings, the saved ones beside them. */
+	expect_output("printenv",
+		      TABLE_HEAD
+		      "  boot-device   disk0:2                         disk0:2\n"
+		      "  boot-file     /boot/vmunix                    /boot/vmunix\n"
+		      "  swap0         PARTUUID=" SWAP_GUID " PARTUUID=" SWAP_GUID "\n"
+		      "  login         graphical                       graphical\n");
+	expect_output("printenv login", "login = graphical\n");
+	expect_output("printenv boot-device", "boot-device = disk0:2\n");
+	expect_output("printenv boot-file", "boot-file = /boot/vmunix\n");
+	expect_output("printenv data-file", "data-file is not set.\n");
+	expect_output("printenv nothing", "nothing is not set.\n");
+
+	/* setenv: the two partitions' names and what changed, marked. */
+	expect_output("setenv", "Usage: setenv NAME VALUE\n");
+	expect_output("setenv a", "Usage: setenv NAME VALUE\n");
+	expect_output("setenv boot-file vmunix.old", "boot-file = /boot/vmunix.old\n");
+	expect_output("setenv kmsg console", "kmsg = console\n");
+	expect_made("both set", "kernel=rootpart:/boot/vmunix.old\n" ROOT_LINE SWAP_LINE "login=graphical\nkmsg=console\n");
+	expect_output("printenv",
+		      TABLE_HEAD
+		      "  boot-device   disk0:2                         disk0:2\n"
+		      "* boot-file     /boot/vmunix.old                /boot/vmunix\n"
+		      "  swap0         PARTUUID=" SWAP_GUID " PARTUUID=" SWAP_GUID "\n"
+		      "  login         graphical                       graphical\n"
+		      "* kmsg          console\n");
+
+	/* unsetenv. */
+	expect_output("unsetenv", "Usage: unsetenv NAME\n");
+	expect_output("unsetenv a b", "Usage: unsetenv NAME\n");
+	expect_output("unsetenv a=1", "Usage: unsetenv NAME\n");
+	expect_output("unsetenv boot-device", "boot-device cannot be taken away. Use set-default.\n");
+	expect_output("unsetenv boot-file", "boot-file cannot be taken away. Use set-default.\n");
+	expect_output("unsetenv data-file", "data-file cannot be taken away. Use set-default.\n");
+	expect_output("unsetenv login", "");
+	expect_made("login taken out", "kernel=rootpart:/boot/vmunix.old\n" ROOT_LINE SWAP_LINE "kmsg=console\n");
+
+	/* set-default: the saved value back, or the name taken away. */
+	expect_output("set-default", "Usage: set-default NAME\n");
+	expect_output("set-default a b", "Usage: set-default NAME\n");
+	expect_output("set-default kmsg", "");
+	expect_made("kmsg gone", "kernel=rootpart:/boot/vmunix.old\n" ROOT_LINE SWAP_LINE);
+	expect_output("set-default login", "login = graphical\n");
+	expect_output("set-default boot-file", "boot-file = /boot/vmunix\n");
+	expect_made("as saved", PARTITION_CFG);
+
+	/* set-defaults. */
+	command("setenv xe.native off");
+	expect_output("set-defaults", "All settings are the saved ones.\n");
+	expect_made("the saved ones", PARTITION_CFG);
+	machine_reset(NULL);
+	start();
+	open_cli();
+	expect_output("set-defaults", "There are no saved settings.\n");
+	expect_output("printenv",
+		      TABLE_HEAD
+		      "  boot-device   \n"
+		      "  boot-file     \n"
+		      "\n"
+		      "Choose a system first.\n");
+	expect(expect_output("boot", "Choose a system first.\n") == ZBL_MENU_DRAW, "no boot");
+	expect(zbl_menu_result(&menu) == NULL, "nothing booted");
+	expect_output("save", "Choose a system first.\n");
+
+	/* save: refused where nothing can be written, else the screen that saves. */
+	machine_reset(PARTITION_CFG);
+	machine.may_save = 0;
+	start();
+	open_cli();
+	expect_output("save", "The settings cannot be saved from here. What was set holds for this start only.\n");
+	machine_reset(PARTITION_CFG);
+	add_example();
+	start();
+	open_cli();
+	expect(command("save 1 .") == ZBL_MENU_DRAW, "the screen that saves");
+	zbl_menu_page(&menu, &page);
+	expect_text("saves", page.title, "Save as the usual start?");
+	expect(!zbl_menu_console(&menu), "not the command line");
+	expect(choose("Cancel") == ZBL_MENU_DRAW, "cancel");
+	expect(zbl_menu_console(&menu), "back");
+	expect_text("the rest of the line is dropped", output_after("save 1 ."), "");
+	command("save");
+	expect(choose("Save and start") == ZBL_MENU_SAVE_AND_BOOT, "saved");
+
+	/* Settings that start once but cannot be saved. */
+	machine_reset(PARTITION_CFG "menu.option=a b\n");
+	start();
+	open_cli();
+	expect_output("save", "These settings can be used once but not saved: invalid-character.\n");
+	expect(command("boot") == ZBL_MENU_BOOT, "once");
+
+	/* before, by Choose's rule and by a failed start's. */
 	machine_reset(PARTITION_CFG);
 	add_example();
 	expect(zbl_config_load(&before_config, before_text, strlen(before_text)) == ZBL_CONFIG_OK, "load");
 	machine.before = &before_config;
 	start();
 	open_cli();
-	expect_output("before", "> before\nThe settings before are chosen.\n");
+	expect_output("before", "The settings before are chosen.\n");
 	expect_made("the settings before", before_text);
-	expect_output("before", "> before\nThere are no other settings.\n");
-
-	/* From a failed screen the rule of the failed start stands: differing from what was tried. */
+	expect_output("before", "There are no other settings.\n");
 	machine.before = &saved_config;
 	start();
 	expect(zbl_config_load(&before_config, before_text, strlen(before_text)) == ZBL_CONFIG_OK, "load");
 	zbl_menu_fail(&menu, REASON, &before_config);
 	zbl_menu_listed(&menu, 1);
-	choose("Command line");
-	expect_output("before", "> before\nThe settings before are chosen.\n");
+	open_cli();
+	expect_output("before", "The settings before are chosen.\n");
 	start();
 	zbl_menu_fail(&menu, REASON, &saved_config);
 	zbl_menu_listed(&menu, 1);
-	choose("Command line");
-	expect_output("before", "> before\nThere are no other settings.\n");
-	press(ZBL_MENU_KEY_ESCAPE);
-	press(ZBL_MENU_KEY_ESCAPE);
 	open_cli();
-	expect_output("before", "> before\nThere are no other settings.\n");
+	expect_output("before", "There are no other settings.\n");
 
-	/* No system: show, boot and save say why. */
-	machine_reset(NULL);
-	start();
-	open_cli();
-	expect_output("show", "> show\nChoose a system first.\n");
-	expect(expect_output("boot", "> boot\nChoose a system first.\n") == ZBL_MENU_DRAW, "no boot");
-	expect(zbl_menu_result(&menu) == NULL, "nothing booted");
-	expect_output("save", "> save\nChoose a system first.\n");
+	/* banner: the machine's rows again, with the mark. */
 	machine_reset(PARTITION_CFG);
-	machine.may_save = 0;
 	start();
 	open_cli();
-	expect_output("save", "> save\nNothing can be saved here.\n");
+	expect_output("banner", "\n  Example Machine\n  zedBSD 1.0\n  Example CPU\n");
+	expect(kept_row(ok_storage.screen.count - 3)->mark == -1 && kept_row(ok_storage.screen.count - 1)->mark == 1, "the mark");
 
-	/* Settings that start once but cannot be saved. */
-	machine_reset(PARTITION_CFG "menu.option=a b\n");
+	/* reset-all and power-off end the line; the loader's words show under it. */
+	expect(command("reset-all 1 .") == ZBL_MENU_RESTART, "restart");
+	zbl_menu_refuse(&menu, "Restarting...");
+	expect_text("restarting", output_after("reset-all 1 ."), "Restarting...\n");
+	expect(command("power-off") == ZBL_MENU_POWER_OFF, "off");
+}
+
+/* boot-device, boot-file and data-file, and the lines named by their own. */
+static void
+test_cli_names(void)
+{
+	/* One partition; the loader's is number 1. */
+	machine_reset(PARTITION_CFG);
+	add_example();
 	start();
 	open_cli();
-	expect(expect_output("boot", "> boot\n") == ZBL_MENU_BOOT, "once");
-	expect_output("save", "> save\nThese settings can be used once but not saved: invalid-character.\n");
+	expect_output("setenv boot-device disk0:9", "disk0 has no zedBSD partition 9.\n");
+	expect_output("setenv boot-device disk1", "disk1: no such device.\n");
+	expect_output("setenv boot-device net", "net: no such device.\n");
+	expect_output("setenv boot-device disk0:2,/boot/vmunix", "boot-device takes a partition or an image. Use boot-file for the kernel.\n");
+	expect_output("setenv boot-device disk0:7,x", "disk0 has no zedBSD partition 7.\n");
+	expect_output("setenv boot-device disk0:1,nothing.img", "disk0:1 has no nothing.img.\n");
+	expect_made("nothing changed", PARTITION_CFG);
+	expect_output("setenv boot-device disk0", "boot-device = disk0:2\n");
+	expect_output("setenv boot-device DISK0:1,\\ROOTFS-UAT-34.IMG", "boot-device = disk0:1,rootfs-UAT-34.img\n");
+	expect_output("setenv boot-device disk0,rootfs-UAT-35.img", "boot-device = disk0:1,rootfs-UAT-35.img\n");
+	expect_made("an image", IMAGE_CFG);
+	expect_output("printenv",
+		      TABLE_HEAD
+		      "* boot-device   disk0:1,rootfs-UAT-35.img       disk0:2\n"
+		      "* boot-file     disk0:1,vmunix-UAT-35           /boot/vmunix\n"
+		      "* data-file     disk0:1,data.img\n"
+		      "  login         graphical                       graphical\n"
+		      "* swap0                                         PARTUUID=" SWAP_GUID "\n");
 
-	/* A problem follows the answer of kernel, system and data. */
+	/* With an image, the kernel is one of the loader's partition and data-file names its data. */
+	expect_output("setenv boot-file /boot/vmunix", "A system image starts a kernel of disk0:1. Write its name.\n");
+	expect_output("setenv boot-file disk0:2,/boot/vmunix", "A system image starts a kernel of disk0:1. Write its name.\n");
+	expect_output("setenv boot-file nothing", "The kernel nothing was not found on disk0:1.\n");
+	expect_output("setenv kernel x", "Use boot-file and boot-device with a system image.\n");
+	expect_output("setenv overlay-data x", "Use boot-device and data-file for the images.\n");
+	expect_output("setenv data-file data-test.img", "data-file = disk0:1,data-test.img\n");
+	expect_made("a data image", IMAGE_HEAD
+		    "kernel=vmunix-UAT-35\n"
+		    "overlay-root=boot0:rootfs-UAT-35.img\n"
+		    "overlay-data=boot0:data-test.img\n");
+	expect_output("setenv data-file disk0:1,nope", "disk0:1 has no nope.\n");
+	expect_output("set-default data-file", "data-file = disk0:1,data.img\n");
+	expect_output("set-default boot-device", "boot-device = disk0:2\n");
+	expect_made("the partition again", PARTITION_CFG);
+
+	/* A partition keeps its data; its kernels by name or path. */
+	expect_output("setenv data-file data.img", "Data is in the partition.\n");
+	expect_output("setenv boot-file VMUNIX.OLD", "The kernel /boot/VMUNIX.OLD was not found on disk0:2.\n");
+	expect_output("setenv boot-file vmunix-uat-35", "boot-file = disk0:1,vmunix-UAT-35\n");
+	expect_made("a kernel of the loader's", "kernel=vmunix-UAT-35\n" ROOT_LINE SWAP_LINE "login=graphical\n");
+	expect_output("setenv boot-file disk0:1,vmunix-UAT-34", "boot-file = disk0:1,vmunix-UAT-34\n");
+	expect_made("another", "kernel=vmunix-UAT-34\n" ROOT_LINE SWAP_LINE "login=graphical\n");
+	expect_output("setenv boot-file disk0:1,nothing", "The kernel nothing was not found on disk0:1.\n");
+	expect_output("setenv boot-file /boot/vmunix.x", "boot-file = /boot/vmunix.x\n");
+	expect_made("a path", "kernel=rootpart:/boot/vmunix.x\n" ROOT_LINE SWAP_LINE "login=graphical\n");
+	expect_output("setenv boot-file \\boot\\vmunix.y", "boot-file = /boot/vmunix.y\n");
+	expect_output("setenv boot-file disk0:2,/boot/vmunix.x", "boot-file = /boot/vmunix.x\n");
+	expect_output("setenv kernel /boot/vmunix.z", "kernel = /boot/vmunix.z\n");
+	expect_made("a line of the file", "kernel=/boot/vmunix.z\n" ROOT_LINE SWAP_LINE "login=graphical\n");
+	expect_output("setenv rootpart PARTLABEL=zz", "rootpart = PARTLABEL=zz\n");
+	expect_output("printenv boot-device", "boot-device = PARTLABEL=zz\n");
+
+	/* A list that was not read whole takes a name as a path. */
+	machine_reset(PARTITION_CFG);
+	add_example();
+	start();
+	if (choose("Command line") == ZBL_MENU_LIST)
+		zbl_menu_listed(&menu, 0);
+	zbl_menu_console_size(&menu, 80, 34);
+	expect_output("setenv boot-file gone", "boot-file = /boot/gone\n");
+
+	/* Several partitions are told by their numbers. */
+	machine_reset(PARTITION_CFG);
+	add_example();
+	add_partition(5, (uint64_t)100 << 30, OTHER_GUID);
+	start();
+	open_cli();
+	expect_output("setenv boot-device disk0", "disk0 has 2 zedBSD partitions. Say which: disk0:2 or disk0:5.\n");
+	expect_output("setenv boot-device disk0:5", "boot-device = disk0:5\n");
+	expect_made("partition 5", "kernel=rootpart:/boot/vmunix\nrootpart=PARTUUID=" OTHER_GUID "\n" SWAP_LINE "login=graphical\n");
+	expect_output("setenv boot-file disk0:2,/x", "The kernel must be on disk0:5 or disk0:1.\n");
+	add_partition(6, (uint64_t)100 << 30, ROOT_GUID);
+	start();
+	open_cli();
+	expect_output("setenv boot-device disk0", "disk0 has 3 zedBSD partitions. Say which: disk0:2, disk0:5 or disk0:6.\n");
+	machine_reset(PARTITION_CFG);
+	start();
+	open_cli();
+	expect_output("setenv boot-device disk0", "disk0 has no zedBSD partition.\n");
+
+	/* A problem follows the answer. */
 	machine_reset(PARTITION_CFG);
 	add_example();
 	add_item("rootfs-UAT-33.img", 1 << 20, 2026, 1, 1, 0, 0, ZBL_BOOT_PLACE_FAT);
 	start();
 	open_cli();
-	expect_output("system rootfs-UAT-33.img",
-		      "> system rootfs-UAT-33.img\n"
-		      "system: rootfs-UAT-33.img\n"
-		      "The image needs a kernel on the EFI partition. Copy vmunix-UAT-33 to i\n"
-		      "t.\n");
+	expect_output("setenv boot-device disk0:1,rootfs-UAT-33.img",
+		      "boot-device = disk0:1,rootfs-UAT-33.img\n"
+		      "The image needs a kernel on the EFI partition. Copy vmunix-UAT-33 to it.\n");
 
 	/* An image cannot be taken where boot0= names another volume. */
 	machine_reset(PARTITION_CFG "boot0=UUID=0000-0000\n");
 	add_example();
 	start();
 	open_cli();
-	expect_output("system rootfs-UAT-35.img",
-		      "> system rootfs-UAT-35.img\n"
-		      "boot0= names another partition, so an image cannot be chosen.\n");
+	expect_output("setenv boot-device disk0:1,rootfs-UAT-35.img", "boot0= names another partition, so an image cannot be chosen.\n");
 
-	/* Two partitions are told by their numbers. */
+	/* Without the loader's partition's number the names leave it out. */
+	machine_reset(PARTITION_CFG);
+	add_example();
+	machine.boot_partition = 0;
+	start();
+	open_cli();
+	expect_output("setenv boot-device disk0,rootfs-UAT-35.img", "boot-device = disk0,rootfs-UAT-35.img\n");
+}
+
+/* dir, its paging and the keys at the end of a page. */
+static void
+test_cli_pages(void)
+{
+	static const char *const items[][2] = {
+		{ "/boot/vmunix", "in use, Dec 31 03:20" },
+		{ "/boot/vmunix.old", "the one before, Dec 30 22:41" },
+		{ "/boot/vmunix-bd5d915f1f", "Dec 30 18:00" },
+		{ "/boot/vmunix-0554e950d9", "Dec 29 18:01" },
+		{ "/boot/vmunix-7b1d1ee4e0", "Dec 28 18:02" },
+		{ "/boot/vmunix-a88284cd75", "Dec 27 18:03" },
+		{ "/boot/vmunix-c0957bb519", "Dec 26 18:04" },
+		{ "/boot/vmunix-e6b966a411", "Dec 25 18:05" },
+		{ "/boot/vmunix-f93ecbdda8", "Dec 24 18:06" },
+		{ "/boot/vmunix-20255d95c9", "Dec 23 18:07" },
+		{ "disk0:1,vmunix-UAT-35", "version UAT-35" },
+		{ "disk0:1,vmunix-UAT-34", "version UAT-34" },
+		{ "disk0:1,rootfs-UAT-35.img", "read-only image, 312 MB" },
+		{ "disk0:1,rootfs-UAT-34.img", "read-only image, 308 MB" },
+		{ "disk0:1,data.img", "keeps changes, 2 GB" },
+		{ "disk0:1,data-test.img", "keeps changes, 512 MB" },
+	};
+	static char wanted[4096];
+	static struct zbl_boot_item item;
+	size_t used = 0;
+	unsigned index;
+	unsigned pages;
+
+	machine_reset(PARTITION_CFG);
+	add_example();
+	start();
+	open_cli();
+	for (index = 0; index < sizeof(items) / sizeof(items[0]); index++)
+		used += (size_t)snprintf(wanted + used, sizeof(wanted) - used, "%-40s%s\n", items[index][0], items[index][1]);
+	expect_output("dir", wanted);
+	expect_output("dir UAT-34",
+		      "disk0:1,vmunix-UAT-34                   version UAT-34\n"
+		      "disk0:1,rootfs-UAT-34.img               read-only image, 308 MB\n");
+	expect_output("dir nothing", "No files match.\n");
+
+	/* A page is all rows but one; Return shows one more, Space a page. */
+	zbl_menu_console_size(&menu, 80, 10);
+	type_text("dir");
+	expect(press(ZBL_MENU_KEY_ENTER) == ZBL_MENU_DRAW, "a page");
+	expect_text("asks", bottom_row(), "More [<space>,<cr>,q] ?");
+	expect(strstr(view_text(), "/boot/vmunix-f93ecbdda8") != NULL, "nine rows shown");
+	expect(strstr(view_text(), "/boot/vmunix-20255d95c9") == NULL, "no more");
+	expect(press(ZBL_MENU_KEY_ENTER) == ZBL_MENU_DRAW, "a row");
+	expect(strstr(view_text(), "/boot/vmunix-20255d95c9") != NULL, "one more");
+	expect(strstr(view_text(), "disk0:1,vmunix-UAT-35") == NULL, "only one");
+	expect(type_char('x', 0) == ZBL_MENU_NONE, "other keys do nothing");
+	expect(type_char(' ', 0) == ZBL_MENU_DRAW, "the rest");
+	expect(strstr(view_text(), "disk0:1,data-test.img") != NULL, "the last");
+	expect_text("the prompt", bottom_row(), "ok ");
+
+	/* q and Escape stop. */
+	command("dir");
+	expect(type_char('q', 0) == ZBL_MENU_DRAW, "q");
+	expect_text("stopped", bottom_row(), "ok ");
+	expect(strstr(view_text(), "disk0:1,data-test.img") == NULL, "the rest is dropped");
+	command("dir");
+	expect(press(ZBL_MENU_KEY_ESCAPE) == ZBL_MENU_DRAW, "escape");
+	expect(zbl_menu_console(&menu), "stays on the command line");
+	expect_text("stopped", bottom_row(), "ok ");
+	expect_output("printenv login", "login = graphical\n");
+
+	/* Four hundred kernels are all listed, page after page. */
+	machine_reset(PARTITION_CFG);
+	add_partition(2, (uint64_t)459 << 30, ROOT_GUID);
+	for (index = 0; index < 400; index++) {
+		memset(&item, 0, sizeof(item));
+		snprintf(item.name, sizeof(item.name), "vmunix-%03u", index);
+		item.size = 1 << 20;
+		item.modified = 100000 - index;
+		item.place = 2;
+		zbl_boot_list_add(&list, &item);
+	}
+	zbl_boot_list_sort(&list);
+	start();
+	open_cli();
+	zbl_menu_console_size(&menu, 80, 10);
+	command("dir");
+	for (pages = 1; pages < 100 && strcmp(bottom_row(), "ok ") != 0; pages++)
+		type_char(' ', 0);
+	expect(pages == 45, "400 rows of 9 to a page: 9, then 391 in 44 pages");
+	expect(strncmp(kept_row(ok_storage.screen.count - 1)->text, "/boot/vmunix-399 ", 17) == 0, "the last");
+
+	/* A line of the loader's words that does not fit the page waits too. */
+	machine_reset(PARTITION_CFG);
+	add_example();
+	start();
+	open_cli();
+	zbl_menu_console_size(&menu, 20, 5);
+	type_text("boot");
+	expect(press(ZBL_MENU_KEY_ENTER) == ZBL_MENU_DRAW, "the start's line waits");
+	expect(strstr(view_text(), "More [<space>,<cr>,q\n] ?\n") != NULL, "asks, folded at 20");
+	expect(type_char('q', 0) == ZBL_MENU_DRAW, "q");
+	expect(zbl_menu_console_started(&menu) == 0, "the start is dropped");
+	expect(zbl_menu_result(&menu) == NULL, "no result");
+	expect_made("as before", PARTITION_CFG);
+	type_text("boot kmsg=console");
+	expect(press(ZBL_MENU_KEY_ENTER) == ZBL_MENU_DRAW, "waits again");
+	expect(type_char(' ', 0) == ZBL_MENU_BOOT, "then starts");
+	expect(zbl_menu_result(&menu) == &menu.made, "the made text");
+	expect_made("with the line", PARTITION_CFG "kmsg=console\n");
+}
+
+/* boot: what it starts, what it says and what it leaves. */
+static void
+test_cli_boot(void)
+{
+	static const char failure[] = "The kernel /boot/vmunix.new was not found on disk0:2.\n\nCan't open boot file";
+
+	machine_reset(PARTITION_CFG);
+	add_example();
+	start();
+	open_cli();
+	expect(expect_output("boot", "Boot device: disk0:2  File and args: /boot/vmunix " BOOT_ARGS "\n") == ZBL_MENU_BOOT, "boot");
+	expect(zbl_menu_result(&menu) == &menu.made, "the made text");
+	expect(zbl_menu_console_started(&menu) == 1, "asked on the command line");
+	expect_made("unchanged", PARTITION_CFG);
+
+	/* A file, a device, both, and options for this start only. */
+	start();
+	open_cli();
+	expect(expect_output("boot vmunix.old 1 .", "Usage: boot [DEVICE] [FILE] [NAME=VALUE ...]\n") == ZBL_MENU_DRAW, "three words");
+	expect_output("boot a b c", "Usage: boot [DEVICE] [FILE] [NAME=VALUE ...]\n");
+	expect_output("boot kmsg=console vmunix", "Usage: boot [DEVICE] [FILE] [NAME=VALUE ...]\n");
+	expect_output("boot vmunix.old disk0:2", "Usage: boot [DEVICE] [FILE] [NAME=VALUE ...]\n");
+	expect_output("boot disk0:1,vmunix-UAT-35 x", "Usage: boot [DEVICE] [FILE] [NAME=VALUE ...]\n");
+	expect_output("boot overlay-root=x", "Use boot-device and data-file for the images.\n");
+	expect_output("boot kmsg=console broken", "Usage: boot [DEVICE] [FILE] [NAME=VALUE ...]\n");
+	expect_made("none of it kept", PARTITION_CFG);
+	expect(command("boot vmunix.old") == ZBL_MENU_BOOT, "a kernel");
+	expect_text("its line", output_after("boot vmunix.old"), folded("Boot device: disk0:2  File and args: /boot/vmunix.old " BOOT_ARGS "\n", 80));
+	expect_made("that kernel", "kernel=rootpart:/boot/vmunix.old\n" ROOT_LINE SWAP_LINE "login=graphical\n");
+	start();
+	open_cli();
+	expect(command("boot disk0:1,vmunix-UAT-35") == ZBL_MENU_BOOT, "a kernel of the loader's");
+	expect_text("its line", output_after("boot disk0:1,vmunix-UAT-35"), folded("Boot device: disk0:1  File and args: /vmunix-UAT-35 " BOOT_ARGS "\n", 80));
+	start();
+	open_cli();
+	expect(command("boot disk0:2,/boot/vmunix.x kmsg=console") == ZBL_MENU_BOOT, "both");
+	expect_text("its line", output_after("boot disk0:2,/boot/vmunix.x kmsg=console"),
+		    folded("Boot device: disk0:2  File and args: /boot/vmunix.x " BOOT_ARGS " kmsg=console\n", 80));
+
+	/* A device or a file that cannot be opened. */
+	start();
+	open_cli();
+	expect(expect_output("boot disk0:7",
+			     "Boot device: disk0:7  File and args:\n"
+			     "disk0 has no zedBSD partition 7.\n"
+			     "\n"
+			     "Can't open boot device\n"
+			     "\n") == ZBL_MENU_DRAW, "no device");
+	expect_output("boot vmunix.new",
+		      "Boot device: disk0:2  File and args: vmunix.new\n"
+		      "The kernel /boot/vmunix.new was not found on disk0:2.\n"
+		      "\n"
+		      "Can't open boot file\n"
+		      "\n");
+	expect_made("as before", PARTITION_CFG);
+	expect(zbl_menu_console_started(&menu) == 0, "nothing started");
+
+	/* What the loader cannot open comes back to the prompt, the settings as before. */
+	expect(command("boot /boot/vmunix.new kmsg=console") == ZBL_MENU_BOOT, "the loader is asked");
+	expect(zbl_menu_fail(&menu, failure, zbl_menu_result(&menu)) == ZBL_MENU_DRAW, "back");
+	expect(zbl_menu_console(&menu), "on the command line");
+	expect(zbl_menu_console_started(&menu) == 0, "over");
+	expect_made("as before", PARTITION_CFG);
+	expect_text("told", output_after("boot /boot/vmunix.new kmsg=console"),
+		    folded("Boot device: disk0:2  File and args: /boot/vmunix.new " BOOT_ARGS " kmsg=console\n"
+			   "The kernel /boot/vmunix.new was not found on disk0:2.\n"
+			   "\n"
+			   "Can't open boot file\n"
+			   "\n", 80));
+	expect(press(ZBL_MENU_KEY_ESCAPE) == ZBL_MENU_DRAW, "the screen it came from");
+	expect(zbl_menu_second(&menu) == ZBL_MENU_NONE, "no countdown");
+
+	/* A refusal of the loader takes the settings back too. */
+	open_cli();
+	expect(command("boot kmsg=console") == ZBL_MENU_BOOT, "asked");
+	zbl_menu_refuse(&menu, "No.");
+	expect(zbl_menu_console_started(&menu) == 0, "refused");
+	expect_made("as before", PARTITION_CFG);
+	expect_text_end("No.\n", output_after("boot kmsg=console"));
+
+	/* A word of one's own keeps the whole line of boot. */
+	start();
+	open_cli();
+	command(": old  boot disk0:2 vmunix.old kmsg=console ;");
+	for (unsigned turn = 0; turn < 2; turn++) {
+		expect(command("old") == ZBL_MENU_BOOT, "the word boots");
+		expect_made("with its words", "kernel=rootpart:/boot/vmunix.old\n" ROOT_LINE SWAP_LINE "login=graphical\nkmsg=console\n");
+		zbl_menu_fail(&menu, failure, zbl_menu_result(&menu));
+		expect_made("as before", PARTITION_CFG);
+	}
+
+	/* Two partitions need their number. */
 	machine_reset(PARTITION_CFG);
 	add_example();
 	add_partition(5, (uint64_t)100 << 30, OTHER_GUID);
 	start();
 	open_cli();
-	expect_output("system partition", "> system partition\nnot found: (no name)\n");
-	expect_output("system partition 5", "> system partition 5\nsystem: zedBSD partition 5\n");
-
-	/* The typed line holds 255 characters and shows its end. */
-	machine_reset(PARTITION_CFG);
-	start();
-	open_cli();
-	for (index = 0; index < 300; index++)
-		type_char((char)('a' + index % 26), 0);
-	expect(menu.typed_length == 255, "255 characters");
-	zbl_menu_row(&menu, 1, &row);
-	expect(strlen(row.name) == ZBL_MENU_ROW_NAME_SIZE - 1, "the row is full");
-	expect(strncmp(row.name, "...", 3) == 0, "the start is dropped");
-	expect(strlen(row.name) != 0 && row.name[strlen(row.name) - 1] == 'a' + 254 % 26, "the end is shown");
-	press(ZBL_MENU_KEY_ENTER);
-
-	/* 255 and 29 characters of the answer: four lines of seventy and one of four. */
-	expect(menu.log_length > 6 && memcmp(menu.log + menu.log_length - 6, "\nelp.\n", 6) == 0, "a long command");
+	expect_output("boot disk0",
+		      "Boot device: disk0  File and args:\n"
+		      "disk0 has 2 zedBSD partitions. Say which: disk0:2 or disk0:5.\n"
+		      "\n"
+		      "Can't open boot device\n"
+		      "\n");
 }
 
-/* ls shows forty names and says how many more there are. */
-static void
-test_cli_many(void)
-{
-	static const unsigned counts[] = { 39, 40, 41, 400 };
-	static const char *const more[] = { NULL, NULL, "1 more. Type ls PART to narrow them.\n", "360 more. Type ls PART to narrow them.\n" };
-	static char name[64];
-	static struct zbl_boot_item item;
-	size_t before;
-	unsigned which;
-	unsigned index;
-	unsigned lines;
-	size_t at;
-
-	for (which = 0; which < 4; which++) {
-		machine_reset(PARTITION_CFG);
-		add_partition(2, (uint64_t)459 << 30, ROOT_GUID);
-		for (index = 0; index < counts[which]; index++) {
-			memset(&item, 0, sizeof(item));
-			snprintf(item.name, sizeof(item.name), "vmunix-%03u", index);
-			item.size = 1 << 20;
-			item.modified = 100000 - index;
-			item.place = 2;
-			zbl_boot_list_add(&list, &item);
-		}
-		zbl_boot_list_sort(&list);
-		start();
-		open_cli();
-		before = menu.log_length;
-		command("ls");
-		lines = 0;
-		for (at = before; at < menu.log_length; at++) {
-			if (menu.log[at] == '\n')
-				lines++;
-		}
-		expect(lines == 1 + (counts[which] > 40 ? 41 : counts[which]), "forty at most");
-		snprintf(name, sizeof(name), "vmunix-%03u", counts[which] > 40 ? 39 : counts[which] - 1);
-		menu.log[menu.log_length - 1] = '\0';
-		expect(strstr(menu.log + before, name) != NULL, "the last shown");
-		menu.log[menu.log_length - 1] = '\n';
-		if (more[which] != NULL)
-			expect(memcmp(menu.log + menu.log_length - strlen(more[which]), more[which], strlen(more[which])) == 0, "how many more");
-		else
-			expect(strstr(menu.log + before, "narrow them.") == NULL, "no more");
-	}
-}
-
-/* Long lines split at seventy characters; the output keeps its newest lines. */
-static void
-test_cli_room(void)
-{
-	static const char *const help_lines[] = {
-		"> help", "show            what would be started", "ls [PART]       kernels and images",
-		"kernel NAME     choose the kernel", "system NAME     choose the system image, or partition [N]",
-		"data NAME       choose the data image", "set NAME=VALUE  add an option", "unset NAME      take an option away",
-		"before          take the settings before", "boot            start once", "save            save as the usual start",
-		"menu            back to the menu",
-	};
-	static char long_cfg[1024];
-	static char wanted[1024];
-	struct zbl_menu_page page;
-	struct zbl_menu_row row;
-	size_t used;
-	size_t at;
-	size_t length;
-	unsigned index;
-	unsigned line;
-	unsigned lines;
-	int whole;
-
-	/* A line of 511 bytes: seven of seventy and one of twenty-one. */
-	used = (size_t)snprintf(long_cfg, sizeof(long_cfg), "a=");
-	memset(long_cfg + used, 'x', 509);
-	used += 509;
-	long_cfg[used++] = '\n';
-	long_cfg[used] = '\0';
-	machine_reset(long_cfg);
-	start();
-	open_cli();
-	used = (size_t)snprintf(wanted, sizeof(wanted), "> show\n");
-	for (index = 0; index < 7; index++) {
-		memcpy(wanted + used, long_cfg + index * 70, 70);
-		used += 70;
-		wanted[used++] = '\n';
-	}
-	memcpy(wanted + used, long_cfg + 490, 21);
-	used += 21;
-	used += (size_t)snprintf(wanted + used, sizeof(wanted) - used, "\nChoose a system first.\n");
-	expect_output("show", wanted);
-
-	/* Exactly seventy is one line, seventy-one two. */
-	machine_reset("a=12345678901234567890123456789012345678901234567890123456789012345678\nb=123456789012345678901234567890123456789012345678901234567890123456789\n");
-	start();
-	open_cli();
-	expect_output("show",
-		      "> show\n"
-		      "a=12345678901234567890123456789012345678901234567890123456789012345678\n"
-		      "b=12345678901234567890123456789012345678901234567890123456789012345678\n"
-		      "9\n"
-		      "Choose a system first.\n");
-
-	/* The output drops whole lines from its start when full. */
-	machine_reset(PARTITION_CFG);
-	start();
-	open_cli();
-	for (index = 0; index < 60; index++)
-		command("help");
-	expect(menu.log_length <= ZBL_MENU_LOG_SIZE, "within the room");
-	expect(menu.log_length > ZBL_MENU_LOG_SIZE - 100, "nearly full");
-	expect(menu.log[menu.log_length - 1] == '\n', "ends a line");
-	lines = 0;
-	whole = 1;
-	at = 0;
-	while (at < menu.log_length) {
-		length = 0;
-		while (at + length < menu.log_length && menu.log[at + length] != '\n')
-			length++;
-		for (line = 0; line < sizeof(help_lines) / sizeof(help_lines[0]); line++) {
-			if (strlen(help_lines[line]) == length && memcmp(menu.log + at, help_lines[line], length) == 0)
-				break;
-		}
-		if (line == sizeof(help_lines) / sizeof(help_lines[0]))
-			whole = 0;
-		at += length + 1;
-		lines++;
-	}
-	expect(whole, "every line whole");
-	zbl_menu_page(&menu, &page);
-	expect(page.rows == lines + 1, "a row a line and the typed one");
-	expect(page.selected == page.rows - 1, "the typed row is selected");
-	zbl_menu_row(&menu, lines - 1, &row);
-	expect(row.kind == ZBL_MENU_ROW_TEXT, "a line of output");
-	expect_text("the newest line last", row.name, "menu            back to the menu");
-
-	/* Many short lines stay within a thousand rows. */
-	machine_reset("#x\n");
-	start();
-	open_cli();
-	for (index = 0; index < 1500; index++)
-		command("boot");
-	zbl_menu_page(&menu, &page);
-	expect(page.rows <= 1001, "a thousand lines at most");
-}
-
-/* The command line makes the same text as the screens do. */
+/* The new commands make the same text as the commands before them did. */
 static void
 test_cli_equals_screens(void)
 {
@@ -3478,12 +3939,21 @@ test_cli_equals_screens(void)
 	add_example();
 	start();
 	open_cli();
-	command("system rootfs-UAT-34.img");
-	command("data data-test.img");
-	command("set kmsg=console");
-	command("set xe.native=off");
+	command("setenv boot-device disk0:1,rootfs-UAT-34.img");
+	command("setenv data-file data-test.img");
+	command("setenv kmsg console");
+	command("setenv xe.native off");
 	expect(command("boot") == ZBL_MENU_BOOT, "boot");
 	expect_text_of("on the command line", zbl_menu_result(&menu), wanted);
+}
+
+/* Checks that a text ends with another. */
+static void
+expect_text_end(const char *wanted, const char *got)
+{
+	size_t length = strlen(got);
+
+	expect(length >= strlen(wanted) && strcmp(got + length - strlen(wanted), wanted) == 0, wanted);
 }
 
 /* The disk is asked for once, from whichever screen needs it first. */
@@ -3569,15 +4039,19 @@ test_random(void)
 {
 	static const char letters[] = "vmunix-UAT345rootfsdatb= = /:hlpsow";
 	static const char *const commands[] = {
-		"help", "show", "ls", "ls UAT", "kernel vmunix.old", "kernel vmunix-UAT-35", "kernel a/b", "system rootfs-UAT-35.img",
-		"system partition", "system partition 5", "data data-test.img", "set kmsg=console xe.native=off", "set a=b c",
-		"unset login", "before", "boot", "save", "menu", "",
+		"help", "help boot", "words", "printenv", "printenv login", "dir", "dir UAT", "banner",
+		"setenv boot-file vmunix.old", "setenv boot-file vmunix-UAT-35", "setenv boot-file /a/b", "setenv boot-device disk0:1,rootfs-UAT-35.img",
+		"setenv boot-device disk0", "setenv boot-device disk0:5", "setenv data-file data-test.img", "setenv kmsg console", "setenv a b c",
+		"unsetenv login", "set-default boot-device", "set-default boot-file", "set-default kmsg", "set-defaults",
+		"before", "boot", "boot vmunix.old kmsg=console", "boot disk0:7", "save", "menu", "reset-all", "", ": two 2 ;", "two .",
+		"begin 0 until",
 	};
 	const struct zbl_config *given;
 	struct zbl_config_report report;
 	const struct zbl_config *result;
 	struct zbl_menu_page page;
 	struct zbl_menu_row row;
+	struct zbl_ok_view view;
 	enum zbl_menu_action action;
 	uint32_t key;
 	uint32_t round;
@@ -3616,7 +4090,9 @@ test_random(void)
 			continue;
 		}
 		key = random_number(24);
-		if (page.console && random_number(3) == 0) {
+		if (zbl_menu_console(&menu) && random_number(100) == 0)
+			zbl_menu_console_size(&menu, 20 + random_number(70), 5 + random_number(30));
+		if (zbl_menu_console(&menu) && random_number(3) == 0) {
 			type_text(commands[random_number(sizeof(commands) / sizeof(commands[0]))]);
 			action = press(ZBL_MENU_KEY_ENTER);
 			typed++;
@@ -3637,6 +4113,10 @@ test_random(void)
 		else
 			action = press(ZBL_MENU_KEY_DOWN);
 
+		if (action == ZBL_MENU_RUN)
+			action = zbl_menu_run(&menu);
+		if (action == ZBL_MENU_RESTART || action == ZBL_MENU_POWER_OFF)
+			zbl_menu_refuse(&menu, "Restarting...");
 		if (action == ZBL_MENU_LIST) {
 			zbl_menu_listed(&menu, random_number(2));
 			lists++;
@@ -3671,8 +4151,10 @@ test_random(void)
 			if (row.kind != ZBL_MENU_ROW_ITEM && row.kind != ZBL_MENU_ROW_TYPED)
 				good = 0;
 		}
-		if (page.console && page.rows > 1001) {
-			good = 0;
+		if (zbl_menu_console(&menu) && ok_storage.columns != 0) {
+			view = view_row(random_number(ZBL_OK_ROWS_MAX));
+			if (view.length > ok_storage.screen.columns || view.cursor >= (int)ok_storage.screen.columns)
+				good = 0;
 		}
 		if (page.rows != 0) {
 			zbl_menu_row(&menu, random_number((uint32_t)page.rows), &row);

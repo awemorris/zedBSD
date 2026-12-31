@@ -51,6 +51,12 @@ static const char *const typed_names[TYPED_TYPES] = {
 /* The bytes of an element of each type. */
 static const unsigned typed_sizes[TYPED_TYPES] = {1, 1, 1, 2, 2, 4, 4, 4, 8, 8, 8, 2};
 
+/* The element type of each of the host's element types (enum js_typed_element), constant for the life of the program. */
+static const uint32_t typed_host_types[] = {TYPED_INT32, TYPED_UINT32, TYPED_FLOAT32};
+
+/* What a typed array that reaches nothing is read from: never NULL, and nothing is read. */
+static const uint32_t typed_no_elements = 0U;
+
 /* The most bytes a buffer that owns its bytes holds. */
 #define TYPED_BYTES_MAX	(1UL << 30)
 
@@ -1150,6 +1156,86 @@ js_typed_bytes(
 		}
 	}
 	return 0;
+}
+
+/*
+ * Gives the elements a typed array of the type reaches now, none once it is
+ * detached (for the host's own users): 0 when value is no typed array of
+ * that type.  *elements is never NULL, and stays good until the next script
+ * or detach.
+ */
+int
+js_typed_elements(
+	vm_value value,
+	enum js_typed_element type,
+	const void **elements,
+	size_t *count)
+{
+	const struct typed_view *view;
+	uint32_t length;
+
+	/* Only a typed array of that type has them. */
+	view = typed_view_of(value);
+	if (view == NULL || view->type != typed_host_types[type])
+		return 0;
+
+	/* The elements the view reaches now, or the place that stands for none. */
+	length = typed_view_length(view);
+	*count = length;
+	*elements = &typed_no_elements;
+	if (length != 0U)
+		*elements = typed_view_bytes(view);
+
+	/* The value is such an array. */
+	return 1;
+}
+
+/*
+ * Makes a typed array of one of the host's element types over a new
+ * ArrayBuffer holding a copy of count elements (for the host's own users).
+ */
+int
+js_typed_from_elements(
+	struct vm_realm *realm,
+	enum js_typed_element type,
+	const void *elements,
+	size_t count,
+	vm_value *result)
+{
+	struct typed_buffer *buffer;
+	vm_value made;
+	uint32_t stored;
+	size_t size;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
+
+	/* A buffer of the elements' size. */
+	*result = VM_VALUE_UNDEFINED;
+	stored = typed_host_types[type];
+	size = typed_sizes[stored];
+	if (count > TYPED_BYTES_MAX / size) {
+		status = vm_throw_range_error(realm, "Invalid typed array length");
+		return vm_pin_return(realm->heap, mark, status);
+	}
+	made = VM_VALUE_UNDEFINED;
+	status = typed_make_buffer(realm, count * size, NULL, &made);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The elements as they are stored; none for an empty array. */
+	buffer = typed_buffer_of(made);
+	if (count != 0U)
+		memcpy(buffer->data, elements, count * size);
+
+	/* The view of the whole buffer. */
+	status = typed_make_view(realm, (int)stored, typed_type_prototype(realm, (int)stored), made, 0, (uint32_t)count, 0, 0, result);
+
+	/* Gives the answer back. */
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /* The native property operations. */

@@ -676,6 +676,11 @@ refusal(
 		{ "nofiles", EOPNOTSUPP, "" },
 		{ "missing", ENOENT, "" },
 		{ "notdir", ENOTDIR, "" },
+		{ "noshare", ENOENT, "STATUS_BAD_NETWORK_NAME" },
+		{ "notdisk", ENOTDIR, "share: not a disk share" },
+		{ "nofolder", ENOENT, "STATUS_OBJECT_NAME_NOT_FOUND" },
+		{ "nopath", ENOENT, "STATUS_OBJECT_PATH_NOT_FOUND" },
+		{ "afile", ENOTDIR, "folder: not a folder" },
 		{ "access", EACCES, "" },
 		{ "lost", ENOTCONN, "" }
 	};
@@ -1487,6 +1492,7 @@ static void
 try_one(
 	const char *host,
 	const char *place,
+	const char *folder,
 	const char *want)
 {
 	struct rf_registration entry;
@@ -1494,6 +1500,7 @@ try_one(
 
 	fill(&entry, "", "try", host);
 	snprintf(entry.place.place, sizeof(entry.place.place), "%s", place);
+	snprintf(entry.place.folder, sizeof(entry.place.folder), "%s", folder);
 	spawn_probe(&probe, "--try", "");
 	send_start(&probe, &entry, "test", 1, 0, 0);
 	expect(host, wait_results(&probe, 1, 10000));
@@ -1531,8 +1538,15 @@ test_words(
 	size_t index;
 
 	for (index = 0; index < sizeof(table) / sizeof(table[0]); index++)
-		try_one(table[index][0], "", table[index][1]);
-	try_one("err-missing", "share", "share");
+		try_one(table[index][0], "", "", table[index][1]);
+	try_one("err-missing", "share", "", "share");
+
+	/* A folder in a share: what is missing is told apart. */
+	try_one("err-noshare", "share", "dir", "share");
+	try_one("err-notdisk", "share", "dir", "share");
+	try_one("err-nofolder", "share", "dir", "folder");
+	try_one("err-nopath", "share", "dir/inner", "folder");
+	try_one("err-afile", "share", "file.txt", "folder");
 
 	/* A test asks and is answered; a new key taken or not. */
 	fill(&entry, "", "try", "secret-w");

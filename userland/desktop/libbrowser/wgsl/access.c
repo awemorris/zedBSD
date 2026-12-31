@@ -13,10 +13,12 @@
  * A part of memory (through a reference or a pointer) is a reference to that
  * part in the same address space with the same access.  A part of a value is a
  * value, which is worked out when the value and the index are constants; an
- * index that is no constant takes a constant value in its concrete type.  A
- * part of what is not known yet is not known either, and makes no error.
+ * index that is no constant takes a constant value in its concrete type.  The
+ * members of the structures that built-in functions give are found by their
+ * words.
  */
 
+#include "wgsl/builtin.h"
 #include "wgsl/check-internal.h"
 #include "wgsl/internal.h"
 
@@ -45,7 +47,6 @@ struct access_base {
 	uint32_t type;			/* the value's type, or what the memory holds */
 	enum wgsl_space space;		/* of memory only */
 	enum wgsl_access access;
-	int known;			/* whether it is known at all */
 	int memory;			/* a reference or a pointer */
 	int pointer;
 };
@@ -54,6 +55,7 @@ static int access_base(struct wgsl_checker *checker, uint32_t node, struct acces
 static int access_swizzle(struct wgsl_checker *checker, uint32_t node, const struct access_base *base);
 static int access_components(struct wgsl_checker *checker, uint32_t node, uint32_t count, uint32_t *components, uint32_t *length);
 static int access_field(struct wgsl_checker *checker, uint32_t node, const struct access_base *base);
+static uint32_t access_member_find(const struct wgsl_checker *checker, uint32_t node, uint32_t type);
 static int access_element(struct wgsl_checker *checker, uint32_t node, const struct access_base *base);
 static int access_index_type(struct wgsl_checker *checker, uint32_t node, uint32_t *type);
 static int access_range(struct wgsl_checker *checker, uint32_t node, const struct wgsl_type *whole, int64_t *value);
@@ -61,7 +63,6 @@ static int access_reference(struct wgsl_checker *checker, uint32_t node, const s
 static int access_component_of_vector(const struct wgsl_checker *checker, uint32_t node);
 static int access_view(struct wgsl_checker *checker, uint32_t node, enum wgsl_type_kind kind, enum wgsl_space space, uint32_t store, enum wgsl_access access, uint32_t *view);
 static int access_token_refuse(struct wgsl_checker *checker, uint32_t node, const char *text);
-static void access_unknown(struct wgsl_checker *checker, uint32_t node);
 
 /*
  * Works out a member of a structure or the components of a vector named after
@@ -82,10 +83,6 @@ wgsl_access_member(
 	status = access_base(checker, expression->a, &base);
 	if (status != 0)
 		return status;
-	if (base.known == 0) {
-		access_unknown(checker, node);
-		return 0;
-	}
 
 	/* A vector's components and a structure's members are the parts with names. */
 	found = wgsl_type_at(&checker->checked->types, base.type);
@@ -121,10 +118,6 @@ wgsl_access_index(
 	status = access_base(checker, expression->a, &base);
 	if (status != 0)
 		return status;
-	if (base.known == 0) {
-		access_unknown(checker, node);
-		return 0;
-	}
 
 	/* Only vectors, matrices and arrays have elements. */
 	found = wgsl_type_at(&checker->checked->types, base.type);
@@ -158,16 +151,12 @@ wgsl_access_address(
 	int component;
 	int status;
 
-	/* The operand must be known. */
+	/* A type or a function is no value. */
 	operand = checker->checked->module->nodes[node].a;
 	stage = checker->checked->node_stages[operand];
 	if (stage == WGSL_STAGE_NONE) {
 		status = wgsl_check_refuse(checker, operand, ACCESS_NOT_VALUE);
 		return status;
-	}
-	if (stage == WGSL_STAGE_UNKNOWN) {
-		access_unknown(checker, node);
-		return 0;
 	}
 
 	/* Only memory has an address, and the handles of textures and samplers have none. */
@@ -215,16 +204,12 @@ wgsl_access_indirection(
 	enum wgsl_access access;
 	int status;
 
-	/* The operand must be known. */
+	/* A type or a function is no value. */
 	operand = checker->checked->module->nodes[node].a;
 	stage = checker->checked->node_stages[operand];
 	if (stage == WGSL_STAGE_NONE) {
 		status = wgsl_check_refuse(checker, operand, ACCESS_NOT_VALUE);
 		return status;
-	}
-	if (stage == WGSL_STAGE_UNKNOWN) {
-		access_unknown(checker, node);
-		return 0;
 	}
 
 	/* Only a pointer has something behind it; a reference is not loaded to find one. */
@@ -267,20 +252,17 @@ access_base(
 	uint32_t type;
 	int status;
 
-	/* A type or a function has no parts, and what is not known is left so. */
+	/* A type or a function has no parts. */
 	memset(base, 0, sizeof(*base));
 	stage = checker->checked->node_stages[node];
 	if (stage == WGSL_STAGE_NONE) {
 		status = wgsl_check_refuse(checker, node, ACCESS_NOT_VALUE);
 		return status;
 	}
-	if (stage == WGSL_STAGE_UNKNOWN)
-		return 0;
 
 	/* A view's parts are those of what it holds. */
 	type = checker->checked->node_types[node];
 	found = wgsl_type_at(&checker->checked->types, type);
-	base->known = 1;
 	base->type = type;
 	if (found->kind == WGSL_TYPE_REFERENCE || found->kind == WGSL_TYPE_POINTER) {
 		base->memory = 1;
@@ -445,7 +427,6 @@ access_field(
 	const struct wgsl_type *found;
 	const struct wgsl_member *members;
 	const char *why;
-	uint32_t name;
 	uint32_t count;
 	uint32_t index;
 	uint32_t type;
@@ -459,17 +440,13 @@ access_field(
 	expression = &checker->checked->module->nodes[node];
 	found = wgsl_type_at(&checker->checked->types, base->type);
 	count = found->member_count;
-	members = wgsl_member_at(&checker->checked->types, base->type, 0U);
-	name = checker->checked->names.symbols[expression->token];
-	for (index = 0; index < count; index++) {
-		if (members[index].name == name)
-			break;
-	}
+	index = access_member_find(checker, node, base->type);
 	if (index == count) {
 		status = access_token_refuse(checker, node, ACCESS_NO_MEMBER);
 		return status;
 	}
-	type = members[index].type;
+	members = wgsl_member_at(&checker->checked->types, base->type, index);
+	type = members->type;
 
 	/* A member of memory is a part of it. */
 	if (base->memory != 0) {
@@ -495,6 +472,48 @@ access_field(
 
 	/* Succeeded: the member. */
 	return 0;
+}
+
+/*
+ * Gives which member of a structure the name after '.' says, or how many
+ * members it has when none does.
+ */
+static uint32_t
+access_member_find(
+	const struct wgsl_checker *checker,
+	uint32_t node,
+	uint32_t type)
+{
+	const struct wgsl_node *expression;
+	const struct wgsl_type *found;
+	const struct wgsl_member *members;
+	const char *text;
+	size_t length;
+	uint32_t name;
+	uint32_t index;
+	int known;
+
+	/* A structure a built-in function gives names its members by words. */
+	expression = &checker->checked->module->nodes[node];
+	found = wgsl_type_at(&checker->checked->types, type);
+	if (found->count >= WGSL_BUILTIN_RESULT_NAME) {
+		text = wgsl_module_text(checker->checked->module, expression->token, &length);
+		known = wgsl_builtin_member(found->count, text, length, &index);
+		if (known == 0)
+			index = found->member_count;
+		return index;
+	}
+
+	/* A declared structure's members are known by their names' numbers. */
+	members = wgsl_member_at(&checker->checked->types, type, 0U);
+	name = checker->checked->names.symbols[expression->token];
+	for (index = 0; index < found->member_count; index++) {
+		if (members[index].name == name)
+			break;
+	}
+
+	/* Succeeded: the member, or the count of them. */
+	return index;
 }
 
 /* Takes an element of a vector or an array, or a column of a matrix. */
@@ -524,10 +543,6 @@ access_element(
 	status = access_index_type(checker, expression->b, &type);
 	if (status != 0)
 		return status;
-	if (type == 0U) {
-		access_unknown(checker, node);
-		return 0;
-	}
 	value = 0;
 	found = wgsl_type_at(&checker->checked->types, base->type);
 	status = access_range(checker, expression->b, found, &value);
@@ -585,10 +600,7 @@ access_element(
 	return 0;
 }
 
-/*
- * Takes an index as the i32 or u32 it must be, an abstract integer as an i32;
- * *type is 0 when the index is not known.
- */
+/* Takes an index as the i32 or u32 it must be, an abstract integer as an i32. */
 static int
 access_index_type(
 	struct wgsl_checker *checker,
@@ -601,8 +613,6 @@ access_index_type(
 	status = wgsl_expression_value(checker, node, type);
 	if (status != 0)
 		return status;
-	if (*type == 0U)
-		return 0;
 
 	/* Only the integers index. */
 	if (*type == WGSL_TYPE_ABSTRACT_INT)
@@ -745,13 +755,4 @@ access_token_refuse(
 
 	/* The module is not one that may be. */
 	return EINVAL;
-}
-
-/* Marks a part of what is not known yet. */
-static void
-access_unknown(
-	struct wgsl_checker *checker,
-	uint32_t node)
-{
-	wgsl_expression_give(checker, node, 0U, WGSL_STAGE_UNKNOWN, 0U);
 }

@@ -92,6 +92,19 @@ webgl_get_error(
 }
 
 /*
+ * Refuses a name with a zero character, which the calls that take a name as a
+ * C string cannot be given.  A lost context records nothing.
+ */
+void
+webgl_refuse_name(
+	struct webgl_context *context,
+	const char *function)
+{
+	/* The error of a name WebGL does not take. */
+	webgl_error(context, function, GL_INVALID_VALUE, "the name has a zero character");
+}
+
+/*
  * Remembers an error of a WebGL call and reports it.  A lost context records
  * nothing.
  */

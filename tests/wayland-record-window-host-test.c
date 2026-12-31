@@ -1339,6 +1339,15 @@ kwl_key_ask_draw_head(
 	(void)command;
 }
 
+void
+kwl_confirm_ask_draw_head(
+	struct kwl_server *desktop,
+	struct kwl_list *command)
+{
+	(void)desktop;
+	(void)command;
+}
+
 /* App Home shut. */
 float
 kwl_home_progress(

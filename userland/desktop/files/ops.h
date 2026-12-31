@@ -43,7 +43,8 @@ enum fm_task_kind {
 	FM_TASK_RESTORE,
 	FM_TASK_DELETE,
 	FM_TASK_DUPLICATE,
-	FM_TASK_LINK
+	FM_TASK_LINK,
+	FM_TASK_DROP		/* asked of fm_task_new alone: a move that becomes a copy when its first source is on another file system */
 };
 
 /*
@@ -159,6 +160,22 @@ struct fm_walk {
 	size_t mkdir_step;
 };
 
+/* The pool of threads and its jobs (work.h). */
+struct fm_work;
+struct fm_work_pool;
+
+/* How far a task is, for the window; a copy the task's thread puts out. */
+struct fm_task_progress {
+	unsigned kind;
+	unsigned state;
+	uint64_t files_total;
+	uint64_t files_done;
+	uint64_t bytes_total;
+	uint64_t bytes_done;
+	int has_away;
+	int cloud_fetching;
+};
+
 /*
  * One background task.
  *
@@ -167,11 +184,21 @@ struct fm_walk {
  * then carried out a slice at a time, a large file in chunks.  results
  * pairs each source with where it went (for undo and for selecting the
  * outcome).
+ *
+ * While a job carries the task out (task-run.c), only the job touches it,
+ * except work, which is the window's, and progress and stop, which are under
+ * the job's lock; id, sources, source_count, destination and undoing do not
+ * change once it started.  While a look at its names runs (actions.c), only
+ * the look changes it, and not its kind, state or figures, which the window
+ * reads for the status.
  */
 struct fm_task {
 	unsigned id;
 	unsigned kind;
 	unsigned state;
+
+	/* Whether the move is only what a drop does by default, until the plan has compared the file systems. */
+	int by_default;
 
 	/* What it works on, and the folder it works into. */
 	char **sources;
@@ -277,6 +304,18 @@ struct fm_task {
 
 	/* How its outcome is recorded: 0 as a new change, 1 not at all (an undo), 2 as a change redone. */
 	int undoing;
+
+	/* The job that carries the task out (NULL before it starts and once taken), what it told last and whether it is to stop (both under the job's lock). */
+	struct fm_work *work;
+	struct fm_task_progress progress;
+	int stop;
+
+	/* For a copy that ended, which results have no trash to undo into (NULL until then). */
+	unsigned char *trashless;
+
+	/* Whether the names it would take are still to be looked at, and whether it is the paste of a cut, which empties the clipboard once it is queued. */
+	int unlooked;
+	int cut;
 };
 
 /*
@@ -352,6 +391,18 @@ int fm_ops_mkdir_parents(const char *path);
 int fm_ops_rename_new(const char *source, const char *target);
 int fm_unique_name(const char *folder, const char *name, const char *suffix, char *path, size_t size);
 uint64_t fm_ops_clock(void);
+
+/* Carrying a task out on a thread, or in the caller without one (task-run.c). */
+/* Starts carrying a task out on a thread of the pool; without a pool nothing starts.  Returns 0 or an errno value. */
+int fm_task_begin(struct fm_task *task, struct fm_work_pool *pool);
+/* Moves a task on: takes the job's end, or without a job works for the budget.  Returns 1 while there is more. */
+int fm_task_go_on(struct fm_task *task, uint64_t budget_ms);
+/* Stops a task: at once without a job, else when the call it is in returns. */
+void fm_task_stop(struct fm_task *task);
+/* Waits, without a limit, until the task's job has ended.  Without a job it returns at once. */
+void fm_task_wait(struct fm_task *task);
+/* Copies how far a task is. */
+void fm_task_told(const struct fm_task *task, struct fm_task_progress *progress);
 
 /* The trash (trash.c). */
 int fm_trash_path(char *path, size_t size);

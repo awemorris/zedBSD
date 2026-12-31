@@ -6,9 +6,9 @@
  */
 
 /*
- * The Security Keys page (before it the Users page's security keys card;
- * docs/architecture/security.md, "The security key"): the Software Security
- * Key (page-users-pin.c), and the FIDO2 keys that log in and unlock on this
+ * The Sign-in page (before it the Users page's security keys card;
+ * docs/architecture/security.md, "The security key"): the PIN
+ * (page-users-pin.c), and the FIDO2 keys that log in and unlock on this
  * machine's screen.
  *
  * The keys card lists the user's keys as the desktop tells them
@@ -120,7 +120,7 @@ static int keys_options_draw(struct se_app *app, struct kl_canvas *canvas, int x
 static unsigned keys_option_now(const struct se_app *app);
 
 /*
- * Draws the Security Keys page's cards from a top edge; returns the edge
+ * Draws the Sign-in page's cards from a top edge; returns the edge
  * below them.
  */
 int
@@ -133,7 +133,7 @@ se_keys_draw(
 {
 	int bottom;
 
-	/* The Software Security Key, the keys, and how a key signs in. */
+	/* The PIN, the keys, and how a key signs in. */
 	bottom = se_keys_soft_draw(app, canvas, x, top, width);
 	bottom = keys_card_draw(app, canvas, x, bottom + KEYS_GAP, width);
 	bottom = keys_options_draw(app, canvas, x, bottom + KEYS_GAP, width);
@@ -141,7 +141,7 @@ se_keys_draw(
 }
 
 /*
- * Carries out a click on a control of the Security Keys page.
+ * Carries out a click on a control of the Sign-in page.
  */
 void
 se_keys_press(
@@ -155,7 +155,7 @@ se_keys_press(
 	int taken;
 	int ops;
 
-	/* The Software Security Key's. */
+	/* The PIN card's. */
 	taken = se_keys_soft_press(app, index);
 	if (taken)
 		return;
@@ -234,7 +234,7 @@ se_keys_result(
 		return 0;
 
 	/* The PIN's, or a key's. */
-	if (keys->flow == SE_KEYS_FLOW_PIN_SET || keys->flow == SE_KEYS_FLOW_PIN_REMOVE) {
+	if (keys->flow == SE_KEYS_FLOW_PIN_SET) {
 		se_keys_soft_result(app, error);
 	} else {
 		keys_result(app, error);

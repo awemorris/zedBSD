@@ -168,6 +168,9 @@ zbl_ok_forth_line(
 		forth->line[index] = line[index];
 	forth->line[length] = 0;
 
+	/* The caller has ended the row of the line before. */
+	forth->out_open = 0;
+
 	/* Makes the line the source to read. */
 	forth->sources[0].bytes = forth->line;
 	forth->sources[0].length = length;

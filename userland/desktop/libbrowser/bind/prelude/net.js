@@ -23,7 +23,8 @@
 // decodeText(buffer, label, sniff) reads bytes in the encoding a label names (sniff 1: an HTML meta prescan, 2: an XML
 // declaration, when the label names none) as [text, encodingNumber], integrityMatches(metadata, buffer) tells whether bytes
 // match integrity metadata, and
-// parseDocument(text, type, unsafe, url, mime, encodingNumber) makes the document of a response (null when the XML is not well formed).
+// parseDocument(text, type, unsafe, url, mime, encodingNumber) makes the document of a response (null when the XML is not well formed),
+// and setWasmSource(function) keeps the function(source, done, failed) that reads a response for WebAssembly's streaming forms.
 // The native send drops the forbidden request-headers of Fetch from a script's lines and adds the Referer (the host adds the Origin).
 // tools/gen-prelude.py makes bind/prelude-net.inc from this file.
 (function (native, g) {
@@ -135,7 +136,7 @@
       });
     });
   }
-  var STATUS_TEXT = { 200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 206: 'Partial Content', 301: 'Moved Permanently',
+  var STATUS_TEXT = { 200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 205: 'Reset Content', 206: 'Partial Content', 301: 'Moved Permanently',
     302: 'Found', 303: 'See Other', 304: 'Not Modified', 307: 'Temporary Redirect', 308: 'Permanent Redirect', 400: 'Bad Request',
     401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed', 408: 'Request Timeout', 409: 'Conflict',
     410: 'Gone', 413: 'Payload Too Large', 429: 'Too Many Requests', 500: 'Internal Server Error', 501: 'Not Implemented',
@@ -861,6 +862,7 @@
   }
   // Whether the signal of the fetch a body came from was aborted, and its reason: a response shares it with its clones.
   function newAbort() { return { __proto__: null, aborted: false, reason: undefined }; }
+  // The members that read a body, put on C's prototype; returns the function that takes the body of an object of C's.
   function bodyMixin(C) {
     var P = C.prototype;
     // The byte stream of a body: one chunk (the whole body) when it is first read, then the end.  Nothing is pulled before a read.
@@ -951,13 +953,17 @@
         return fd;
       });
     });
+    return consume;
   }
 
   // ---- Response
+  // The Response objects made here (a brand the page cannot give another object).
+  var RESPONSES = new SAFE_WEAK_SET();
   class Response {
     constructor(body = undefined, init) {
       var b, stream = null, status, statusText, headers;
       BRAND_PLATFORM(this, 'Response');
+      WEAK_SET_ADD(RESPONSES, this);
       if (STREAMS && STREAMS.is(body)) {
         if (STREAMS.unusable(body)) throw new SAFE_TYPE_ERROR("Failed to construct 'Response': Response body object should not be disturbed or locked");
         stream = body;
@@ -998,7 +1004,8 @@
     clone() {
       var r, branches;
       if (this._used || (this._stream && (this._stream.locked || this._stream._disturbed))) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
-      r = new Response(null, { __proto__: null, status: this._status === 0 ? 200 : this._status, statusText: this._statusText, headers: this._headers });
+      // The status is put in afterwards: one from the network may be outside what the constructor takes.
+      r = new Response(null, { __proto__: null, status: 200, statusText: this._statusText, headers: this._headers });
       this._cloned = r._cloned = true;
       r._headers._guard = this._headers._guard;
       r._abort = this._abort;
@@ -1030,10 +1037,30 @@
       return r;
     }
   }
-  bodyMixin(Response);
+  var consumeResponse = bodyMixin(Response);
+  var HEADERS_GET = UNCURRY(Headers.prototype.get);
   tag(Response, 'Response');
   def(g, 'Response', Response);
   def(g, 'Headers', Headers);
+
+  // The bytes of the response a script gives to WebAssembly.compileStreaming or instantiateStreaming: done(bytes, or null for no
+  // body) or failed(reason) is called once.  The response is read through its own fields, whatever a page put over its members.
+  native.setWasmSource(function (source, done, failed) {
+    var WHERE = "Failed to execute 'compile' on 'WebAssembly': ";
+    var bytes = PROMISE_THEN(PROMISE_RESOLVE(source), function (response) {
+      var type;
+      if (response === null || typeof response !== 'object' || !WEAK_SET_HAS(RESPONSES, response))
+        throw new SAFE_TYPE_ERROR(WHERE + 'An argument must be provided, which must be a Response or Promise<Response> object');
+      if (response._status < 200 || response._status > 299) throw new SAFE_TYPE_ERROR(WHERE + 'HTTP status code is not ok');
+      type = HEADERS_GET(response._headers, 'content-type');
+      if (type === null || lower(trimHTTP(type)) !== 'application/wasm')
+        throw new SAFE_TYPE_ERROR(WHERE + "Incorrect response MIME type. Expected 'application/wasm'.");
+      if (response._used || (response._stream && (response._stream.locked || response._stream._disturbed)))
+        throw new SAFE_TYPE_ERROR(WHERE + 'Cannot compile WebAssembly.Module from an already read Response');
+      return PROMISE_THEN(consumeResponse(response), function (src) { return typeof src === 'string' ? utf8Encode(src) : src; });
+    });
+    PROMISE_THEN(bytes, done, failed);
+  });
 
   // ---- Request
   var METHODS = { __proto__: null, DELETE: 1, GET: 1, HEAD: 1, OPTIONS: 1, POST: 1, PUT: 1 };
@@ -1284,7 +1311,8 @@
       function hasBody(status) { return !(status === 204 || status === 205 || status === 304 || request._method === 'HEAD'); }
       // The Response of a status, final URL, header lines and type (not opaque), with no body yet.
       function makeResponse(status, finalUrl, lines, type) {
-        var r = new Response(null, { __proto__: null, status: status < 200 ? 200 : status, headers: new Headers() });
+        // The status is put in below: a server may send one outside what the constructor takes, 600 and more.
+        var r = new Response(null, { __proto__: null, status: 200, headers: new Headers() });
         r._status = status;
         r._statusText = STATUS_TEXT[status] || '';
         r._headers = parseHeaderLines(lines);

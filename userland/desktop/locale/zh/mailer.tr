@@ -248,6 +248,9 @@ msg	the server refused the connection	服务器拒绝了连接
 msg	the network cannot reach the server	网络无法到达服务器
 msg	the server closed the connection	服务器关闭了连接
 msg	TLS cannot be set up	无法建立 TLS
+msg	the TLS connection could not be made ({1})	无法建立 TLS 连接（{1}）
+msg	the server turned the connection away ({1})	服务器未接受连接（{1}）
+msg	the server ended the session ({1})	服务器结束了会话（{1}）
 msg	the server refused the user name or the password	服务器拒绝了用户名或密码
 msg	it failed ({1})	失败（{1}）
 # A file's kind and size (store.c).

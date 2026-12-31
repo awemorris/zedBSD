@@ -485,6 +485,79 @@ wgsl_type_struct(
 }
 
 /*
+ * Makes the structure of two members that a built-in function gives, named by
+ * a number that no declaration's node has.
+ *
+ * A name already made gives its structure again.  A structure of abstract
+ * members, which only a constant expression can hold, has no layout: its
+ * align and size are 0, and it is neither concrete nor storable.
+ */
+int
+wgsl_type_result(
+	struct wgsl_types *types,
+	uint32_t name,
+	uint32_t first,
+	uint32_t second,
+	uint32_t *made,
+	const char **why)
+{
+	struct wgsl_type type;
+	struct wgsl_member members[2];
+	const struct wgsl_type *one;
+	const struct wgsl_type *other;
+	struct wgsl_member *stored;
+	uint32_t position;
+	uint32_t found;
+	uint32_t depth;
+	uint32_t at;
+	int status;
+
+	/* The two members, which have no names among the module's. */
+	memset(members, 0, sizeof(members));
+	members[0].type = first;
+	members[1].type = second;
+
+	/* A structure of concrete members is made as any structure is. */
+	one = wgsl_type_at(types, first);
+	other = wgsl_type_at(types, second);
+	if ((one->flags & other->flags & WGSL_TYPE_CONCRETE) != 0) {
+		status = wgsl_type_struct(types, name, members, 2U, made, &at, why);
+		return status;
+	}
+
+	/* The abstract structure may have been made before. */
+	depth = one->depth;
+	if (other->depth > depth)
+		depth = other->depth;
+	memset(&type, 0, sizeof(type));
+	type.kind = WGSL_TYPE_STRUCT;
+	type.count = name;
+	position = types_position(types, &type, &found);
+	if (found != 0) {
+		*made = found;
+		return 0;
+	}
+
+	/* Its members are copied past the table's last, and counted once the type is made. */
+	type.flags = WGSL_TYPE_PLAIN | WGSL_TYPE_CONSTRUCTIBLE;
+	type.depth = depth + 1U;
+	status = wb_vector_reserve(&types->members, 2U);
+	if (status != 0)
+		return status;
+	stored = (struct wgsl_member *)types->members.items + types->members.count;
+	memcpy(stored, members, sizeof(members));
+	type.members = (uint32_t)types->members.count;
+	type.member_count = 2U;
+	status = types_add(types, &type, position, made, why);
+	if (status != 0)
+		return status;
+	types->members.count += 2U;
+
+	/* Succeeded: *made names the structure. */
+	return 0;
+}
+
+/*
  * Makes a texture type.  The sample is read for sampled and multisampled
  * textures, the format and the access for storage textures; texture_external
  * has no arguments.

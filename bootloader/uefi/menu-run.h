@@ -7,7 +7,8 @@
 
 /*
  * The UEFI loader's running of the boot menu: the pictures it draws on, the
- * keys and seconds it takes, and what it does on its own.
+ * rows of the command line, the keys and seconds it takes, and what it does
+ * on its own.
  */
 
 #ifndef KERN_BOOTLOADER_UEFI_MENU_RUN_H
@@ -16,8 +17,13 @@
 #include "include/uefi.h"
 #include "menu-wait.h"
 #include "bootloader/common/boot-menu.h"
+#include "bootloader/common/ok-screen.h"
 
-/* What the menu runs on; read_list fills the machine's list, sorted, and returns whether it is whole. */
+/*
+ * What the menu runs on; read_list fills the machine's list, sorted, and
+ * returns whether it is whole.  drawn is the caller's room for
+ * ZBL_OK_ROWS_MAX rows of the command line as they are on the screen.
+ */
 struct zbl_uefi_menu_run {
 	EFI_SYSTEM_TABLE *system;
 	EFI_GRAPHICS_OUTPUT_PROTOCOL *gop;
@@ -25,6 +31,7 @@ struct zbl_uefi_menu_run {
 	struct zbl_menu *menu;
 	int (*read_list)(void *context);
 	void *context;
+	struct zbl_ok_view *drawn;
 };
 
 /*

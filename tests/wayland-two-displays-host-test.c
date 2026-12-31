@@ -344,6 +344,7 @@ void kwl_cursor_images_rescale(struct kwl_server *server) { (void)server; }
 void kwl_glass_output_resized(struct kwl_server *server) { (void)server; }
 void kwl_key_view_refit(void) { }
 void kwl_admin_ask_refit(void) { }
+void kwl_confirm_ask_refit(void) { }
 
 /* Stands in for the images the render thread holds. */
 void

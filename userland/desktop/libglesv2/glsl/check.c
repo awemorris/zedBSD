@@ -70,10 +70,11 @@ struct check_candidate {
 
 /*
  * The loops and switches around the statement being checked, innermost
- * last (a continue needs a loop; one inside a switch is not supported).
+ * last, and the node of each switch (a continue marks those it leaves).
  */
 struct check_breakables {
 	unsigned kinds[CHECK_MAX_BREAKABLE];
+	struct glsl_node *switches[CHECK_MAX_BREAKABLE];
 	unsigned count;
 };
 
@@ -154,6 +155,7 @@ static const struct glsl_type *check_operator(struct glsl_shader *shader, struct
 static const struct glsl_type *check_arithmetic(unsigned op, const struct glsl_type *left, const struct glsl_type *right);
 static void check_balance(struct glsl_shader *shader, struct glsl_node **left, struct glsl_node **right);
 static const struct glsl_type *check_assign(struct glsl_shader *shader, struct glsl_node *node);
+static const struct glsl_type *check_comma(struct glsl_shader *shader, struct glsl_node *node);
 static const struct glsl_type *check_ternary(struct glsl_shader *shader, struct glsl_node *node);
 static const struct glsl_type *check_call(struct glsl_shader *shader, struct glsl_node *node);
 static unsigned check_arguments(struct glsl_shader *shader, struct glsl_node *node, const struct glsl_type **types, unsigned capacity, int *error);
@@ -165,6 +167,7 @@ static const struct glsl_type *check_user_call(struct glsl_shader *shader, struc
 static struct glsl_function *check_overload(struct glsl_shader *shader, struct glsl_function *functions, const struct glsl_type **types, unsigned count, int convert, int *ambiguous);
 static const struct glsl_type *check_builtin_call(struct glsl_shader *shader, struct glsl_node *node, const struct glsl_type **types, unsigned count);
 static const struct glsl_type *check_field(struct glsl_shader *shader, struct glsl_node *node);
+static int check_sampler_member(struct glsl_shader *shader, struct glsl_node *node, const struct glsl_type *field_type);
 static int check_swizzle(struct glsl_shader *shader, struct glsl_node *node, const struct glsl_type *type);
 static const struct glsl_type *check_index(struct glsl_shader *shader, struct glsl_node *node);
 static const struct glsl_type *check_length(struct glsl_shader *shader, struct glsl_node *node);
@@ -1744,13 +1747,13 @@ check_struct(
 	struct glsl_node *variable;
 	const struct glsl_type *member_type;
 	const struct glsl_type *field_type;
+	const struct glsl_type *element_type;
 	struct glsl_symbol *symbol;
 	uint64_t values;
 	unsigned count;
 	unsigned index;
 	unsigned other;
 	int differs;
-	int has_sampler;
 	int status;
 
 	/* A definition is resolved once. */
@@ -1783,10 +1786,12 @@ check_struct(
 			if ((variable->flags & GLSL_NODE_ARRAY) != 0U)
 				field_type = check_array(shader, member_type, variable, variable->child[0], variable->line);
 
-			/* Samplers in structs, and initializers, are not supported. */
-			has_sampler = glsl_type_contains_sampler(field_type);
-			if (has_sampler)
-				glsl_error(shader, variable->line, "samplers in structs are not supported");
+			/* Images in structs, and initializers, are not supported. */
+			element_type = field_type;
+			if (element_type->kind == GLSL_KIND_ARRAY)
+				element_type = element_type->element;
+			if (element_type->kind == GLSL_KIND_SAMPLER && element_type->image)
+				glsl_error(shader, variable->line, "images in structs are not supported");
 			if (variable->child[1] != NULL)
 				glsl_error(shader, variable->line, "struct members cannot have initializers");
 
@@ -2516,12 +2521,16 @@ check_prototype(
 	int same;
 	int differs;
 	int redefined;
+	int has_sampler;
 
 	/* The return type. */
 	return_type = check_type(shader, node->child[0]);
 	check_float_precision(shader, node->child[0]->precision, return_type, node->line);
 	if (node->child[0]->storage != GLSL_STORAGE_NONE && node->child[0]->storage != GLSL_STORAGE_CONST)
 		glsl_error(shader, node->line, "a return type cannot have a storage qualifier");
+	has_sampler = glsl_type_contains_sampler(return_type);
+	if (has_sampler)
+		glsl_error(shader, node->line, "a function cannot return a sampler");
 	check_reserved_name(shader, node->name, node->line);
 
 	/* The parameters. */
@@ -3014,6 +3023,7 @@ check_switch(
 	/* The body, a scope whose first statement is a label. */
 	if (breakables->count == CHECK_MAX_BREAKABLE)
 		glsl_fatal(shader, node->line, "switches nested too deeply");
+	breakables->switches[breakables->count] = node;
 	breakables->kinds[breakables->count++] = CHECK_BREAKABLE_SWITCH;
 	check_push_scope(shader);
 	defaults = 0U;
@@ -3070,6 +3080,8 @@ check_jump(
 	struct glsl_node *node,
 	struct check_breakables *breakables)
 {
+	unsigned index;
+
 	/* discard only in fragment shaders. */
 	if (node->kind == GLSL_N_DISCARD) {
 		if (shader->stage != GLSL_STAGE_FRAGMENT)
@@ -3084,15 +3096,16 @@ check_jump(
 		return;
 	}
 
-	/* continue needs a loop, and this compiler does not take one from inside a switch. */
-	if (breakables->count == 0U) {
-		glsl_error(shader, node->line, "continue outside a loop");
-		return;
+	/* continue leaves the switches between it and the innermost loop. */
+	for (index = breakables->count; index > 0U; index--) {
+		if (breakables->kinds[index - 1U] == CHECK_BREAKABLE_LOOP)
+			break;
+		breakables->switches[index - 1U]->flags |= GLSL_NODE_CONTINUED;
 	}
 
-	/* A continue from inside a switch would need a flag to leave it (not supported). */
-	if (breakables->kinds[breakables->count - 1U] == CHECK_BREAKABLE_SWITCH)
-		glsl_error(shader, node->line, "continue inside a switch is not supported");
+	/* It needs that loop. */
+	if (index == 0U)
+		glsl_error(shader, node->line, "continue outside a loop");
 }
 
 /* Checks a return against the function's return type. */
@@ -3249,6 +3262,30 @@ check_chained(
 	return 0;
 }
 
+/* Checks a comma: its second operand's type, which a sampler's cannot be (only a sampler's own name, or an element of an array, names it). */
+static const struct glsl_type *
+check_comma(
+	struct glsl_shader *shader,
+	struct glsl_node *node)
+{
+	const struct glsl_type *type;
+	int has_sampler;
+
+	/* Both operands. */
+	(void)check_expression(shader, node->child[0]);
+	type = check_expression(shader, node->child[1]);
+
+	/* No sampler comes out of an operator. */
+	has_sampler = glsl_type_contains_sampler(type);
+	if (has_sampler) {
+		glsl_error(shader, node->line, "samplers cannot be the operands of a comma");
+		return glsl_type_error();
+	}
+
+	/* Succeeded: the second operand's. */
+	return type;
+}
+
 /* Checks an expression by its kind; returns its type. */
 static const struct glsl_type *
 check_expression_kind(
@@ -3291,8 +3328,7 @@ check_expression_kind(
 		type = check_ternary(shader, node);
 		return type;
 	case GLSL_N_COMMA:
-		(void)check_expression(shader, node->child[0]);
-		type = check_expression(shader, node->child[1]);
+		type = check_comma(shader, node);
 		return type;
 	case GLSL_N_CALL:
 		type = check_call(shader, node);
@@ -4730,6 +4766,9 @@ check_field(
 			differs = strcmp(type->fields[index].name, node->name);
 			if (differs == 0) {
 				node->field = index;
+				status = check_sampler_member(shader, node, type->fields[index].type);
+				if (status != 0)
+					return glsl_type_error();
 				return type->fields[index].type;
 			}
 		}
@@ -4751,6 +4790,57 @@ check_field(
 	/* Nothing else has members. */
 	check_type_error(shader, node->line, "%s has no members", type, NULL);
 	return glsl_type_error();
+}
+
+/*
+ * Refuses a struct's sampler (or array of samplers) named through a
+ * computed subscript where the version does not let an array of samplers
+ * take one.  Returns 0, or -1 when refused.
+ */
+static int
+check_sampler_member(
+	struct glsl_shader *shader,
+	struct glsl_node *node,
+	const struct glsl_type *field_type)
+{
+	const struct glsl_type *element;
+	const struct glsl_node *object;
+	unsigned mask;
+	int computed;
+
+	/* Only a sampler or an array of samplers. */
+	element = field_type;
+	if (element->kind == GLSL_KIND_ARRAY)
+		element = element->element;
+	if (element->kind != GLSL_KIND_SAMPLER)
+		return 0;
+
+	/* Whether any subscript on the way to it is computed. */
+	computed = 0;
+	for (object = node->child[0]; object->kind == GLSL_N_FIELD || object->kind == GLSL_N_INDEX; object = object->child[0]) {
+		if (object->kind == GLSL_N_INDEX && object->child[1]->constant == NULL)
+			computed = 1;
+	}
+
+	/* Constant subscripts name one sampler. */
+	if (!computed)
+		return 0;
+
+	/* The versions that refuse a computed index of an array of samplers. */
+	mask = glsl_version_mask(shader);
+	if ((mask & GLSL_IN_DESKTOP_130_UP) != 0U && (mask & GLSL_IN_SHADER5) == 0U) {
+		glsl_error(shader, node->line, "an array of samplers takes a constant index (GLSL 4.00 or GL_ARB_gpu_shader5 takes others)");
+		return -1;
+	}
+
+	/* OpenGL ES 3.00 and 3.10 refuse it too. */
+	if ((mask & GLSL_IN_ES300) != 0U) {
+		glsl_error(shader, node->line, "an array of samplers takes a constant index in OpenGL ES 3.00 and 3.10");
+		return -1;
+	}
+
+	/* Succeeded: the language lets it pass (the link decides whether it can). */
+	return 0;
 }
 
 /* Reads a swizzle's components (from one of xyzw, rgba, stpq) into the node. */
@@ -4858,11 +4948,12 @@ check_index(
 	 * An array of samplers takes a computed (dynamically uniform) index
 	 * from GLSL 4.00 or GL_ARB_gpu_shader5; desktop 1.30 to 3.30 and
 	 * OpenGL ES 3.00 and 3.10 take only constant ones (OpenGL ES 1.00
-	 * keeps its own loop indices).
+	 * keeps its own loop indices).  An array of structs with samplers is
+	 * judged where one of their samplers is named.
 	 */
 	has_sampler = 0;
-	if (type->kind == GLSL_KIND_ARRAY && node->child[1]->constant == NULL)
-		has_sampler = glsl_type_contains_sampler(type);
+	if (type->kind == GLSL_KIND_ARRAY && node->child[1]->constant == NULL && type->element->kind == GLSL_KIND_SAMPLER)
+		has_sampler = 1;
 	if (has_sampler) {
 		mask = glsl_version_mask(shader);
 		if ((mask & GLSL_IN_DESKTOP_130_UP) != 0U && (mask & GLSL_IN_SHADER5) == 0U) {

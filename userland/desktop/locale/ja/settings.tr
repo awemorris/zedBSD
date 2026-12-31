@@ -1720,9 +1720,9 @@ msg	PIN and security keys	PIN とセキュリティキー
 # userland/desktop/settings/page-users.c:188
 msg	Sign in and unlock with a PIN or a FIDO2 security key.	PIN または FIDO2 セキュリティキーでサインインとロック解除を行います。
 # userland/desktop/settings/page-users.c:189
-msg	They are set on the Security Keys page.	セキュリティキーのページで設定します。
+msg	They are set on the Sign-in page.	「サインイン」のページで設定します。
 # userland/desktop/settings/page-users.c:190, userland/desktop/settings/page-users.c:191
-msg	Security Keys	セキュリティキー
+msg	Sign-in	サインイン
 # userland/desktop/settings/page-users.c:359
 msg	Users on this computer	このコンピュータのユーザー
 # userland/desktop/settings/page-users.c:361
@@ -1758,8 +1758,6 @@ msg	Sign-in Methods	サインイン方法
 # userland/desktop/settings/page-users-password.c:319
 msg	What the login and locked screens take. The console, su, sudo and SSH always take your password.	ログイン画面とロック画面で受け付ける認証方法です。コンソール、su、sudo、SSH では常にパスワードが使われます。
 # userland/desktop/settings/page-users-pin.c:90
-msg	Software Security Key	ソフトウェアセキュリティキー
-# userland/desktop/settings/page-users-pin.c:90
 msg	A PIN of four to six digits that signs in and unlocks on this computer's screen.	このコンピュータの画面でサインインやロック解除に使う 4〜6 桁の PIN です。
 # userland/desktop/settings/page-users-pin.c:92
 msg	This desktop cannot set a PIN here.	このデスクトップではここで PIN を設定できません。
@@ -1791,6 +1789,26 @@ msg	Static address	固定アドレス
 msg	Not known	不明
 # userland/desktop/settings/search.c:290
 msg	Nothing matches "{1}".	「{1}」に一致する項目はありません。
+plural	{1} result for "{2}".	{1} results for "{2}".	「{2}」の検索結果: {1} 件
+# The names of the settings the search lists (search.c search_settings).
+msg	Wi-Fi radio	Wi-Fi の電波
+msg	Networks around	周囲のネットワーク
+msg	Network key	ネットワークのパスワード
+msg	Netmask	サブネットマスク
+msg	MAC address	MAC アドレス
+msg	Bytes received and sent	受信と送信のバイト数
+msg	Connection status	接続状態
+msg	DNS servers	DNS サーバー
+msg	Network activity	ネットワーク通信量
+msg	Solid look	ソリッドの外観
+msg	Desktop picture	デスクトップの画像
+msg	Disk usage	ディスクの使用量
+msg	Touchpad speed	タッチパッドの速度
+msg	Touchpad acceleration	タッチパッドの加速度
+msg	Touchpad scrolling	タッチパッドのスクロール
+msg	Key repeat rate	キーのリピート速度
+msg	System version	システムのバージョン
+msg	Uptime	稼働時間
 # userland/desktop/settings/search.c:534
 # userland/desktop/settings/storage.c:48
 msg	There is no home folder to analyse.	解析するホームフォルダがありません。
@@ -1830,6 +1848,24 @@ msg	Try the key again, or press Next and connect later in Settings.	キーをも
 msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	Wi-Fi も有線接続も見つかりませんでした。「次へ」で先に進み、あとで「設定 > イーサネット」または「Wi-Fi」から接続できます。
 # userland/desktop/settings/welcome.c:948
 msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	ようこそ画面の完了を記録できませんでした。次回ログイン時にも表示されます。もう一度押すと先に進みます。
+# userland/desktop/settings/wired.c:112
+msg	Type an IPv4 address such as 192.168.1.20.	192.168.1.20 のような IPv4 アドレスを入力してください。
+# userland/desktop/settings/wired.c:120
+msg	Type a subnet mask such as 255.255.255.0.	255.255.255.0 のようなサブネットマスクを入力してください。
+# userland/desktop/settings/wired.c:126
+msg	The address is the subnet's own or its broadcast; choose another.	このアドレスはサブネット自体かブロードキャストのものです。別のアドレスを選んでください。
+# userland/desktop/settings/wired.c:136
+msg	The router must be another address of the same subnet.	ルーターは同じサブネットの別のアドレスにしてください。
+# userland/desktop/settings/wired.c:149
+msg	The first DNS server is not an IPv4 address that can be reached.	DNS サーバー 1 は到達できる IPv4 アドレスではありません。
+# userland/desktop/settings/wired.c:151
+msg	The second DNS server is not an IPv4 address that can be reached.	DNS サーバー 2 は到達できる IPv4 アドレスではありません。
+# userland/desktop/settings/wired.c:161
+msg	Type the first DNS server before the second.	DNS サーバー 1 を先に入力してください。
+# userland/desktop/settings/wired.c:219
+msg	Applying the settings of {1}...	{1} の設定を適用しています...
+# userland/desktop/settings/wired.c:247
+msg	The settings of {1} are applied and kept.	{1} の設定を適用して保存しました。
 # userland/desktop/settings/wired.c:252
 msg	Only a member of the network group may change the wired settings.	network グループのメンバーのみが有線設定を変更できます。
 # userland/desktop/settings/wired.c:255
@@ -1844,7 +1880,7 @@ msg	{1} d {2} h {3} min	{1} 日 {2} 時間 {3} 分
 msg	{1} h {2} min	{1} 時間 {2} 分
 msg	{1} min	{1} 分
 msg	{1} GB ({2} GB free)	{1} GB（空き {2} GB）
-msg	The PIN and the security keys you sign in with.	サインインに使う PIN とセキュリティキーです。
+msg	How you sign in to this computer and unlock it.	このコンピュータへのサインインとロック解除の方法です。
 msg	The device is paired.	デバイスをペアリングしました。
 msg	The phone is paired.	電話をペアリングしました。
 msg	The device is removed.	デバイスを削除しました。
@@ -1927,10 +1963,10 @@ msg	Standard	標準
 msg	You	あなた
 # The password's and the sign-in methods' popups (page-users-password.c), the PIN's (page-users-pin.c) and a popup's steps (dialog.c).
 msg	Step {1} of {2}	手順 {1} / {2}
-msg	PIN (Software Security Key)	PIN（ソフトウェアセキュリティキー）
+msg	PIN	PIN
 msg	Security Key	セキュリティキー
-msg	Not set up: set a PIN on the Security Keys page.	未設定: 「セキュリティキー」のページで PIN を設定してください。
-msg	No key registered: add one on the Security Keys page.	キーが登録されていません: 「セキュリティキー」のページで追加してください。
+msg	Not set up: set a PIN on the Sign-in page.	未設定です。「サインイン」のページで PIN を設定してください。
+msg	No key registered: add one on the Sign-in page.	キーが登録されていません。「サインイン」のページで追加してください。
 msg	The password or a security key must stay on.	パスワードかセキュリティキーのどちらかはオンにしておく必要があります。
 msg	Your password is changed. Use the new one from now on.	パスワードを変更しました。これからは新しいパスワードを使ってください。
 msg	Sign-in methods	サインインの方法
@@ -1966,17 +2002,26 @@ msg	Looking for your PIN...	PIN を確認しています...
 msg	No PIN is set. The login and locked screens take your password.	PIN は設定されていません。ログイン画面とロック画面ではパスワードを使います。
 msg	A PIN is set. The login and locked screens ask for it first.	PIN が設定されています。ログイン画面とロック画面ではまず PIN を求めます。
 msg	Set Up PIN	PIN を設定
-msg	The PIN is set. The login and locked screens take it from now on.	PIN を設定しました。これからログイン画面とロック画面で使えます。
-msg	The PIN is removed. The login and locked screens take your password.	PIN を削除しました。ログイン画面とロック画面ではパスワードを使います。
 msg	Your account is locked: it cannot have a PIN.	アカウントがロックされているため、PIN は設定できません。
 msg	The PIN is not accepted: use four to six digits.	この PIN は使えません。4〜6 桁の数字にしてください。
 msg	This desktop cannot set a PIN.	このデスクトップでは PIN を設定できません。
 msg	Another check is under way. Try again in a moment.	別の確認が進行中です。しばらくしてからやり直してください。
 msg	The PIN could not be changed.	PIN を変更できませんでした。
-msg	Remove the PIN	PIN を削除
-msg	Type your password to remove the PIN. The login and locked screens will take your password.	PIN を削除するにはパスワードを入力してください。ログイン画面とロック画面ではパスワードを使うようになります。
-msg	Type your password to set the PIN.	PIN を設定するにはパスワードを入力してください。
-msg	Choose four to six digits.	4〜6 桁の数字を決めてください。
+# The Secure PIN's rows and refusals (page-users-pin.c).
+msg	The digits that sign in and unlock on this computer's screen. One of the two is used.	ログイン画面とロック画面で使う数字です。どちらか一方を使います。
+msg	Kept by this computer's security chip.	このコンピュータのセキュリティチップが守ります。
+msg	Kept in a file on this computer.	このコンピュータのファイルに保存します。
+msg	In use.	使えます
+msg	Not used, since you have a Secure PIN.	Secure PIN を使っているので、使いません。
+msg	The security chip is not the one used before. Setting it up again replaces the old Secure PIN.	セキュリティチップが前と違います。もう一度設定すると、前の Secure PIN は使えなくなります。
+msg	Set Up	設定
+msg	Use This	こちらを使う
+msg	Change Secure PIN	Secure PIN を変更
+msg	Secure PIN	Secure PIN
+msg	The security chip did not answer. Nothing was changed.	セキュリティチップが応答しませんでした。何も変更していません。
+msg	Another system has locked the security chip, so the Secure PIN cannot be used.	ほかのシステムがセキュリティチップに鍵を掛けているため、Secure PIN を使えません。
+msg	This security chip cannot hold a Secure PIN.	このセキュリティチップでは Secure PIN を使えません。
+msg	The security chip takes no new PIN for now, after too many wrong tries. Leave the computer on and try again later.	間違いが続いたため、セキュリティチップは今、新しい PIN を受け付けません。電源を入れたまましばらく待ってください。
 msg	Set PIN	PIN を設定
 msg	New PIN	新しい PIN
 msg	Four to six digits	4〜6 桁の数字

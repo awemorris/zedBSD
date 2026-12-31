@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds and runs tests/uefi-menu-run-host-test.c: the UEFI loader's boot
-# menu from the start notice to the kernel, against a fake firmware, with
+# menu from the first screen to the kernel, against a fake firmware, with
 # UFS root images made by mk/tools/ufs_format.py.
 #
 #   sh tests/uefi-menu-run-host-test.sh [WORKDIR]
@@ -25,12 +25,15 @@ $CC $FLAGS "$ROOT/tests/uefi-menu-run-host-test.c" \
     "$LOADER/runtime-map.c" "$LOADER/runtime-pages.c" "$LOADER/volume-discovery.c" \
     "$LOADER/zedbsd-config.c" "$LOADER/root-config.c" \
     "$LOADER/boot-settings.c" "$LOADER/menu-files.c" "$LOADER/menu-firmware.c" \
-    "$LOADER/menu-keys.c" "$LOADER/menu-wait.c" "$LOADER/screen.c" \
+    "$LOADER/menu-keys.c" "$LOADER/menu-wait.c" \
+    "$LOADER/text-view.c" "$LOADER/machine-facts.c" \
+    "$COMMON/gallant-font.c" "$COMMON/boot-mark.c" "$COMMON/text-screen.c" \
+    "$COMMON/smbios.c" "$COMMON/start-screen.c" "$LOADER/screen.c" \
     "$LOADER/partitions.c" "$LOADER/boot-entries.c" "$LOADER/menu-run.c" \
-    "$COMMON/canvas.c" "$COMMON/menu-font.c" "$COMMON/menu-font-data.c" "$COMMON/boot-menu-hint.c" \
+    "$COMMON/canvas.c" "$COMMON/menu-font.c" "$COMMON/menu-font-data.c" \
     "$COMMON/boot-choice.c" "$COMMON/boot-config-edit.c" "$COMMON/boot-list.c" \
     "$COMMON/logo-path.c" "$COMMON/boot-override.c" "$COMMON/memory-map.c" "$COMMON/ufs-read.c" \
-    "$COMMON/boot-menu.c" "$COMMON/boot-menu-cli.c" "$COMMON/boot-menu-config.c" \
+    "$COMMON/boot-menu.c" "$COMMON/boot-menu-cli.c" "$COMMON/boot-menu-env.c" "$COMMON/ok-forth.c" "$COMMON/ok-forth-run.c" "$COMMON/ok-line.c" "$COMMON/ok-screen.c" "$COMMON/boot-menu-config.c" \
     "$COMMON/boot-menu-draw.c" "$COMMON/boot-menu-edits.c" "$COMMON/boot-menu-options.c" \
     "$COMMON/boot-menu-recovery.c" \
     -o "$WORK/test" || { echo "BUILD FAILED"; exit 1; }

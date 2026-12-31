@@ -659,6 +659,14 @@ kl_ui_hit_still(struct kl_ui *ui, uint32_t id, uint32_t index, const struct kl_r
 }
 
 void
+kl_ui_set_focus(struct kl_ui *ui, uint32_t id, uint32_t index)
+{
+	(void)ui;
+	(void)id;
+	(void)index;
+}
+
+void
 kl_ui_scroll_region(struct kl_ui *ui, uint32_t id, const struct kl_rect *rect, struct kl_scroll *scroll)
 {
 	(void)ui;

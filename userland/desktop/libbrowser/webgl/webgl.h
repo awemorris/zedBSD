@@ -118,6 +118,7 @@ struct webgl_object {
 	struct webgl_context *context;
 	struct webgl_object *next;
 	struct webgl_object *previous;
+	void *wrapper;	/* the page's object for this one, the bindings' to set and clear; NULL without one */
 };
 
 /* What a query gives: of which kind, count values in the array of that kind, a string or an object. */
@@ -162,6 +163,9 @@ void webgl_context_report(struct webgl_context *context, webgl_report *report, v
  * the state as it was.
  */
 GLenum webgl_get_error(struct webgl_context *context);
+
+/* Records INVALID_VALUE for a name with a zero character, which no call here can take: function is the WebGL name the page called. */
+void webgl_refuse_name(struct webgl_context *context, const char *function);
 void webgl_get_parameter(struct webgl_context *context, GLenum parameter, struct webgl_value *value);
 int webgl_is_enabled(struct webgl_context *context, GLenum capability);
 void webgl_clear(struct webgl_context *context, GLbitfield mask);
@@ -324,5 +328,56 @@ void webgl_draw_arrays(struct webgl_context *context, GLenum mode, GLint first, 
 void webgl_draw_elements(struct webgl_context *context, GLenum mode, GLsizei count, GLenum type, int64_t offset);
 void webgl_draw_arrays_instanced(struct webgl_context *context, GLenum mode, GLint first, GLsizei count, GLsizei instances);
 void webgl_draw_elements_instanced(struct webgl_context *context, GLenum mode, GLsizei count, GLenum type, int64_t offset, GLsizei instances);
+
+/*
+ * Textures.  A lost context does nothing for any of them (those that give a
+ * value give NULL, 0 or nothing).  A texture keeps the target it was first
+ * bound to.
+ */
+
+/* The page's bytes of an image: data is NULL only for the page's null, and element says what the view holds (GL_UNSIGNED_BYTE, GL_UNSIGNED_SHORT, GL_FLOAT, or 0 for another). */
+struct webgl_bytes {
+	const void *data;
+	size_t count;		/* in bytes */
+	GLenum element;
+};
+
+struct webgl_object *webgl_create_texture(struct webgl_context *context);
+void webgl_delete_texture(struct webgl_context *context, struct webgl_object *texture);
+int webgl_is_texture(struct webgl_context *context, const struct webgl_object *texture);
+void webgl_active_texture(struct webgl_context *context, GLenum unit);
+void webgl_bind_texture(struct webgl_context *context, GLenum target, struct webgl_object *texture);
+void webgl_tex_parameter(struct webgl_context *context, const char *function, GLenum target, GLenum parameter, GLint value);
+void webgl_get_tex_parameter(struct webgl_context *context, GLenum target, GLenum parameter, struct webgl_value *value);
+void webgl_tex_image_2d(struct webgl_context *context, GLenum target, GLint level, GLint internal_format, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const struct webgl_bytes *bytes);
+void webgl_tex_sub_image_2d(struct webgl_context *context, GLenum target, GLint level, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, const struct webgl_bytes *bytes);
+void webgl_generate_mipmap(struct webgl_context *context, GLenum target);
+
+/* compressedTexImage2D and compressedTexSubImage2D: no compressed format is offered, so every one is refused. */
+void webgl_compressed_refuse(struct webgl_context *context, const char *function, GLenum target);
+
+/*
+ * Framebuffers and renderbuffers.  A lost context does nothing for any of them
+ * (those that give a value give NULL, 0 or nothing; checkFramebufferStatus
+ * gives FRAMEBUFFER_UNSUPPORTED).  A NULL framebuffer is the drawing buffer.
+ * A deleted texture or renderbuffer stays in the framebuffers not in use.
+ */
+struct webgl_object *webgl_create_framebuffer(struct webgl_context *context);
+void webgl_delete_framebuffer(struct webgl_context *context, struct webgl_object *framebuffer);
+int webgl_is_framebuffer(struct webgl_context *context, const struct webgl_object *framebuffer);
+void webgl_bind_framebuffer(struct webgl_context *context, GLenum target, struct webgl_object *framebuffer);
+GLenum webgl_check_framebuffer_status(struct webgl_context *context, GLenum target);
+void webgl_framebuffer_texture_2d(struct webgl_context *context, GLenum target, GLenum attachment, GLenum face, struct webgl_object *texture, GLint level);
+void webgl_framebuffer_renderbuffer(struct webgl_context *context, GLenum target, GLenum attachment, GLenum renderbuffer_target, struct webgl_object *renderbuffer);
+void webgl_get_framebuffer_attachment_parameter(struct webgl_context *context, GLenum target, GLenum attachment, GLenum parameter, struct webgl_value *value);
+struct webgl_object *webgl_create_renderbuffer(struct webgl_context *context);
+void webgl_delete_renderbuffer(struct webgl_context *context, struct webgl_object *renderbuffer);
+int webgl_is_renderbuffer(struct webgl_context *context, const struct webgl_object *renderbuffer);
+void webgl_bind_renderbuffer(struct webgl_context *context, GLenum target, struct webgl_object *renderbuffer);
+void webgl_renderbuffer_storage(struct webgl_context *context, GLenum target, GLenum internal_format, GLsizei width, GLsizei height);
+void webgl_get_renderbuffer_parameter(struct webgl_context *context, GLenum target, GLenum parameter, struct webgl_value *value);
+
+/* About how many bytes an object keeps outside the page's heap; 0 for one that keeps none (any more). */
+uint64_t webgl_object_bytes(const struct webgl_object *object);
 
 #endif

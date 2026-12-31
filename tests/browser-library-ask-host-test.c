@@ -55,6 +55,7 @@ static void turn(struct browser_view *view);
 static void wait_ms(struct browser_view *view, int ms);
 static void run(struct browser_view *view, const char *script);
 static void stroke(struct browser_view *view, const char *key, const char *code, uint32_t modifiers);
+static void hold(struct browser_view *view, const char *key, const char *code, uint32_t modifiers);
 static void click(struct browser_view *view, float x, float y);
 static void check(int ok, const char *what);
 static void expect_asks(const char *what, const char *wanted);
@@ -168,6 +169,24 @@ stroke(
 {
 	(void)browser_view_key(view, key, code, "", 1, 0, modifiers);
 	turn(view);
+	(void)browser_view_key(view, key, code, "", 0, 0, modifiers);
+	turn(view);
+}
+
+/* Holds a key down over three of its repeats and lets it go. */
+static void
+hold(
+	struct browser_view *view,
+	const char *key,
+	const char *code,
+	uint32_t modifiers)
+{
+	int repeat;
+
+	for (repeat = 0; repeat < 4; repeat++) {
+		(void)browser_view_key(view, key, code, "", 1, repeat != 0, modifiers);
+		turn(view);
+	}
 	(void)browser_view_key(view, key, code, "", 0, 0, modifiers);
 	turn(view);
 }
@@ -412,6 +431,14 @@ key_cases(
 	stroke(view, "B", "KeyB", ctrl | shift);
 	expect_asks("12 Ctrl+Shift+B", "4");
 
+	/* A key held down asks once, however often it repeats. */
+	ask_count = 0;
+	hold(view, "h", "KeyH", ctrl);
+	hold(view, "d", "KeyD", ctrl);
+	hold(view, "O", "KeyO", ctrl | shift);
+	hold(view, "B", "KeyB", ctrl | shift);
+	expect_asks("17 keys held down", "1234");
+
 	/* A page that cancels keydown keeps its keys. */
 	run(view, "cancelKeys=true");
 	ask_count = 0;
@@ -434,6 +461,10 @@ key_cases(
 		stroke(view, "h", "KeyH", ctrl);
 		stroke(view, "B", "KeyB", ctrl | shift);
 		expect_asks("14 keys in a frame of another origin", "14");
+		ask_count = 0;
+		hold(view, "d", "KeyD", ctrl);
+		hold(view, "B", "KeyB", ctrl | shift);
+		expect_asks("17 keys held down in a frame of another origin", "24");
 	}
 
 	/* Keys that ask for nothing. */

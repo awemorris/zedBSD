@@ -148,6 +148,13 @@ struct ml_parsed {
 };
 
 /*
+ * How the words of a failure begin when a server sent us off, in its greeting
+ * or with a goodbye; the server's own words follow.
+ */
+#define ML_SAID_TURNED_AWAY	"the server turned the connection away: "
+#define ML_SAID_ENDED		"the server ended the session: "
+
+/*
  * An IMAP session: the connection, the number of the next command's tag,
  * the tag of an IDLE going on (0 for none), how many messages the folder
  * selected has, what the server can do (ML_IMAP_*), and the server's

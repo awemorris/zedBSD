@@ -1613,6 +1613,7 @@ I	AudioDestinationNode	AudioNode	0	illegal
 I	AudioListener	Object	0	illegal
 I	AudioNode	EventTarget	0	illegal
 I	AudioParam	Object	0	illegal
+I	AudioProcessingEvent	Event	2	new
 I	AudioScheduledSourceNode	AudioNode	0	illegal
 I	BaseAudioContext	EventTarget	0	illegal
 I	BiquadFilterNode	AudioNode	1	new
@@ -1624,11 +1625,13 @@ I	DelayNode	AudioNode	1	new
 I	DynamicsCompressorNode	AudioNode	1	new
 I	GainNode	AudioNode	1	new
 I	IIRFilterNode	AudioNode	2	new
+I	MediaElementAudioSourceNode	AudioNode	2	new
 I	OfflineAudioCompletionEvent	Event	2	new
 I	OfflineAudioContext	BaseAudioContext	1	new
 I	OscillatorNode	AudioScheduledSourceNode	1	new
 I	PannerNode	AudioNode	1	new
 I	PeriodicWave	Object	1	new
+I	ScriptProcessorNode	AudioNode	0	illegal
 I	StereoPannerNode	AudioNode	1	new
 I	WaveShaperNode	AudioNode	1	new
 
@@ -3963,6 +3966,10 @@ P	AudioParam	setTargetAtTime	op	3	-
 P	AudioParam	setValueAtTime	op	2	-
 P	AudioParam	setValueCurveAtTime	op	3	-
 P	AudioParam	constructor	op	0	-
+P	AudioProcessingEvent	playbackTime	attr	-	double
+P	AudioProcessingEvent	inputBuffer	attr	-	AudioBuffer
+P	AudioProcessingEvent	outputBuffer	attr	-	AudioBuffer
+P	AudioProcessingEvent	constructor	op	2	-
 P	AudioScheduledSourceNode	onended	attr-rw	-	EventHandler
 P	AudioScheduledSourceNode	start	op	0	-
 P	AudioScheduledSourceNode	stop	op	0	-
@@ -4022,6 +4029,8 @@ P	GainNode	gain	attr	-	AudioParam
 P	GainNode	constructor	op	1	-
 P	IIRFilterNode	getFrequencyResponse	op	3	-
 P	IIRFilterNode	constructor	op	2	-
+P	MediaElementAudioSourceNode	mediaElement	attr	-	HTMLMediaElement
+P	MediaElementAudioSourceNode	constructor	op	2	-
 P	OfflineAudioCompletionEvent	renderedBuffer	attr	-	AudioBuffer
 P	OfflineAudioCompletionEvent	constructor	op	2	-
 P	OfflineAudioContext	oncomplete	attr-rw	-	EventHandler
@@ -4053,6 +4062,9 @@ P	PannerNode	setOrientation	op	3	-
 P	PannerNode	setPosition	op	3	-
 P	PannerNode	constructor	op	1	-
 P	PeriodicWave	constructor	op	1	-
+P	ScriptProcessorNode	onaudioprocess	attr-rw	-	EventHandler
+P	ScriptProcessorNode	bufferSize	attr	-	long
+P	ScriptProcessorNode	constructor	op	0	-
 P	StereoPannerNode	pan	attr	-	AudioParam
 P	StereoPannerNode	constructor	op	1	-
 P	WaveShaperNode	curve	attr-rw	-	Float32Array?
@@ -5040,3 +5052,23 @@ S	WebGLRenderingContext	UNPACK_COLORSPACE_CONVERSION_WEBGL	const	37443	-
 S	WebGLRenderingContext	BROWSER_DEFAULT_WEBGL	const	37444	-
 S	WebGLRenderingContext	RGB8	const	32849	-
 S	WebGLRenderingContext	RGBA8	const	32856	-
+I	WebGLObject	Object	0	illegal
+P	WebGLObject	constructor	op	0	-
+I	WebGLBuffer	WebGLObject	0	illegal
+P	WebGLBuffer	constructor	op	0	-
+I	WebGLShader	WebGLObject	0	illegal
+P	WebGLShader	constructor	op	0	-
+I	WebGLProgram	WebGLObject	0	illegal
+P	WebGLProgram	constructor	op	0	-
+I	WebGLUniformLocation	Object	0	illegal
+P	WebGLUniformLocation	constructor	op	0	-
+I	WebGLActiveInfo	Object	0	illegal
+P	WebGLActiveInfo	size	attr	-	GLint
+P	WebGLActiveInfo	type	attr	-	GLenum
+P	WebGLActiveInfo	name	attr	-	DOMString
+P	WebGLActiveInfo	constructor	op	0	-
+I	WebGLShaderPrecisionFormat	Object	0	illegal
+P	WebGLShaderPrecisionFormat	rangeMin	attr	-	GLint
+P	WebGLShaderPrecisionFormat	rangeMax	attr	-	GLint
+P	WebGLShaderPrecisionFormat	precision	attr	-	GLint
+P	WebGLShaderPrecisionFormat	constructor	op	0	-

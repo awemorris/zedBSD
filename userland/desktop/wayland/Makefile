@@ -218,6 +218,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/rdp-headless.c \
 	userland/desktop/wayland/rdp-headless-proto.c \
 	userland/desktop/wayland/rdp-headless-out.c \
+	userland/desktop/wayland/remote-encoder.c \
 	userland/desktop/wayland/bridge.c \
 	userland/desktop/wayland/bridge-rules.c \
 	userland/desktop/wayland/plain-bar-layout.c \

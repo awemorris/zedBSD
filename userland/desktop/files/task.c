@@ -100,6 +100,7 @@ enum task_target {
 static unsigned task_next_id = 1U;
 
 static int task_plan(struct fm_task *task, uint64_t deadline);
+static void task_settle_drop(struct fm_task *task);
 static int task_plan_source(struct fm_task *task);
 static int task_resolve(struct fm_task *task, size_t owner, const char *source, const char *suffix, char *target, size_t size, unsigned *outcome);
 static void task_plan_replace_finish(struct fm_task *task);
@@ -145,6 +146,7 @@ static void task_trash_base(const char *path, char *base, size_t size);
 static int task_trash_record(const char *trash, const char *name, char *path, size_t size);
 static void task_put_back(struct fm_task *task);
 static void task_drop_empty_records(const struct fm_task *task);
+static void task_note_trashless(struct fm_task *task);
 static int task_step_reached(const struct fm_task *task, size_t owner, const char *path);
 static int task_unique_name(const struct fm_task *task, const char *folder, const char *name, const char *suffix, char *path, size_t size);
 static int task_taken(const struct fm_task *task, const char *path);
@@ -273,6 +275,9 @@ fm_path_parent(
  * destination folder (the trash for a move to the trash; unused for a put
  * back or a delete); NULL when memory runs out or a pre-detectable path
  * exceeds FM_OPS_PATH_MAX (with errno set to ENAMETOOLONG).
+ *
+ * FM_TASK_DROP makes a move that its plan turns into a copy when the first
+ * source lies on another file system than the destination.
  */
 struct fm_task *
 fm_task_new(
@@ -287,6 +292,7 @@ fm_task_new(
 	size_t src_length;
 	size_t base_length;
 	size_t index;
+	int by_default;
 	int needs_dest_join;
 	int error;
 
@@ -298,6 +304,13 @@ fm_task_new(
 			errno = ENAMETOOLONG;
 			return NULL;
 		}
+	}
+
+	/* A drop starts as a move; no file system is asked here. */
+	by_default = 0;
+	if (kind == FM_TASK_DROP) {
+		by_default = 1;
+		kind = FM_TASK_MOVE;
 	}
 
 	needs_dest_join = 0;
@@ -334,6 +347,7 @@ fm_task_new(
 	task->id = task_next_id;
 	task_next_id++;
 	task->kind = kind;
+	task->by_default = by_default;
 	task->state = FM_TASK_PLANNING;
 	task->copy_in = -1;
 	task->copy_out = -1;
@@ -421,6 +435,7 @@ fm_task_step(
 	/* What was replaced by a source that did not arrive goes back; records of nothing go. */
 	task_put_back(task);
 	task_drop_empty_records(task);
+	task_note_trashless(task);
 
 	/* Succeeded: every step was carried out. */
 	task->state = FM_TASK_DONE;
@@ -443,6 +458,7 @@ fm_task_cancel(
 	task_copy_close(task, 0);
 	task_put_back(task);
 	task_drop_empty_records(task);
+	task_note_trashless(task);
 	task->state = FM_TASK_CANCELLED;
 }
 
@@ -513,6 +529,7 @@ fm_task_free(
 	free(task->backups);
 	free(task->folders);
 	free(task->merged);
+	free(task->trashless);
 	free(task);
 }
 
@@ -1223,6 +1240,10 @@ task_plan(
 	uint64_t now;
 	int error;
 
+	/* A drop first learns whether it moves or copies. */
+	if (task->by_default != 0)
+		task_settle_drop(task);
+
 	/* Walks and sources, one at a time (a failure is recorded with its source and the plan goes on). */
 	for (;;) {
 		/* A folder being walked goes on first, then permanent replacement finish, then the next source. */
@@ -1247,7 +1268,7 @@ task_plan(
 			/* A source whose replaced item is being removed or swapped waits before advancing. */
 			if (task->replacing == 0 && task->replace_pending == 0)
 				task->source_index++;
-		} else if (task->merged_count != 0U && task->merged_planned == 0) {
+		} else if (task->kind == FM_TASK_MOVE && task->merged_count != 0U && task->merged_planned == 0) {
 			/* Last, the folders a move merged are removed once empty. */
 			(void)task_plan_merged(task);
 		} else {
@@ -1259,6 +1280,44 @@ task_plan(
 		if (now >= deadline)
 			return 1;
 	}
+}
+
+/*
+ * Decides what a drop does, once, before its first step: it copies when its
+ * first source lies on another file system than the folder it was dropped on
+ * leads to (through a link too), and stays a move otherwise, also when either
+ * cannot be looked at.
+ */
+static void
+task_settle_drop(
+	struct fm_task *task)
+{
+	struct stat folder;
+	struct stat first;
+	const char *source;
+	int error;
+
+	/* Decided once. */
+	task->by_default = 0;
+
+	/* The first source, or the first folder merged when it held nothing. */
+	source = task->sources[0];
+	if (source == NULL && task->merged_count != 0U)
+		source = task->merged[0];
+	if (source == NULL)
+		return;
+
+	/* The file system of each. */
+	error = stat(task->destination, &folder);
+	if (error != 0)
+		return;
+	error = lstat(source, &first);
+	if (error != 0)
+		return;
+
+	/* Another file system: the sources stay where they are. */
+	if (first.st_dev != folder.st_dev)
+		task->kind = FM_TASK_COPY;
 }
 
 /* Plans the steps of the next source (a folder's contents follow in the walk); nonzero on failure. */
@@ -3898,6 +3957,47 @@ task_drop_empty_records(
 		error = lstat(item, &status);
 		if (error != 0 && errno == ENOENT)
 			(void)unlink(step->target);
+	}
+}
+
+/*
+ * Notes, as a copy or a duplicate ends, which of its results lie where there
+ * is no trash: undo could not move those to one.  It asks the file system of
+ * each result, so it runs where the task ran.  Without memory nothing is
+ * noted, and none of the results is undone.
+ */
+static void
+task_note_trashless(
+	struct fm_task *task)
+{
+	char trash[FM_OPS_PATH_MAX];
+	size_t index;
+	int done;
+	int error;
+
+	/* Only a copy that will be recorded is undone by moving what it made to the trash, and it is noted once. */
+	if (task->kind != FM_TASK_COPY && task->kind != FM_TASK_DUPLICATE)
+		return;
+	if (task->undoing == 1)
+		return;
+	if (task->trashless != NULL)
+		return;
+
+	/* One mark for each source (none is set yet). */
+	task->trashless = calloc(task->source_count + 1U, sizeof(task->trashless[0]));
+	if (task->trashless == NULL)
+		return;
+
+	/* The results of the sources that finished. */
+	for (index = 0; index < task->source_count; index++) {
+		if (task->results[index] == NULL)
+			continue;
+		done = fm_task_done(task, index);
+		if (done == 0)
+			continue;
+		error = fm_trash_for(task->results[index], trash, sizeof(trash));
+		if (error != 0)
+			task->trashless[index] = 1U;
 	}
 }
 

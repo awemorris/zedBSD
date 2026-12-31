@@ -11,15 +11,22 @@
  * (tests/passkey-tpm-node.c), runs tpm_chip_run() in a child as the helper
  * does, and prints what came back.
  *
- *	test KIND VALUE LINE MS [close]
+ *	test KIND VALUE LINE MS [close|go|stop|other|junk|cut]
  *
  * KIND is a TPM_JOB_* number, VALUE the 32 bytes made from the PIN in hex,
  * LINE an account's line or "-", MS the time the chip has.  With "close" the
- * reading end of the helper's pipe is closed before the helper starts.
+ * reading end of the helper's pipe is closed before the helper starts.  The
+ * other words say what an enrolment that waits after the parent key is told:
+ * "go" is the go, "stop" closes the pipe, "other" is a record of another kind,
+ * "junk" bytes that are no record, and "cut" the go without its end.
  *
  * Each record is printed at once, as "record KIND REASON R S"; then "good" or
- * "bad" for a signature checked against the line's public key.  "child N" or
- * "secret left" tells that the helper did not end as it should.
+ * "bad" for a signature checked against the line's public key, or, for a made
+ * key, against the key's own.  A parent record is followed by "parent DIGEST",
+ * a made one by "made PUBLIC PRIVATE" and a state one by
+ * "state TRIES MAX INTERVAL OWNER-AUTH LOCKOUT-AUTH OWNER-ENABLED", the chip's
+ * count and settings.  "child N" or "secret left" tells that the helper did not
+ * end as it should.
  *
  * Run by tests/passkey-tpm-chip-host-test.py.
  */
@@ -46,6 +53,7 @@
 static int hex_read(const char *text, uint8_t *bytes, size_t size);
 static void hex_print(const uint8_t *bytes, size_t size);
 static int record_read_all(int descriptor, uint8_t *bytes);
+static void parent_answer(int descriptor, const char *word);
 
 /* Runs one piece of work on the false chip and prints what came back. */
 int
@@ -54,7 +62,9 @@ main(int argc, char **argv)
 	static struct tpm_job job;
 	static struct tpm_line line;
 	struct tpm_record record;
+	struct tpm2_public made;
 	struct pk_crypto_part part;
+	const char *word;
 	uint8_t bytes[TPM_RECORD_SIZE];
 	uint8_t hash[PK_SHA256_SIZE];
 	uint8_t zeros[TPM_SECRET_SIZE];
@@ -74,13 +84,16 @@ main(int argc, char **argv)
 
 	/* The arguments, and a time after which nothing is waited for. */
 	if (argc < 5) {
-		fprintf(stderr, "usage: test KIND VALUE LINE MS [close]\n");
+		fprintf(stderr, "usage: test KIND VALUE LINE MS [close|go|stop|other|junk|cut]\n");
 		return 2;
 	}
 	(void)alarm(TEST_SECONDS);
 	(void)signal(SIGPIPE, SIG_IGN);
-	closed = 0;
+	word = "";
 	if (argc > 5)
+		word = argv[5];
+	closed = 0;
+	if (strcmp(word, "close") == 0)
 		closed = 1;
 
 	/* The job, as main.c fills it. */
@@ -149,6 +162,33 @@ main(int argc, char **argv)
 		printf(" ");
 		hex_print(record.signature.s, sizeof(record.signature.s));
 		printf("\n");
+		if (record.kind == TPM_RECORD_PARENT) {
+			printf("parent ");
+			hex_print(record.parent, sizeof(record.parent));
+			printf("\n");
+			fflush(stdout);
+			/* Only an enrolment waits after its parent record. */
+			if (job.kind == TPM_JOB_ENROLL)
+				parent_answer(to_helper[1], word);
+		}
+		if (record.kind == TPM_RECORD_MADE) {
+			printf("made ");
+			hex_print(record.public_part, record.public_size);
+			printf(" ");
+			hex_print(record.private_part, record.private_size);
+			printf("\n");
+			part.data = job.challenge;
+			part.size = sizeof(job.challenge);
+			checked = pk_crypto_sha256(&part, 1U, hash);
+			if (checked == 0)
+				checked = tpm2_public_read(record.public_part, record.public_size, TPM2_TEMPLATE_KEY, &made);
+			if (checked == 0)
+				checked = tpm2_signature_check(&made, hash, &record.signature);
+			if (checked == 0)
+				printf("good\n");
+			else
+				printf("bad\n");
+		}
 		if (record.kind == TPM_RECORD_SIGNED) {
 			part.data = job.challenge;
 			part.size = sizeof(job.challenge);
@@ -159,6 +199,11 @@ main(int argc, char **argv)
 				printf("good\n");
 			else
 				printf("bad\n");
+		}
+		if (record.kind == TPM_RECORD_STATE) {
+			printf("state %u %u %u %d %d %d\n", (unsigned)record.lockout.tries, (unsigned)record.lockout.max,
+			    (unsigned)record.lockout.interval, record.lockout.owner_auth, record.lockout.lockout_auth,
+			    record.lockout.owner_enabled);
 		}
 		fflush(stdout);
 	}
@@ -236,4 +281,44 @@ record_read_all(
 		size += (size_t)got;
 	}
 	return 0;
+}
+
+/* Answers a helper that waits after its parent record, as the word says. */
+static void
+parent_answer(
+	int descriptor,
+	const char *word)
+{
+	struct tpm_record record;
+	uint8_t bytes[TPM_RECORD_SIZE];
+	size_t size;
+	ssize_t written;
+	int error;
+
+	/* The end of the pipe says stop. */
+	if (strcmp(word, "stop") == 0) {
+		(void)close(descriptor);
+		return;
+	}
+
+	/* The bytes that are told. */
+	memset(&record, 0, sizeof(record));
+	record.kind = TPM_RECORD_GO;
+	if (strcmp(word, "other") == 0)
+		record.kind = TPM_RECORD_SIGNING;
+	error = tpm_record_write(&record, bytes);
+	if (error != 0)
+		return;
+	if (strcmp(word, "junk") == 0)
+		memset(bytes, 0xff, sizeof(bytes));
+
+	/* All of them, or a part and then the end. */
+	size = sizeof(bytes);
+	if (strcmp(word, "cut") == 0)
+		size = sizeof(bytes) / 2U;
+	written = write(descriptor, bytes, size);
+	if (written != (ssize_t)size)
+		return;
+	if (strcmp(word, "cut") == 0)
+		(void)close(descriptor);
 }
