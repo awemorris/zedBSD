@@ -336,6 +336,36 @@ short_path(struct bytes *path, const uint8_t *signature, const char *file)
 	node_end(path);
 }
 
+/* A short-form path of a file no other number has, on the second partition. */
+static void
+apart_path(struct bytes *path, unsigned number)
+{
+	char file[16];
+
+	(void)snprintf(file, sizeof(file), "\\a%u.efi", number);
+	short_path(path, guid_two, file);
+}
+
+/* An entry of the name whose path no other number has. */
+static void
+apart_entry(unsigned number, const char *description)
+{
+	struct bytes path;
+
+	apart_path(&path, number);
+	entry(number, description, &path);
+}
+
+/* The same with a description of UTF-16 units and attributes. */
+static void
+apart_wide(unsigned number, uint32_t attributes, const uint16_t *description)
+{
+	struct bytes path;
+
+	apart_path(&path, number);
+	entry_wide(number, attributes, description, &path);
+}
+
 static void
 order(const uint16_t *numbers, unsigned count)
 {
@@ -436,11 +466,11 @@ test_order(void)
 
 	case_name = "BootOrder's order, a number twice, a missing entry";
 	world();
+	apart_entry(1, "one");
+	apart_entry(2, "two");
+	apart_entry(3, "three");
+	apart_entry(9, "not in BootOrder");
 	short_path(&path, guid_two, "\\a.efi");
-	entry(1, "one", &path);
-	entry(2, "two", &path);
-	entry(3, "three", &path);
-	entry(9, "not in BootOrder", &path);
 	order(numbers, 5);
 	find();
 	expect_list(wanted, 3);
@@ -499,9 +529,9 @@ test_broken(void)
 
 	case_name = "broken options between good ones";
 	world();
+	apart_entry(1, "first");
+	apart_entry(14, "last");
 	short_path(&path, guid_two, "\\a.efi");
-	entry(1, "first", &path);
-	entry(14, "last", &path);
 	wide("bad", text);
 
 	/* 2: shorter than the header. */
@@ -589,18 +619,16 @@ test_attributes(void)
 {
 	static const uint16_t numbers[5] = { 1, 2, 3, 4, 5 };
 	static const uint16_t wanted[2] = { 1, 5 };
-	struct bytes path;
 	uint16_t text[8];
 
 	case_name = "attributes";
 	world();
-	short_path(&path, guid_two, "\\a.efi");
 	wide("x", text);
-	entry_wide(1, 0x00000001U, text, &path);
-	entry_wide(2, 0x00000000U, text, &path);
-	entry_wide(3, 0x00000009U, text, &path);
-	entry_wide(4, 0x00000101U, text, &path);
-	entry_wide(5, 0x00000003U, text, &path);
+	apart_wide(1, 0x00000001U, text);
+	apart_wide(2, 0x00000000U, text);
+	apart_wide(3, 0x00000009U, text);
+	apart_wide(4, 0x00000101U, text);
+	apart_wide(5, 0x00000003U, text);
 	order(numbers, 5);
 	find();
 	expect_list(wanted, 2);
@@ -624,18 +652,17 @@ test_names(void)
 
 	case_name = "names";
 	world();
-	short_path(&path, guid_two, "\\a.efi");
 	for (index = 0; index < 199U; index++)
 		long_name[index] = 'a';
 	long_name[199] = 0;
-	entry_wide(1, 1, japanese, &path);
-	entry_wide(2, 1, surrogates, &path);
-	entry_wide(3, 1, unreadable, &path);
-	entry_wide(4, 1, empty, &path);
-	entry_wide(5, 1, blank, &path);
-	entry_wide(6, 1, padded, &path);
-	entry_wide(7, 1, marks, &path);
-	entry_wide(8, 1, long_name, &path);
+	apart_wide(1, 1, japanese);
+	apart_wide(2, 1, surrogates);
+	apart_wide(3, 1, unreadable);
+	apart_wide(4, 1, empty);
+	apart_wide(5, 1, blank);
+	apart_wide(6, 1, padded);
+	apart_wide(7, 1, marks);
+	apart_wide(8, 1, long_name);
 	order(numbers, 8);
 	find();
 	check(entries.count == 8, "all are offered");
@@ -652,6 +679,7 @@ test_names(void)
 
 	case_name = "a number in hex";
 	world();
+	apart_path(&path, 0x2aU);
 	entry_wide(0x2aU, 1, empty, &path);
 	{
 		static const uint16_t one[1] = { 0x2a };
@@ -893,15 +921,13 @@ static void
 test_many(void)
 {
 	static uint16_t numbers[40];
-	struct bytes path;
 	unsigned index;
 
 	case_name = "32 entries";
 	world();
-	short_path(&path, guid_two, "\\a.efi");
 	for (index = 0; index < 40U; index++) {
 		numbers[index] = (uint16_t)(index + 1U);
-		entry(index + 1U, "many", &path);
+		apart_entry(index + 1U, "many");
 	}
 	order(numbers, 32);
 	find();
@@ -918,26 +944,131 @@ test_many(void)
 		uint16_t text[8];
 
 		wide("h", text);
-		entry_wide(33, 9, text, &path);
+		apart_wide(33, 9, text);
 	}
 	order(numbers, 33);
 	find();
 	check(entries.count == 32 && !entries.cut, "a hidden one does not count");
 }
 
+/* Reports the entries offered from two of them in that order. */
+static void
+find_two(const char *first, const struct bytes *first_path, const char *second, const struct bytes *second_path)
+{
+	static const uint16_t numbers[2] = { 1, 2 };
+
+	world();
+	entry(1, first, first_path);
+	entry(2, second, second_path);
+	order(numbers, 2);
+	find();
+}
+
+static void
+test_twice(void)
+{
+	static const uint16_t three[3] = { 1, 2, 3 };
+	static const uint16_t second[1] = { 2 };
+	static const uint16_t first[1] = { 1 };
+	static const uint16_t both[2] = { 1, 2 };
+	static const uint16_t moved[2] = { 3, 2 };
+	static uint16_t numbers[34];
+	struct bytes made;
+	struct bytes own_made;
+	struct bytes other;
+	unsigned index;
+
+	/* What a firmware makes: the whole device path and the default file in capitals. */
+	made.size = 0;
+	node_pci(&made);
+	node_sata(&made, 0);
+	node_hd(&made, 1, 2048, guid_two, 2);
+	node_file(&made, "\\EFI\\BOOT\\BOOTX64.EFI");
+	node_end(&made);
+	short_path(&own_made, guid_two, "/efi/boot//bootx64.efi");
+
+	case_name = "the firmware's nameless entry, then the named one";
+	find_two("", &made, "zedBSD", &own_made);
+	expect_list(second, 1);
+	expect_name(0, "zedBSD");
+
+	case_name = "the named one, then the nameless";
+	find_two("zedBSD", &own_made, "", &made);
+	expect_list(first, 1);
+	expect_name(0, "zedBSD");
+
+	case_name = "both named: the first";
+	find_two("UEFI OS", &made, "zedBSD", &own_made);
+	expect_list(first, 1);
+	expect_name(0, "UEFI OS");
+
+	case_name = "both nameless: the first";
+	find_two("", &made, "", &own_made);
+	expect_list(first, 1);
+	expect_name(0, "Boot entry 0001");
+
+	case_name = "a path without a file and the default file";
+	short_path(&other, guid_two, 0);
+	find_two("disk", &other, "zedBSD", &own_made);
+	expect_list(first, 1);
+
+	case_name = "another file of the partition";
+	short_path(&other, guid_two, "\\EFI\\BOOT\\fallback.efi");
+	find_two("a", &own_made, "b", &other);
+	expect_list(both, 2);
+
+	case_name = "the file on another partition";
+	short_path(&other, guid_one, "\\other\\bootx64.efi");
+	short_path(&own_made, guid_two, "\\other\\bootx64.efi");
+	find_two("a", &own_made, "b", &other);
+	expect_list(both, 2);
+
+	case_name = "entries without a partition";
+	other.size = 0;
+	node_pci(&other);
+	node_sata(&other, 1);
+	node_end(&other);
+	find_two("a", &other, "b", &other);
+	expect_list(both, 2);
+
+	case_name = "a name takes the number's place in the list";
+	world();
+	short_path(&own_made, guid_two, "\\a.efi");
+	entry(1, "", &own_made);
+	apart_entry(2, "between");
+	entry(3, "named", &own_made);
+	order(three, 3);
+	find();
+	expect_list(moved, 2);
+	expect_name(0, "named");
+
+	case_name = "a second one of a full list";
+	world();
+	entry(1, "", &own_made);
+	numbers[0] = 1;
+	for (index = 1; index < 32U; index++) {
+		apart_entry(index + 1U, "many");
+		numbers[index] = (uint16_t)(index + 1U);
+	}
+	entry(40, "named", &own_made);
+	numbers[32] = 40;
+	order(numbers, 33);
+	find();
+	check(entries.count == 32 && !entries.cut, "it takes no room and cuts nothing");
+	check(entries.table[0].number == 40, "the name takes the first place");
+}
+
 static void
 test_next(void)
 {
 	static const uint16_t numbers[2] = { 1, 2 };
-	struct bytes path;
 	EFI_STATUS status;
 
 	case_name = "reading writes nothing";
 	world();
 	current(0);
-	short_path(&path, guid_two, "\\a.efi");
-	entry(1, "one", &path);
-	entry(2, "two", &path);
+	apart_entry(1, "one");
+	apart_entry(2, "two");
 	order(numbers, 2);
 	find();
 	check(write_count == 0, "no variable was written");
@@ -983,6 +1114,7 @@ main(void)
 	test_kinds();
 	test_self();
 	test_many();
+	test_twice();
 	test_next();
 
 	printf("%u checks, %u failed\n", checks_made, checks_failed);
