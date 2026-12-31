@@ -136,6 +136,8 @@ media_opus_range_bit(
 		coder->value -= share;
 		coder->range -= share;
 	}
+
+	/* The range is brought back above its floor. */
 	opus_range_normalize(coder);
 
 	return one;

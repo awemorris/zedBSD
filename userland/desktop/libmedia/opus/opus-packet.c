@@ -310,6 +310,8 @@ opus_packet_padding(
 		} else {
 			*padding += byte;
 		}
+
+		/* The padding so far must be in the bytes not read yet. */
 		if (*padding > size - *position)
 			return EINVAL;
 	} while (byte == 255U);

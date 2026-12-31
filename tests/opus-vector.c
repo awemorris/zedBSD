@@ -65,6 +65,7 @@ opus_vector_open(
 	size_t size;
 	size_t index;
 	unsigned value;
+	int number_of_sample;
 
 	/* The packets. */
 	memset(vector, 0, sizeof(*vector));
@@ -89,8 +90,12 @@ opus_vector_open(
 	}
 	for (index = 0; index < vector->frames * 2U; index++) {
 		value = bytes[2U * index] | ((unsigned)bytes[2U * index + 1U] << 8);
-		vector->reference[index] = (short)(value >= 0x8000U ? (int)value - 0x10000 : (int)value);
+		number_of_sample = (int)value;
+		if (value >= 0x8000U)
+			number_of_sample = (int)value - 0x10000;
+		vector->reference[index] = (short)number_of_sample;
 	}
+
 	free(bytes);
 
 	return 0;
@@ -198,6 +203,8 @@ opus_vector_quality(
 			}
 			for (band = 1; band < QUALITY_BANDS; band++)
 				spread[channel][band] += 0.1 * spread[channel][band - 1U];
+
+			/* Down. */
 			for (band = QUALITY_BANDS - 1U; band > 0U; band--)
 				spread[channel][band - 1U] += 0.03 * spread[channel][band];
 
@@ -512,6 +519,7 @@ vector_file(
 	unsigned char *data;
 	long length;
 	size_t taken;
+	int failed;
 
 	snprintf(path, sizeof(path), "%s/testvector%02u.%s", directory, number, ending);
 	file = fopen(path, "rb");
@@ -521,10 +529,16 @@ vector_file(
 	/* The length first. */
 	data = NULL;
 	length = -1;
-	if (fseek(file, 0, SEEK_END) == 0)
+	failed = fseek(file, 0, SEEK_END);
+	if (failed == 0)
 		length = ftell(file);
-	if (length >= 0 && fseek(file, 0, SEEK_SET) == 0)
-		data = malloc((size_t)length + 1U);
+
+	/* The room for that many bytes, read from the start. */
+	if (length >= 0) {
+		failed = fseek(file, 0, SEEK_SET);
+		if (failed == 0)
+			data = malloc((size_t)length + 1U);
+	}
 
 	/* Then the bytes. */
 	if (data != NULL) {

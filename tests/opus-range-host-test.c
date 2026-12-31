@@ -387,6 +387,8 @@ test_streams(
 		if (stream % 2U == 1U)
 			extra = 1U + test_random() % 20U;
 		frame = malloc(size + extra + 1U);
+		if (frame == NULL)
+			abort();
 		memcpy(frame, out, size);
 		for (at = 0; at < extra; at++)
 			frame[size + at] = (unsigned char)test_random();
@@ -480,6 +482,8 @@ test_short_input(
 	for (length = 0; length <= 3U; length++) {
 		for (round = 0; round < 8U; round++) {
 			frame = malloc(length + 1U);
+			if (frame == NULL)
+				abort();
 			for (at = 0; at < length; at++)
 				frame[at] = (unsigned char)test_random();
 			media_opus_range_start(&coder, frame, length);
@@ -814,6 +818,7 @@ test_damage(
 	unsigned round;
 	unsigned original;
 	unsigned index;
+	unsigned reach;
 	size_t size;
 	int error;
 	int inside;
@@ -827,9 +832,14 @@ test_damage(
 		if (round % 2U == 1U)
 			size = test_random() % (size + 1U);
 		copy = malloc(size + 1U);
+		if (copy == NULL)
+			abort();
 		memcpy(copy, test_kept[original], size);
 		if (round % 2U == 0U && size > 0U) {
-			index = test_random() % (size < 8U ? (unsigned)size : 8U);
+			reach = 8;
+			if (size < reach)
+				reach = (unsigned)size;
+			index = test_random() % reach;
 			copy[index] = (unsigned char)test_random();
 		}
 
@@ -984,6 +994,8 @@ test_vector_quality(
 	if (error != 0)
 		return;
 	noisy = malloc(vector.frames * 4U + 1U);
+	if (noisy == NULL)
+		abort();
 	start = clock();
 	value = opus_vector_quality(vector.reference, vector.reference, vector.frames);
 	test_check(value == 100.0, "vector against itself", (long long)(value * 1000.0), 100000);
