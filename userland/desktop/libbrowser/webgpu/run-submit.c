@@ -114,6 +114,7 @@ webgpu_run_send(
 	/* A batch that cannot be ended is lost, and the work after it must not run without it. */
 	result = vkEndCommandBuffer(batch->command);
 	if (result != VK_SUCCESS) {
+		(void)webgpu_run_result(run, result);
 		webgpu_run_lose(run);
 		return EIO;
 	}
@@ -125,6 +126,7 @@ webgpu_run_send(
 	submit.pCommandBuffers = &batch->command;
 	result = vkQueueSubmit(run->queue, 1U, &submit, batch->fence);
 	if (result != VK_SUCCESS) {
+		(void)webgpu_run_result(run, result);
 		webgpu_run_lose(run);
 		return EIO;
 	}
@@ -177,9 +179,14 @@ webgpu_run_batch_wait(
 	batch = &run->batches[serial % WEBGPU_RUN_SLOTS];
 	timeout = (uint64_t)milliseconds * RUN_MILLISECOND;
 	result = vkWaitForFences(run->device, 1U, &batch->fence, VK_TRUE, timeout);
-	if (result == VK_TIMEOUT)
+	if (result == VK_TIMEOUT) {
+		/* Work not over within the longest wait is the GPU's fault. */
+		if (milliseconds >= WEBGPU_RUN_WAIT_MOST)
+			run->gpu_fault = 1U;
 		return ETIMEDOUT;
+	}
 	if (result != VK_SUCCESS) {
+		(void)webgpu_run_result(run, result);
 		webgpu_run_lose(run);
 		return EIO;
 	}
@@ -235,9 +242,14 @@ webgpu_run_drain(
 	timeout = (uint64_t)milliseconds * RUN_MILLISECOND;
 	result = vkWaitForFences(run->device, 1U, &batch->fence, VK_TRUE, timeout);
 	if (result == VK_ERROR_DEVICE_LOST)
-		webgpu_run_lose(run);
-	if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST)
+		(void)webgpu_run_result(run, result);
+
+	/* Work not over within the longest wait is the GPU's fault. */
+	if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
+		if (milliseconds >= WEBGPU_RUN_WAIT_MOST)
+			run->gpu_fault = 1U;
 		return ETIMEDOUT;
+	}
 
 	/* Succeeded: all that was sent is over. */
 	webgpu_run_finished(run, run->submitted);
@@ -257,8 +269,10 @@ webgpu_run_result(
 
 	/* What the answer means. */
 	error = webgpu_run_error(result);
-	if (error == EIO)
+	if (error == EIO) {
+		run->gpu_fault = 1U;
 		webgpu_run_lose(run);
+	}
 
 	/* The errno value. */
 	return error;
@@ -322,6 +336,9 @@ run_batch_begin(
 		if (error != 0)
 			return error;
 	} else {
+		/* The thread that waits for the GPU may still be at the fence of the batch the slot held. */
+		if (run->before_reset != NULL)
+			run->before_reset(run, batch->serial);
 		result = vkResetCommandPool(run->device, batch->pool, 0U);
 		if (result != VK_SUCCESS)
 			return webgpu_run_result(run, result);

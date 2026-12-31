@@ -1,0 +1,6 @@
+# Reports of ThreadSanitizer inside the libraries the test of WebGPU's runs
+# loads and does not build; they are not the browser's code.
+#
+# The Khronos validation layer's own threads and tables: it orders them with
+# atomics inside a library built without the sanitizer, which cannot see it.
+race:libVkLayer_khronos_validation.so

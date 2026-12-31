@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define MIB		((uint64_t)1024U * 1024U)
 
@@ -43,10 +44,14 @@ struct pending {
 
 /*
  * Failures and watching put in place of the Vulkan calls (the script links
- * with --wrap): the submits to refuse, the fences waited for and the buffer
- * whose destroy is watched, with how many waits were done when it went.
+ * with --wrap): the submits to refuse or slow, the answer put in place of a
+ * wait's, the fences waited for and the buffer whose destroy is watched, with
+ * how many waits were done when it went.  The threads of a run share the first
+ * four, which are read and written atomically.
  */
 static unsigned submits_refused;
+static unsigned submit_delay;
+static int wait_answer;
 static unsigned waits_done;
 static VkBuffer watched_buffer;
 static unsigned watched_destroyed;
@@ -118,6 +123,30 @@ run_submit_checks(void)
 	test_refused_submit(1);
 }
 
+/* Sets the answer every wait gives after it. */
+void
+run_inject_wait(
+	VkResult result)
+{
+	__atomic_store_n(&wait_answer, (int)result, __ATOMIC_SEQ_CST);
+}
+
+/* Sets how long each submit sleeps first. */
+void
+run_inject_submit_delay(
+	unsigned microseconds)
+{
+	__atomic_store_n(&submit_delay, microseconds, __ATOMIC_SEQ_CST);
+}
+
+/* Sets how many of the next submits are refused. */
+void
+run_inject_submit_refusals(
+	unsigned count)
+{
+	__atomic_store_n(&submits_refused, count, __ATOMIC_SEQ_CST);
+}
+
 /* vkQueueSubmit, refused for want of memory while submits_refused is left. */
 VkResult
 __wrap_vkQueueSubmit(
@@ -126,10 +155,16 @@ __wrap_vkQueueSubmit(
 	const VkSubmitInfo *submits,
 	VkFence fence)
 {
+	unsigned refused;
+	unsigned delay;
 	VkResult result;
 
-	if (submits_refused > 0U) {
-		submits_refused--;
+	delay = __atomic_load_n(&submit_delay, __ATOMIC_SEQ_CST);
+	if (delay != 0U)
+		(void)usleep(delay);
+	refused = __atomic_load_n(&submits_refused, __ATOMIC_SEQ_CST);
+	if (refused > 0U) {
+		__atomic_sub_fetch(&submits_refused, 1U, __ATOMIC_SEQ_CST);
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
 	}
 
@@ -148,10 +183,16 @@ __wrap_vkWaitForFences(
 	uint64_t timeout)
 {
 	VkResult result;
+	VkResult answer;
 
+	/* The real wait runs first, so that the layer sees the work over. */
 	result = __real_vkWaitForFences(device, count, fences, all, timeout);
 	if (result == VK_SUCCESS)
-		waits_done++;
+		__atomic_add_fetch(&waits_done, 1U, __ATOMIC_SEQ_CST);
+
+	answer = (VkResult)__atomic_load_n(&wait_answer, __ATOMIC_SEQ_CST);
+	if (answer != VK_SUCCESS)
+		return answer;
 
 	return result;
 }
@@ -165,7 +206,7 @@ __wrap_vkDestroyBuffer(
 {
 	if (buffer != VK_NULL_HANDLE && buffer == watched_buffer) {
 		watched_destroyed++;
-		waits_at_destroy = waits_done;
+		waits_at_destroy = __atomic_load_n(&waits_done, __ATOMIC_SEQ_CST);
 	}
 
 	__real_vkDestroyBuffer(device, buffer, allocator);

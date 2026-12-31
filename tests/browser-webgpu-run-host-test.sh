@@ -1,12 +1,18 @@
 #!/bin/sh
 # Checks WebGPU's Vulkan code (libbrowser/webgpu/run*.c) on lavapipe with the
 # Khronos validation layer, whose messages have to be none.
+# With --tsan the same checks run under ThreadSanitizer, whose reports have to be none.
 # Last line: browser-webgpu-run-host-test: PASS, NOT RUN (no lavapipe or no layer) or FAIL.
-#   sh tests/browser-webgpu-run-host-test.sh [WORK_DIR]
+#   sh tests/browser-webgpu-run-host-test.sh [--tsan] [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 cd "$(dirname -- "$0")/.." || exit 1
 root=$(pwd)
+sanitize=""
+if [ "${1:-}" = "--tsan" ]; then
+	sanitize="-fsanitize=thread -DRUN_UNDER_TSAN"
+	shift
+fi
 work=${1:-$root/build/tmp/browser-webgpu-run-host-test}
 name=browser-webgpu-run-host-test
 mkdir -p "$work" || { echo "$name: FAIL (mkdir)"; exit 1; }
@@ -25,12 +31,30 @@ fi
 cc=${CC:-clang}
 directory=userland/desktop/libbrowser
 includes="-I. -I$directory -Itests -Iapps/keiland/include"
-cflags="-std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -fno-omit-frame-pointer"
+cflags="-std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -fno-omit-frame-pointer $sanitize"
 
 # The sources under test and what they link, one a line.
 sources="
 tests/browser-webgpu-run-host-test.c
 tests/browser-webgpu-run-submit-cases.c
+tests/browser-webgpu-run-thread-cases.c
+$directory/webgpu/buffer.c
+$directory/webgpu/client.c
+$directory/webgpu/client-buffer.c
+$directory/webgpu/device.c
+$directory/webgpu/dispatch.c
+$directory/webgpu/error.c
+$directory/webgpu/layout-object.c
+$directory/webgpu/layout-shape.c
+$directory/webgpu/object.c
+$directory/webgpu/session.c
+$directory/webgpu/stream.c
+$directory/webgpu/usage.c
+$directory/webgpu/wait.c
+$directory/webgpu/run.c
+$directory/webgpu/run-barrier.c
+$directory/webgpu/run-buffer.c
+$directory/base/hash.c
 $directory/webgpu/run-device.c
 $directory/webgpu/run-format.c
 $directory/webgpu/run-memory.c
@@ -49,7 +73,7 @@ userland/tests/browser-threads/threads-posix.c
 "
 
 # The calls the test refuses or watches.
-wraps="-Wl,--wrap=vkQueueSubmit -Wl,--wrap=vkWaitForFences -Wl,--wrap=vkDestroyBuffer"
+wraps="-Wl,--wrap=vkQueueSubmit -Wl,--wrap=vkWaitForFences -Wl,--wrap=vkDestroyBuffer -Wl,--wrap=vkCmdFillBuffer"
 
 # The lists of sources and wraps are split into words on purpose.
 # shellcheck disable=SC2086
@@ -76,12 +100,20 @@ if ! grep -q 'Validation Error' "$work/provoke.log"; then
 	exit 1
 fi
 
-timeout 600 "$work/test" > "$work/test.log" 2>&1
+if [ -n "$sanitize" ]; then
+	TSAN_OPTIONS="suppressions=$root/tests/browser-webgpu-run-tsan.supp halt_on_error=0"
+	export TSAN_OPTIONS
+fi
+timeout 900 "$work/test" > "$work/test.log" 2>&1
 status=$?
 cat "$work/test.log"
 messages=$(grep -cE 'Validation (Error|Warning)|UNASSIGNED-' "$work/test.log")
 echo "validation messages: $messages"
-if [ "$status" -ne 0 ] || [ "$messages" -ne 0 ]; then
+races=$(grep -c 'WARNING: ThreadSanitizer' "$work/test.log")
+if [ -n "$sanitize" ]; then
+	echo "thread sanitizer reports: $races"
+fi
+if [ "$status" -ne 0 ] || [ "$messages" -ne 0 ] || [ "$races" -ne 0 ]; then
 	echo "$name: FAIL (status $status)"
 	exit 1
 fi
