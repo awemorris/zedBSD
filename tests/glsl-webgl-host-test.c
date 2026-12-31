@@ -154,6 +154,11 @@ webgl_front_end(
 #define OP_COMPOSITE_EXTRACT		81U
 #define OP_IMAGE_FETCH			95U
 #define OP_F_DIV			136U
+#define OP_NAME				5U
+#define OP_DECORATE			71U
+
+/* The Binding decoration. */
+#define DECORATION_BINDING		33U
 
 /* The image operands of a lookup. */
 #define IMAGE_BIAS			1U
@@ -196,6 +201,23 @@ struct subscripts {
 	 * run time (with or without WebGL), so those are only noted.
 	 */
 	int taken;
+};
+
+/*
+ * One program of samplers in structs: its WebGL version (0: not a web
+ * page's), its shaders (a NULL vertex shader is a plain one), the stage
+ * that samples, how many lookups its module makes, and the sampler
+ * variables it declares (names, separated by spaces) and must not declare.
+ */
+struct struct_case {
+	const char *name;
+	unsigned webgl;
+	const char *vertex;
+	const char *fragment;
+	unsigned stage;
+	unsigned lookups;
+	const char *present;
+	const char *absent;
 };
 
 /*
@@ -296,6 +318,9 @@ static void test_texture_forms(void);
 static void expect_version(const char *name, unsigned version, const char *source, const char *message);
 static void test_overloads(void);
 static void test_draw_buffers(void);
+static unsigned sampler_variables(const uint32_t *words, size_t count, const char *name, uint32_t *binding);
+static void check_struct_case(const struct struct_case *form);
+static void test_struct_samplers(void);
 
 int
 main(
@@ -339,6 +364,7 @@ main(
 	test_texture_forms();
 	test_overloads();
 	test_draw_buffers();
+	test_struct_samplers();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -3679,6 +3705,339 @@ test_draw_buffers(
 		expect_version(label, cases[index].version, source.text, message);
 		free(source.text);
 	}
+}
+
+
+/*
+ * Returns how many UniformConstant variables of a module have a name, and
+ * the binding of the first of them.
+ */
+static unsigned
+sampler_variables(
+	const uint32_t *words,
+	size_t count,
+	const char *name,
+	uint32_t *binding)
+{
+	const uint32_t *made;
+	char text[256];
+	unsigned found;
+	unsigned opcode;
+	unsigned length;
+	uint32_t target;
+	size_t bytes;
+	size_t at;
+	size_t decoration;
+
+	/* Each OpName of the name, whose target is a UniformConstant variable. */
+	found = 0U;
+	*binding = 0U;
+	for (at = 5U; at < count; at += length) {
+		length = words[at] >> 16;
+		opcode = words[at] & 0xffffU;
+		if (length == 0U)
+			break;
+		if (opcode != OP_NAME || length < 3U)
+			continue;
+		bytes = (length - 2U) * sizeof(*words);
+		if (bytes >= sizeof(text))
+			bytes = sizeof(text) - 1U;
+		memcpy(text, &words[at + 2U], bytes);
+		text[bytes] = '\0';
+		if (strcmp(text, name) != 0)
+			continue;
+
+		/* A variable of the storage class of samplers. */
+		target = words[at + 1U];
+		made = definition(words, count, target);
+		if (made == NULL || (made[0] & 0xffffU) != OP_VARIABLE || made[3] != 0U)
+			continue;
+		found++;
+
+		/* Its binding. */
+		for (decoration = 5U; decoration < count; decoration += words[decoration] >> 16) {
+			if ((words[decoration] >> 16) == 0U)
+				break;
+			if ((words[decoration] & 0xffffU) != OP_DECORATE || words[decoration + 1U] != target)
+				continue;
+			if (words[decoration + 2U] == DECORATION_BINDING && found == 1U)
+				*binding = words[decoration + 3U];
+		}
+	}
+
+	/* Succeeded: how many there are. */
+	return found;
+}
+
+/*
+ * A program of samplers in structs: it links, each module is one that
+ * spirv-val (written out) and a driver's parser take, the stage named
+ * makes its lookups, and its sampler variables are the ones listed.
+ */
+static void
+check_struct_case(
+	const struct struct_case *form)
+{
+	static const char *flat1 = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+	static const char *flat2 = "#version 300 es\nin vec4 p;\nvoid main() { gl_Position = p; }\n";
+	struct subscripts check;
+	struct glsl_program program;
+	const uint32_t *words;
+	const char *refused;
+	const char *list;
+	char label[192];
+	char name[64];
+	uint32_t binding;
+	size_t count;
+	size_t length;
+	unsigned stage;
+	unsigned variables;
+	unsigned looked;
+	unsigned wanted;
+	int linked;
+
+	/* Compiled and linked. */
+	memset(&check, 0, sizeof(check));
+	check.name = form->name;
+	check.webgl = form->webgl;
+	check.vertex = form->vertex;
+	if (check.vertex == NULL)
+		check.vertex = form->webgl == 2U ? flat2 : flat1;
+	check.fragment = form->fragment;
+	linked = link_case(&check, &program);
+	if (!linked)
+		return;
+
+	/* The stage that samples makes its lookups. */
+	words = program.code[form->stage];
+	count = program.words[form->stage];
+	looked = lookups(words, count);
+	snprintf(label, sizeof(label), "struct sampler: %s (%u lookups)", form->name, looked);
+	report(label, looked == form->lookups, NULL);
+
+	/* The modules, as spirv-val and a driver read them. */
+	for (stage = 0U; stage < 2U; stage++) {
+		snprintf(label, sizeof(label), "struct %s", form->name);
+		write_module(label, stage, program.code[stage], program.words[stage]);
+		refused = webgl_front_end(program.code[stage], program.words[stage], stage == GLSL_STAGE_FRAGMENT, 1);
+		snprintf(label, sizeof(label), "struct sampler: the drivers' parser takes %s, stage %u", form->name, stage);
+		report(label, refused == NULL, refused);
+	}
+
+	/* Each listed sampler is one variable, and each other none. */
+	for (wanted = 0U; wanted < 2U; wanted++) {
+		list = wanted == 0U ? form->present : form->absent;
+		while (list != NULL && *list != '\0') {
+			length = strcspn(list, " ");
+			snprintf(name, sizeof(name), "%.*s", (int)length, list);
+			variables = sampler_variables(words, count, name, &binding);
+			snprintf(label, sizeof(label), "struct sampler: %s: %s %s", form->name, wanted == 0U ? "one" : "no", name);
+			report(label, variables == (wanted == 0U ? 1U : 0U), NULL);
+			list += length;
+			while (*list == ' ')
+				list++;
+		}
+	}
+	glsl_program_free(&program);
+}
+
+/* The shaders of WebGL 1.0 and 2.0 whose bodies name a lookup TEX and the colour OUT. */
+#define STRUCT_HEAD1	"precision mediump float;\n#define TEX texture2D\n#define OUT gl_FragColor\n"
+#define STRUCT_HEAD2	"#version 300 es\nprecision mediump float;\nout vec4 colour;\n#define TEX texture\n#define OUT colour\n"
+
+/* The samplers of a struct are its uniforms of their own, chosen by name, constant subscript and function. */
+static void
+test_struct_samplers(
+	void)
+{
+	static const struct {
+		const char *name;
+		const char *body;
+		unsigned lookups;
+		const char *present;
+		const char *absent;
+	} bodies[] = {
+		{ "a member",
+		  "struct Material { sampler2D map; vec3 color; };\nuniform Material m;\n"
+		  "void main() { OUT = TEX(m.map, vec2(0.5)) * vec4(m.color, 1.0); }\n",
+		  1U, "m.map", "" },
+		{ "a nested member and an element",
+		  "struct Part { sampler2D map; float k; };\nstruct Material { float a; Part part; };\n"
+		  "struct Light { sampler2D map; vec3 color; };\nuniform Material m;\nuniform Light lights[2];\n"
+		  "void main() { OUT = TEX(m.part.map, vec2(0.5)) * m.part.k + TEX(lights[1].map, vec2(m.a)) * vec4(lights[1].color, 1.0); }\n",
+		  2U, "m.part.map lights[1].map", "lights[0].map" },
+		{ "an element of a sampler array",
+		  "struct S { sampler2D maps[2]; float k; };\nuniform S m;\n"
+		  "void main() { OUT = TEX(m.maps[1], vec2(m.k)); }\n",
+		  1U, "m.maps", "" },
+		{ "data around the samplers",
+		  "struct Tex { sampler2D s; };\nstruct M { vec3 a; sampler2D s; vec3 b; Tex t; float d; };\nuniform M m;\n"
+		  "void main() { OUT = TEX(m.s, m.a.xy) + TEX(m.t.s, m.b.xy) * m.d; }\n",
+		  2U, "m.s m.t.s", "" },
+		{ "a struct of samplers only",
+		  "struct Tex { sampler2D s; };\nuniform Tex t;\nvoid main() { OUT = TEX(t.s, vec2(0.5)); }\n",
+		  1U, "t.s", "" },
+		{ "an array of structs of samplers only",
+		  "struct Tex { sampler2D s; };\nuniform Tex ts[2];\nuniform float k;\n"
+		  "void main() { OUT = TEX(ts[1].s, vec2(k)); }\n",
+		  1U, "ts[1].s", "ts[0].s" },
+		{ "an unused sampler member",
+		  "struct M { sampler2D map; samplerCube cube; };\nuniform M m;\nvoid main() { OUT = TEX(m.map, vec2(0.5)); }\n",
+		  1U, "m.map", "m.cube" },
+		{ "function arguments",
+		  "struct Part { sampler2D map; float k; };\n"
+		  "struct Material { sampler2D map; Part part; sampler2D maps[2]; vec3 color; };\n"
+		  "struct Light { sampler2D map; vec3 color; };\nuniform Material m;\nuniform Light lights[2];\n"
+		  "vec4 one(sampler2D s) { return TEX(s, vec2(0.5)); }\n"
+		  "vec4 pair(sampler2D s[2]) { return TEX(s[1], vec2(0.5)); }\n"
+		  "vec4 inside(Part n) { return TEX(n.map, vec2(n.k)); }\n"
+		  "vec4 light(Light l) { l.color *= 0.5; return TEX(l.map, vec2(0.5)) * vec4(l.color, 1.0); }\n"
+		  "vec4 both(Light l[2]) { return light(l[1]) + one(l[0].map); }\n"
+		  "vec4 whole(Material p) { p.color = vec3(1.0); return TEX(p.map, vec2(0.5)) * vec4(p.color, 1.0) + inside(p.part) + one(p.map) + pair(p.maps) + one(p.maps[1]); }\n"
+		  "void main() { OUT = whole(m) + both(lights) + light(lights[1]) + inside(m.part) + one(m.map) + pair(m.maps) + one(m.maps[1]); }\n",
+		  12U, "m.map m.part.map m.maps lights[0].map lights[1].map", "" },
+		{ "statements of samplers and their structs",
+		  "struct Tex { sampler2D s; };\nstruct M { sampler2D map; float k; };\nuniform Tex t;\nuniform M m;\n"
+		  "void main() { m; m.map; t; OUT = vec4(m.k); }\n",
+		  0U, "", "" },
+	};
+	static const struct {
+		const char *name;
+		const char *body;
+		const char *message;
+	} refusals[] = {
+		{ "a local struct", "void main() { Material t; }\n", "samplers must be uniforms" },
+		{ "a local struct's value", "void main() { Material t = m; }\n", "samplers must be uniforms" },
+		{ "a comparison", "void main() { if (m == m) discard; }\n", "cannot compare" },
+		{ "a choice", "void main() { TEX((true ? m : m).map, vec2(0.0)); }\n", "'?:' cannot choose" },
+		{ "a constructor", "void main() { Material(m.map, vec3(0.0)); }\n", "cannot construct" },
+		{ "an assignment of a sampler", "void f(Material p) { p.map = m.map; }\nvoid main() { f(m); }\n", "samplers cannot be assigned" },
+		{ "an out parameter", "void f(out Material p) { }\nvoid main() { }\n", "samplers can only be in parameters" },
+		{ "an inout parameter", "void f(inout Material p) { }\nvoid main() { }\n", "samplers can only be in parameters" },
+		{ "a return", "Material f() { return m; }\nvoid main() { }\n", "a function cannot return a sampler" },
+		{ "a varying", "varying Material v;\nvoid main() { }\n", "samplers must be uniforms" },
+	};
+	static const struct struct_case others[] = {
+		{ "both stages", 1U,
+		  "struct Material { sampler2D map; vec3 color; };\nuniform Material m;\nattribute vec4 p;\nvarying vec4 v;\n"
+		  "void main() { v = texture2DLod(m.map, p.xy, 0.0) * vec4(m.color, 1.0); gl_Position = p; }\n",
+		  "precision mediump float;\nstruct Material { sampler2D map; vec3 color; };\nuniform Material m;\nvarying vec4 v;\n"
+		  "void main() { gl_FragColor = texture2D(m.map, vec2(0.5)) * vec4(m.color, 1.0) + v; }\n",
+		  GLSL_STAGE_FRAGMENT, 1U, "m.map", "" },
+		{ "a vertex shader's lookup", 2U,
+		  "#version 300 es\nstruct Material { sampler2D map; vec3 color; };\nuniform Material m;\nin vec4 p;\n"
+		  "void main() { gl_Position = textureLod(m.map, p.xy, 0.0) * vec4(m.color, 1.0); }\n",
+		  "#version 300 es\nprecision mediump float;\nout vec4 colour;\nvoid main() { colour = vec4(1.0); }\n",
+		  GLSL_STAGE_VERTEX, 1U, "m.map", "" },
+		{ "a computed element of a member array", 1U, NULL,
+		  FRAGMENT_HEADER "struct S { sampler2D maps[2]; float k; };\nuniform S m;\n"
+		  "void main() { for (int i = 0; i < 2; i++) gl_FragColor = texture2D(m.maps[i], vec2(m.k)); }\n",
+		  GLSL_STAGE_FRAGMENT, 2U, "m.maps", "" },
+		{ "a data member at a computed subscript", 2U, NULL,
+		  "#version 300 es\nprecision mediump float;\nstruct Light { sampler2D map; vec3 color; };\nuniform Light lights[2];\n"
+		  "uniform int n;\nout vec4 colour;\nvoid main() { colour = vec4(lights[n].color, 1.0) + texture(lights[1].map, vec2(0.5)); }\n",
+		  GLSL_STAGE_FRAGMENT, 1U, "lights[1].map", "lights[0].map" },
+		{ "a choice by GLSL 4.00", 0U, "#version 400\nvoid main() { gl_Position = vec4(0.0); }\n",
+		  "#version 400\nstruct S { sampler2D maps[2]; };\nuniform S m;\nuniform int n;\nout vec4 colour;\n"
+		  "void main() { colour = texture(m.maps[n], vec2(0.5)); }\n",
+		  GLSL_STAGE_FRAGMENT, 1U, "m.maps", "" },
+	};
+	static const char *many16 =
+		"struct S { sampler2D a[4]; };\nuniform S s[4];\nvoid main() { OUT = TEX(s[3].a[3], vec2(0.5)); }\n";
+	static const char *many17 =
+		"struct S { sampler2D a[4]; };\nuniform S s[4];\nuniform sampler2D extra;\n"
+		"void main() { OUT = TEX(s[3].a[3], vec2(0.5)) + TEX(extra, vec2(0.5)); }\n";
+	static const char *material = "struct Material { sampler2D map; vec3 color; };\nuniform Material m;\n";
+	struct struct_case form;
+	struct source source;
+	char label[192];
+	unsigned webgl;
+	size_t index;
+
+	/* The bodies of both versions of WebGL. */
+	memset(&source, 0, sizeof(source));
+	for (webgl = 1U; webgl <= 2U; webgl++) {
+		for (index = 0U; index < sizeof(bodies) / sizeof(bodies[0]); index++) {
+			source.length = 0U;
+			append(&source, webgl == 1U ? STRUCT_HEAD1 : STRUCT_HEAD2);
+			append(&source, bodies[index].body);
+			snprintf(label, sizeof(label), "%s, webgl %u", bodies[index].name, webgl);
+			memset(&form, 0, sizeof(form));
+			form.name = label;
+			form.webgl = webgl;
+			form.fragment = source.text;
+			form.stage = GLSL_STAGE_FRAGMENT;
+			form.lookups = bodies[index].lookups;
+			form.present = bodies[index].present;
+			form.absent = bodies[index].absent;
+			check_struct_case(&form);
+		}
+
+		/* What a shader cannot do with a struct that holds a sampler. */
+		for (index = 0U; index < sizeof(refusals) / sizeof(refusals[0]); index++) {
+			source.length = 0U;
+			append(&source, webgl == 1U ? STRUCT_HEAD1 : STRUCT_HEAD2);
+			append(&source, material);
+			if (webgl == 2U && strcmp(refusals[index].name, "a varying") == 0) {
+				append(&source, "in Material v;\nvoid main() { }\n");
+			} else {
+				append(&source, refusals[index].body);
+			}
+			snprintf(label, sizeof(label), "struct sampler refused: %s, webgl %u", refusals[index].name, webgl);
+			expect_log(label, webgl, GLSL_STAGE_FRAGMENT, 0U, source.text, 0, refusals[index].message);
+		}
+
+		/* Sixteen samplers fit, seventeen do not. */
+		source.length = 0U;
+		append(&source, webgl == 1U ? STRUCT_HEAD1 : STRUCT_HEAD2);
+		append(&source, many16);
+		snprintf(label, sizeof(label), "sixteen samplers of structs, webgl %u", webgl);
+		memset(&form, 0, sizeof(form));
+		form.name = label;
+		form.webgl = webgl;
+		form.fragment = source.text;
+		form.stage = GLSL_STAGE_FRAGMENT;
+		form.lookups = 1U;
+		form.present = "s[3].a";
+		form.absent = "s[0].a";
+		check_struct_case(&form);
+		source.length = 0U;
+		append(&source, webgl == 1U ? STRUCT_HEAD1 : STRUCT_HEAD2);
+		append(&source, many17);
+		snprintf(label, sizeof(label), "seventeen samplers of structs, webgl %u", webgl);
+		expect_program(label, webgl, webgl == 1U ? "attribute vec4 p;\nvoid main() { gl_Position = p; }\n" : "#version 300 es\nin vec4 p;\nvoid main() { gl_Position = p; }\n",
+			       webgl, source.text, NULL, 0U, "more than 16 samplers");
+	}
+
+	/* The programs of one version. */
+	for (index = 0U; index < sizeof(others) / sizeof(others[0]); index++)
+		check_struct_case(&others[index]);
+	free(source.text);
+
+	/* A block of a web page's WebGL 2.0 shader holds no sampler. */
+	expect_log("struct sampler refused: a block member", 2U, GLSL_STAGE_FRAGMENT, 0U,
+		   "#version 300 es\nprecision mediump float;\nstruct Material { sampler2D map; };\nuniform B { Material m; };\nvoid main() { }\n",
+		   0, "samplers cannot be block members");
+
+	/* A sampler chosen by a computed subscript of a struct array: refused at compile, or at link where the language lets it pass. */
+	expect_log("struct sampler: a computed subscript in ES 3.00", 2U, GLSL_STAGE_FRAGMENT, 0U,
+		   "#version 300 es\nprecision mediump float;\nstruct Light { sampler2D map; };\nuniform Light lights[2];\nuniform int n;\nout vec4 c;\nvoid main() { c = texture(lights[n].map, vec2(0.5)); }\n",
+		   0, "an array of samplers takes a constant index in OpenGL ES 3.00 and 3.10");
+	expect_log("struct sampler: a computed element of a member array in ES 3.00", 2U, GLSL_STAGE_FRAGMENT, 0U,
+		   "#version 300 es\nprecision mediump float;\nstruct S { sampler2D maps[2]; };\nuniform S m;\nuniform int n;\nout vec4 c;\nvoid main() { c = texture(m.maps[n], vec2(0.5)); }\n",
+		   0, "an array of samplers takes a constant index in OpenGL ES 3.00 and 3.10");
+	expect_version("struct sampler: a computed subscript in GLSL 1.30", 130U,
+		       "#version 130\nstruct Light { sampler2D map; };\nuniform Light lights[2];\nuniform int n;\nvoid main() { gl_FragColor = texture(lights[n].map, vec2(0.5)); }\n",
+		       "an array of samplers takes a constant index (GLSL 4.00");
+	expect_program("struct sampler: a loop's subscript in WebGL 1.0", 1U, "attribute vec4 p;\nvoid main() { gl_Position = p; }\n", 1U,
+		       FRAGMENT_HEADER "struct Light { sampler2D map; };\nuniform Light lights[2];\nvoid main() { for (int i = 0; i < 2; i++) gl_FragColor = texture2D(lights[i].map, vec2(0.5)); }\n",
+		       NULL, 0U, "a struct's sampler is reached through a computed subscript");
+	expect_program("struct sampler: a computed subscript in GLSL 1.10", 0U, "#version 110\nvoid main() { gl_Position = vec4(0.0); }\n", 0U,
+		       "#version 110\nstruct Light { sampler2D map; };\nuniform Light lights[2];\nuniform int n;\nvoid main() { gl_FragColor = texture2D(lights[n].map, vec2(0.5)); }\n",
+		       NULL, 0U, "a struct's sampler is reached through a computed subscript");
+	expect_version("struct sampler: an image in a struct", 310U,
+		       "#version 310 es\nprecision highp float;\nstruct S { highp image2D img; };\nuniform S s;\nvoid main() { }\n",
+		       "images in structs are not supported");
 }
 
 #endif
