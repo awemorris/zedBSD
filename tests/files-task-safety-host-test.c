@@ -975,20 +975,18 @@ check_replace_forever_cancel(
 		for (step = 0U; step < calls && more != 0; step++)
 			more = fm_task_step(task, 0U);
 		fm_task_cancel(task);
+		while (fm_task_step(task, 0U) != 0)
+			continue;
 
 		entries = count_entries("dst");
 		expect(holds("dst/.n.12345678", "before"), "an older hidden file stays");
+		expect(entries == 2, "nothing of this task is left hidden");
 		if (holds(target_file, "new same")) {
 			expect(!holds(source_file, "new same"), "the source moved");
-			expect(entries == 2 || (entries == 3 && more != 0), "only the old item may be aside");
 		} else {
 			expect(holds(target_file, "old same"), "the name keeps the old item");
 			expect(holds(source_file, "new same"), "the source stays where it was");
-			expect(entries == 2, "no hidden name is left");
 		}
-		/* A file aside is whole; a folder aside may be part deleted. */
-		if (entries == 3 && folder == 0)
-			survives("old same");
 		setenv("HOME", at("home"), 1);
 		fm_task_free(task);
 	}

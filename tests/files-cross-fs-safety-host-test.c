@@ -17,15 +17,18 @@
  * works in a new directory of its own in each, which it removes only when
  * every check passed; otherwise it is kept and told.  fsync and fdatasync
  * are wrapped (--wrap=fsync, --wrap=fdatasync) to see when the disk is
- * written and to make that fail.
+ * written and to make that fail, and unlink (--wrap=unlink) to stop a task
+ * while it deletes.
  */
 
 #include "userland/desktop/files/ops.h"
+#include "userland/desktop/files/work.h"
 #include "tests/files-run-folder.h"
 
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <sanitizer/lsan_interface.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,6 +62,20 @@ static int synced_first;
 /* How many syncs of a folder succeed before the error is reported, and how many of a file were made. */
 static int folder_sync_passes;
 static int file_syncs;
+
+/*
+ * A stop held at the first removal of an old item aside: whether it is armed,
+ * whether the removal reached it, and whether it may go on.
+ */
+static pthread_mutex_t hold_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t hold_change = PTHREAD_COND_INITIALIZER;
+static int hold_armed;
+static int hold_reached;
+static int hold_released;
+
+/* The real unlink, which the wrapper calls (the linker's names). */
+int __real_unlink(const char *path);
+int __wrap_unlink(const char *path);
 
 /* The real fsync, which the wrapper calls (the linker's names). */
 int __real_fsync(int descriptor);
@@ -102,6 +119,9 @@ static void check_folder_attrs(void);
 static void check_drop(void);
 static void check_replace_steps(unsigned kind);
 static void check_replace_cancelled(void);
+static void check_replace_cancelled_folder(void);
+static void check_replace_stopped(int job);
+static void put_folders(void);
 static void check_replace_unread(int locked);
 static void check_replace_foreign(void);
 static void check_replace_unsynced(int passes);
@@ -140,6 +160,30 @@ __wrap_fsync(
 
 	/* The sync itself. */
 	return __real_fsync(descriptor);
+}
+
+/* Holds the first removal of a hidden name while a case asks, then takes longer than a job's slice. */
+int
+__wrap_unlink(
+	const char *path)
+{
+	int held;
+
+	pthread_mutex_lock(&hold_lock);
+	held = hold_armed != 0 && strstr(path, "/.n.") != NULL;
+	if (held != 0) {
+		hold_armed = 0;
+		hold_reached = 1;
+		pthread_cond_broadcast(&hold_change);
+		while (hold_released == 0)
+			pthread_cond_wait(&hold_change, &hold_lock);
+	}
+	pthread_mutex_unlock(&hold_lock);
+	if (held != 0)
+		usleep(120000U);
+
+	/* The removal itself. */
+	return __real_unlink(path);
 }
 
 /* Counts each sync of a growing copy, and fails it when the case asks. */
@@ -236,6 +280,9 @@ main(
 	check_replace_steps(FM_TASK_MOVE);
 	check_replace_steps(FM_TASK_COPY);
 	check_replace_cancelled();
+	check_replace_cancelled_folder();
+	check_replace_stopped(1);
+	check_replace_stopped(0);
 	check_replace_unread(0);
 	check_replace_unread(1);
 	check_replace_foreign();
@@ -448,13 +495,18 @@ check_replace_steps(
 	fm_task_free(task);
 }
 
-/* A permanent replacement cancelled after each of its steps in turn. */
+/*
+ * A permanent replacement cancelled after each of its steps in turn: the
+ * source stays as far as it was, and once the new item has the name the old
+ * one is still deleted.
+ */
 static void
 check_replace_cancelled(void)
 {
 	struct fm_task *task;
 	unsigned at;
 	unsigned step;
+	int source;
 	int more;
 
 	/* Until the task ends before it is cancelled. */
@@ -468,12 +520,121 @@ check_replace_cancelled(void)
 		plan(task);
 		for (step = 0U; step < at && more != 0; step++)
 			more = fm_task_step(task, 0U);
+		source = exists(near_at("a/f"));
 		fm_task_cancel(task);
+		while (fm_task_step(task, 0U) != 0)
+			continue;
+		expect(more == 0 || task->state == FM_TASK_CANCELLED, "it ends cancelled");
+		expect(exists(near_at("a/f")) == source, "a cancel removes no source");
 		expect_replaced();
 		fm_task_free(task);
 	}
 
 	expect(more == 0, "the task ends");
+}
+
+/* A folder over a folder, cancelled after each step: one whole folder is at the name and nothing is aside. */
+static void
+check_replace_cancelled_folder(void)
+{
+	struct fm_task *task;
+	unsigned at;
+	unsigned step;
+	int source;
+	int more;
+
+	more = 1;
+	for (at = 0U; more != 0 && at < 64U; at++) {
+		begin_replace("replace-cancel-folder");
+		put_folders();
+		task = replace_task(FM_TASK_MOVE, "a/n");
+		plan(task);
+		for (step = 0U; step < at && more != 0; step++)
+			more = fm_task_step(task, 0U);
+		source = exists(near_at("a/n/x")) + 2 * exists(near_at("a/n/y"));
+		fm_task_cancel(task);
+		while (fm_task_step(task, 0U) != 0)
+			continue;
+		expect(exists(near_at("a/n/x")) + 2 * exists(near_at("a/n/y")) == source, "a cancel removes no source");
+		expect(count_in(far_at("dst")) == 1, "no hidden name is left");
+		if (holds(far_at("dst/n/x"), "NEW")) {
+			expect(holds(far_at("dst/n/y"), "NEW") && count_in(far_at("dst/n")) == 2, "the new folder is whole");
+		} else {
+			expect(holds(far_at("dst/n/p"), "OLD") && holds(far_at("dst/n/sub/r"), "OLD") && count_in(far_at("dst/n")) == 3, "the old folder is whole");
+			expect(source == 3, "with the source");
+		}
+		fm_task_free(task);
+	}
+
+	expect(more == 0, "the task ends");
+}
+
+/*
+ * A stop asked while the old folder is being deleted, of a task carried out by
+ * a job or by the caller: it returns at once, the deletion still ends, and the
+ * source stays.
+ */
+static void
+check_replace_stopped(
+	int job)
+{
+	struct fm_work_pool *pool;
+	struct fm_task *task;
+	int error;
+
+	begin_replace("replace-stop");
+	put_folders();
+	task = replace_task(FM_TASK_MOVE, "a/n");
+	pool = NULL;
+	hold_reached = 0;
+	hold_released = 0;
+	hold_armed = job;
+	if (job != 0) {
+		pool = fm_work_open();
+		error = pool != NULL ? fm_task_begin(task, pool) : ENOMEM;
+		expect(error == 0, "a job");
+		pthread_mutex_lock(&hold_lock);
+		while (hold_reached == 0)
+			pthread_cond_wait(&hold_change, &hold_lock);
+		pthread_mutex_unlock(&hold_lock);
+		fm_task_stop(task);
+		pthread_mutex_lock(&hold_lock);
+		hold_released = 1;
+		pthread_cond_broadcast(&hold_change);
+		pthread_mutex_unlock(&hold_lock);
+	} else {
+		/* Until one of the old folder's two files is gone. */
+		plan(task);
+		while (fm_task_step(task, 0U) != 0 && !exists(far_at("dst/n/x")))
+			continue;
+		while (task->files_done < 3U && fm_task_step(task, 0U) != 0)
+			continue;
+		fm_task_stop(task);
+		expect(task->state != FM_TASK_CANCELLED, "the stop does not wait for the deletion");
+	}
+
+	fm_task_wait(task);
+	expect(task->state == FM_TASK_CANCELLED, "it ends cancelled");
+	expect(count_in(far_at("dst")) == 1, "the old folder is deleted");
+	expect(holds(far_at("dst/n/x"), "NEW") && holds(far_at("dst/n/y"), "NEW"), "the new folder has the name");
+	expect(holds(near_at("a/n/x"), "NEW") && holds(near_at("a/n/y"), "NEW"), "the source stays");
+	if (pool != NULL)
+		fm_work_close(pool);
+	fm_task_free(task);
+}
+
+/* A source folder a/n of two files and an old folder dst/n of two files and a folder. */
+static void
+put_folders(void)
+{
+	mkdir(near_at("a/n"), 0755);
+	put(near_at("a/n/x"), "NEW");
+	put(near_at("a/n/y"), "NEW");
+	mkdir(far_at("dst/n"), 0755);
+	put(far_at("dst/n/p"), "OLD");
+	put(far_at("dst/n/q"), "OLD");
+	mkdir(far_at("dst/n/sub"), 0755);
+	put(far_at("dst/n/sub/r"), "OLD");
 }
 
 /*
@@ -653,8 +814,8 @@ replace_task(
 
 /*
  * What holds of a cancelled replacement of dst/f by a/f: the name has the old
- * item (the source whole and no part of the copy left) or the new one (at
- * most the old one aside), and a hidden file from before stays.
+ * item (the source whole) or the new one, nothing of the task is left under a
+ * hidden name, and a hidden file from before stays.
  */
 static void
 expect_replaced(void)
@@ -666,12 +827,9 @@ expect_replaced(void)
 	kept = holds(far_at("dst/f"), "OLD");
 	expect(placed || kept, "the name has the old item or the new one");
 	expect(holds(far_at("dst/.f.12345678"), "PRE"), "an older hidden file stays");
-	if (placed != 0) {
-		expect(count_in(far_at("dst")) == 2 + count_aside(far_at("dst"), "OLD"), "only the old item is aside");
-	} else {
+	expect(count_in(far_at("dst")) == 2, "nothing of this task is left hidden");
+	if (placed == 0)
 		expect(holds(near_at("a/f"), "NEW"), "the source stays");
-		expect(count_in(far_at("dst")) == 2, "no part of the copy is left");
-	}
 }
 
 /* How many entries a folder holds, hidden ones too. */
