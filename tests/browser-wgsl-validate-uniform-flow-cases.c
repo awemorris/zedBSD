@@ -160,6 +160,14 @@ static const struct flow_join joins[] = {
 	{ "var x = g; loop { x = true; if u > 0 { break; } }", "x", 1 },
 	{ "var x = g; loop { if u > 0 { break; } x = true; }", "x", 0 },
 
+	/* A loop with a break also leaves what its continuing block or update leaves (15.2.5). */
+	{ "var x = true; loop { x = true; if u > 0 { break; } continuing { x = g; } }", "x", 0 },
+	{ "var x = true; loop { x = true; if u > 0 { break; } x = g; }", "x", 0 },
+	{ "var x = true; loop { x = g; continuing { x = true; break if u > 0; } }", "x", 1 },
+	{ "var x = true; for (; ; x = g) { x = true; if u > 0 { break; } }", "x", 0 },
+	{ "var x = g; for (; gclear(&x); x = g) { }", "x", 0 },
+	{ "var x = g; for (; gclear(&x); x = true) { }", "x", 1 },
+
 	/* What a continue leaves for the next iteration. */
 	{ "var x = true; loop { if u > 1 { break; } if u > 0 { x = g; continue; } x = true; }", "x", 0 },
 	{ "var x = g; loop { if u > 0 { x = true; continue; } x = false; break; }", "x", 1 },

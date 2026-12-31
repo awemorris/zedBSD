@@ -473,7 +473,9 @@ uniform_loop_parts(
  * Walks one iteration of a loop from the flow at its start: the condition, the
  * body, then, when the loop repeats, the continuing block or the update, from
  * the end of the body and what the continues and that end leave.  *latch is the
- * flow at the end of the iteration.
+ * flow at the end of the iteration.  The breaks join takes the ways out: the
+ * condition, each break and, when there is one of those, the end of the
+ * continuing block or the update (15.2.5).
  */
 static int
 uniform_iteration(
@@ -549,6 +551,13 @@ uniform_iteration(
 	run->severity = saved;
 	if (parts->update != 0U) {
 		status = uniform_statement(run, parts->update, end, latch);
+		if (status != 0)
+			return status;
+	}
+
+	/* A body with a break also leaves, after the loop, what the continuing block or the update leaves. */
+	if ((parts->ways & WGSL_FLOW_BREAK) != 0U) {
+		status = wgsl_uniform_arrive(run, breaks);
 		if (status != 0)
 			return status;
 	}
