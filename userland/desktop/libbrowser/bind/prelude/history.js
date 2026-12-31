@@ -630,11 +630,11 @@
     // document, such as 204, leaves it as it was, and a later navigation replaces the one under way); one that is still
     // on its initial about:blank has no navigate events, activation or entry state of its own.
     function active() { return native.fullyActive(); }
-    // A document with an opaque origin has no navigation API: its calls return promises that never settle and fire nothing.
     // The navigation API starts nothing while the document is being left (beforeunload, pagehide, visibilitychange, unload).
     function leavingError(method) {
       return domError('InvalidStateError', "Failed to execute '" + method + "' on 'Navigation': The document is being unloaded.");
     }
+    // A document with an opaque origin has no navigation API: its calls return promises that never settle and fire nothing.
     function neverSettles() { return { committed: new SAFE_PROMISE(function () {}), finished: new SAFE_PROMISE(function () {}) }; }
     function initialBlank() { return native.initialBlank(); }
     // What a document hands back to its frame's history when it is left: its own document's entries as they are now, and only the handle of
