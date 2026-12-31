@@ -143,6 +143,9 @@ struct zegl_display {
 	struct zegl_config configs[ZEGL_CONFIGS];
 	unsigned config_count;
 
+	/* The contexts made on it and not destroyed, which a surface destroyed is looked for in (used as the queue is, by one caller at a time). */
+	struct zegl_context *contexts;
+
 	/* The next display in the process's list. */
 	struct zegl_display *next;
 };
@@ -319,11 +322,13 @@ struct zegl_gles {
 	/*
 	 * Called by eglMakeCurrent, after frame_closing, when the context or
 	 * its draw surface is left (changes_surface nonzero when the draw
-	 * surface is, keeps_context nonzero when the context goes on with
-	 * another one), so that what was recorded stays ahead of what the next
-	 * one records; NULL until libGLESv2 sets it.
+	 * surface is), so that what was recorded stays ahead of what the next
+	 * one records; and once more (settles nonzero) for the surface left,
+	 * before the context goes on with another one or is destroyed, so that
+	 * nothing it recorded there is left unsubmitted.  NULL until libGLESv2
+	 * sets it.
 	 */
-	void (*surface_leaving)(struct zegl_context *context, int changes_surface, int keeps_context);
+	void (*surface_leaving)(struct zegl_context *context, int changes_surface, int settles);
 };
 
 /*
@@ -339,6 +344,12 @@ struct zegl_context {
 	/* The surfaces it draws to and reads from while current (EGL_NO_SURFACE when none). */
 	struct zegl_surface *draw;
 	struct zegl_surface *read;
+
+	/* The surface it last left with commands not submitted (NULL when none, or when that surface was destroyed). */
+	struct zegl_surface *left;
+
+	/* The next of the display's contexts. */
+	struct zegl_context *next;
 
 	/* The GLES state. */
 	struct zegl_gles gles;
