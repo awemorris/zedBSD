@@ -10,7 +10,9 @@
  * for it, over the host's Vulkan (lavapipe): glCopyTexSubImage2D and
  * glCopyTexImage2D from a framebuffer object's texture or renderbuffer,
  * rectangles partly outside it, levels of one texture, cube faces, the
- * order of draws around a copy, and the cases the CPU still copies.
+ * order of draws around a copy, the cases the CPU still copies, and the
+ * mipmaps glGenerateMipmap blits on the device (of 2D, cube, array, 3D
+ * and odd-sized textures, and what follows them).
  *
  * The program's own Vulkan functions stand before the library's: they
  * count the waits and images made, so that what waited and what was made
@@ -81,6 +83,9 @@ static void draw_texture(GLuint texture);
 static int pixel_is(int x, int y, unsigned char red, unsigned char green, unsigned char blue);
 static int area_has(int left, int bottom, int width, int height, unsigned seed);
 static int area_from(int left, int bottom, int width, int height, int from_x, int from_y, unsigned seed);
+static int pixel_near(int x, int y, int red, int green, int blue);
+static int halved(unsigned seed);
+static void read_layer(GLuint texture, int level, int layer);
 static void watch(void);
 static int waited(void);
 static void test_copy_sub(void);
@@ -91,6 +96,8 @@ static void test_cube(void);
 static void test_order(void);
 static void test_renderbuffer(void);
 static void test_cpu(void);
+static void test_mipmaps(void);
+static void test_mipmap_shapes(void);
 
 /*
  * Runs each case on a display of its own and reports those that did not
@@ -111,6 +118,10 @@ main(
 
 	/* The copies the CPU still makes. */
 	test_cpu();
+
+	/* The mipmaps blitted on the device. */
+	test_mipmaps();
+	test_mipmap_shapes();
 
 	/* Reports the cases that failed. */
 	if (failures != 0) {
@@ -985,5 +996,257 @@ test_cpu(
 	read_from(GL_TEXTURE_2D, texture, 1);
 	check("cpu: mipmaps of a device copy", pixel_is(0, 0, 15U, 15U, 3U) && pixel_is(3, 2, 195U, 135U, 3U));
 	check("cpu: no GL error", glGetError() == GL_NO_ERROR);
+	close_display();
+}
+
+/* Reports whether a pixel of the read framebuffer has a colour within two steps. */
+static int
+pixel_near(
+	int x,
+	int y,
+	int red,
+	int green,
+	int blue)
+{
+	unsigned char read[4];
+
+	/* The one pixel. */
+	memset(read, 0, sizeof(read));
+	glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, read);
+	if (abs((int)read[0] - red) > 2 || abs((int)read[1] - green) > 2 || abs((int)read[2] - blue) > 2) {
+		printf("  at %d,%d: %u %u %u, not %d %d %d\n", x, y, read[0], read[1], read[2], red, green, blue);
+		return 0;
+	}
+
+	/* It has. */
+	return 1;
+}
+
+/* Reports whether the read framebuffer holds level 1 of a seed's picture, each texel the mean of four. */
+static int
+halved(
+	unsigned seed)
+{
+	int matches;
+	int x;
+	int y;
+
+	/* Each texel: the picture's x * 30 and y * 30 averaged over two of each. */
+	for (y = 0; y < SIDE / 2; y++) {
+		for (x = 0; x < SIDE / 2; x++) {
+			matches = pixel_near(x, y, 60 * x + 15, 60 * y + 15, (int)seed);
+			if (!matches)
+				return 0;
+		}
+	}
+
+	/* All of it. */
+	return 1;
+}
+
+/* Binds the other framebuffer object to a layer (or slice) of a level as what is read. */
+static void
+read_layer(
+	GLuint texture,
+	int level,
+	int layer)
+{
+	/* Read and drawn alike. */
+	glBindFramebuffer(GL_FRAMEBUFFER, other_framebuffer);
+	glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, level, layer);
+}
+
+/* Mipmaps of a drawn level and of a level the CPU gave, then changes of the levels made. */
+static void
+test_mipmaps(
+	void)
+{
+	static unsigned char texels[SIDE * SIDE * 4];
+	static unsigned char green[16];
+	GLuint texture;
+	GLuint source;
+	unsigned images;
+	int matches;
+	int index;
+	int x;
+	int y;
+
+	/* A drawn level 0 alone: the image is made again with the levels, from the one before. */
+	open_case();
+	source = painted(SIDE, SIDE, 9U);
+	texture = painted(SIDE, SIDE, 3U);
+	images = images_made;
+	glBindTexture(GL_TEXTURE_2D, texture);
+	watch();
+	glGenerateMipmap(GL_TEXTURE_2D);
+	matches = waited();
+	check("mipmaps: a drawn level not waited for", !matches);
+	check("mipmaps: one image with the levels", images_made == images + 1U);
+	read_from(GL_TEXTURE_2D, texture, 1);
+	check("mipmaps: level 1", halved(3U));
+	read_from(GL_TEXTURE_2D, texture, 3);
+	check("mipmaps: level 3", pixel_near(0, 0, 105, 105, 3));
+	read_from(GL_TEXTURE_2D, texture, 0);
+	check("mipmaps: level 0 kept", area_has(0, 0, SIDE, SIDE, 3U));
+
+	/* Drawn again, made again in the standing image. */
+	paint(GL_TEXTURE_2D, texture, 0, SIDE, SIDE, 4U);
+	images = images_made;
+	glBindTexture(GL_TEXTURE_2D, texture);
+	watch();
+	glGenerateMipmap(GL_TEXTURE_2D);
+	matches = waited();
+	check("mipmaps: again not waited for", !matches);
+	check("mipmaps: the image kept", images_made == images);
+	read_from(GL_TEXTURE_2D, texture, 1);
+	check("mipmaps: level 1 again", halved(4U));
+
+	/* A level 0 given by the CPU at the same size. */
+	for (y = 0; y < SIDE; y++) {
+		for (x = 0; x < SIDE; x++)
+			texel(texels + (y * SIDE + x) * 4, x, y, 5U);
+	}
+	glBindTexture(GL_TEXTURE_2D, texture);
+	images = images_made;
+	watch();
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, SIDE, SIDE, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+	glGenerateMipmap(GL_TEXTURE_2D);
+	matches = waited();
+	check("mipmaps: of new texels not waited for", !matches);
+	check("mipmaps: of new texels in the image", images_made == images);
+	read_from(GL_TEXTURE_2D, texture, 1);
+	check("mipmaps: of new texels", halved(5U));
+
+	/* A part of a made level changed by the CPU: the rest stays. */
+	for (index = 0; index < 4; index++) {
+		green[index * 4] = 0U;
+		green[index * 4 + 1] = 255U;
+		green[index * 4 + 2] = 0U;
+		green[index * 4 + 3] = 255U;
+	}
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glTexSubImage2D(GL_TEXTURE_2D, 1, 2, 2, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, green);
+	read_from(GL_TEXTURE_2D, texture, 1);
+	check("mipmaps: a part of a level changed", pixel_is(2, 2, 0U, 255U, 0U) && pixel_is(3, 3, 0U, 255U, 0U));
+	check("mipmaps: the rest of it", pixel_near(0, 0, 15, 15, 5) && pixel_near(3, 0, 195, 15, 5) && pixel_near(1, 3, 75, 195, 5));
+
+	/* A part of a made level copied into on the device, and read back by a CPU copy over another part. */
+	read_from(GL_TEXTURE_2D, source, 0);
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glCopyTexSubImage2D(GL_TEXTURE_2D, 1, 0, 0, 4, 4, 2, 2);
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glCopyTexSubImage2D(GL_TEXTURE_2D, 1, 2, 0, 0, 0, 2, 2);
+	read_from(GL_TEXTURE_2D, texture, 1);
+	check("mipmaps: a device copy into a level", area_from(0, 0, 2, 2, 4, 4, 9U));
+	check("mipmaps: a CPU copy beside it", pixel_is(2, 0, 255U, 0U, 0U) && pixel_is(3, 1, 255U, 0U, 0U));
+	check("mipmaps: the rest after", pixel_near(0, 3, 15, 195, 5));
+
+	/* Made again after those, and another level given at a new size reads the others back. */
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glGenerateMipmap(GL_TEXTURE_2D);
+	glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+	read_from(GL_TEXTURE_2D, texture, 0);
+	check("mipmaps: level 0 after a level of another size", area_has(0, 0, SIDE, SIDE, 5U));
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA8, SIDE / 2, SIDE / 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+	read_from(GL_TEXTURE_2D, texture, 2);
+	check("mipmaps: level 2 after them", pixel_near(0, 0, 45, 45, 5) && pixel_near(1, 1, 165, 165, 5));
+	check("mipmaps: no GL error", glGetError() == GL_NO_ERROR);
+	close_display();
+}
+
+/* Mipmaps of an odd size, a cube map, a 2D array and a 3D texture. */
+static void
+test_mipmap_shapes(
+	void)
+{
+	static unsigned char texels[SIDE * SIDE * 4];
+	GLuint odd;
+	GLuint cube;
+	GLuint array;
+	GLuint volume;
+	unsigned face;
+	int matches;
+	int index;
+
+	/* 5 by 3 of one colour: every level that colour. */
+	open_case();
+	for (index = 0; index < SIDE * SIDE; index++) {
+		texels[index * 4] = 40U;
+		texels[index * 4 + 1] = 80U;
+		texels[index * 4 + 2] = 120U;
+		texels[index * 4 + 3] = 255U;
+	}
+	glGenTextures(1, &odd);
+	glBindTexture(GL_TEXTURE_2D, odd);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 5, 3, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+	draw_texture(odd);
+	glBindTexture(GL_TEXTURE_2D, odd);
+	glGenerateMipmap(GL_TEXTURE_2D);
+	read_from(GL_TEXTURE_2D, odd, 1);
+	check("shapes: an odd size's level 1", pixel_near(0, 0, 40, 80, 120) && pixel_near(1, 0, 40, 80, 120));
+	read_from(GL_TEXTURE_2D, odd, 2);
+	check("shapes: an odd size's level 2", pixel_near(0, 0, 40, 80, 120));
+
+	/* A cube map, each face its colour. */
+	glGenTextures(1, &cube);
+	glBindTexture(GL_TEXTURE_CUBE_MAP, cube);
+	glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	for (face = 0U; face < 6U; face++) {
+		for (index = 0; index < SIDE * SIDE; index++)
+			texels[index * 4] = (unsigned char)(40U * face);
+		glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL_RGBA8, SIDE, SIDE, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+	}
+	read_from(GL_TEXTURE_CUBE_MAP_POSITIVE_X, cube, 0);
+	check("shapes: the cube's image made", pixel_is(0, 0, 0U, 80U, 120U));
+	glBindTexture(GL_TEXTURE_CUBE_MAP, cube);
+	watch();
+	glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
+	matches = waited();
+	check("shapes: the cube not waited for", !matches);
+	for (face = 0U; face < 6U; face++) {
+		read_from(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, cube, 1);
+		check("shapes: a face's level 1", pixel_near(2, 2, 40 * (int)face, 80, 120));
+	}
+
+	/* A 2D array of two layers, each its colour. */
+	for (index = 0; index < SIDE * SIDE; index++) {
+		texels[index * 4] = 200U;
+		texels[index * 4 + 1] = 0U;
+		texels[index * 4 + 2] = 0U;
+		if (index >= SIDE * SIDE / 2) {
+			texels[index * 4] = 0U;
+			texels[index * 4 + 1] = 200U;
+		}
+	}
+	glGenTextures(1, &array);
+	glBindTexture(GL_TEXTURE_2D_ARRAY, array);
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, SIDE, SIDE / 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+	read_layer(array, 0, 0);
+	check("shapes: the array's image made", pixel_is(0, 0, 200U, 0U, 0U));
+	glBindTexture(GL_TEXTURE_2D_ARRAY, array);
+	glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
+	read_layer(array, 1, 0);
+	check("shapes: layer 0's level 1", pixel_near(1, 1, 200, 0, 0));
+	read_layer(array, 1, 1);
+	check("shapes: layer 1's level 1", pixel_near(1, 1, 0, 200, 0));
+
+	/* A 3D texture of two slices, which level 1 averages. */
+	glGenTextures(1, &volume);
+	glBindTexture(GL_TEXTURE_3D, volume);
+	glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, SIDE, SIDE / 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+	read_layer(volume, 0, 0);
+	check("shapes: the volume's image made", pixel_is(0, 0, 200U, 0U, 0U));
+	glBindTexture(GL_TEXTURE_3D, volume);
+	glGenerateMipmap(GL_TEXTURE_3D);
+	read_layer(volume, 1, 0);
+	check("shapes: the slices averaged", pixel_near(1, 1, 100, 100, 0));
+	check("shapes: no GL error", glGetError() == GL_NO_ERROR);
 	close_display();
 }
