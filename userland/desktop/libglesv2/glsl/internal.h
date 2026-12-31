@@ -747,12 +747,20 @@ struct glsl_symbol {
 	unsigned sampler_count;
 
 	/*
-	 * A struct parameter whose argument holds samplers: the program's
-	 * uniform of the first of them (0: none), and whether a computed
-	 * subscript of an array of structs led to it.
+	 * A parameter whose argument holds samplers of structs: the program's
+	 * uniform of the first of them (0: none).
 	 */
 	unsigned leaf;
-	unsigned leaf_computed;
+
+	/*
+	 * When computed subscripts of arrays of structs led to its argument:
+	 * how far each sampler they can name is from leaf (offsets,
+	 * offset_count of them; 0: none did), and the id of the number, a uint,
+	 * of the one they name.
+	 */
+	const unsigned *offsets;
+	unsigned offset_count;
+	uint32_t offset_choice;
 };
 
 /*

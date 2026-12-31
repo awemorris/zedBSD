@@ -62,6 +62,7 @@ static void test_choosing(void);
 static void test_moving(void);
 static void test_pressing(void);
 static void test_texts(void);
+static void test_secure_pin_refusals(void);
 
 int
 main(void)
@@ -80,6 +81,7 @@ main(void)
 	test_moving();
 	test_pressing();
 	test_texts();
+	test_secure_pin_refusals();
 
 	/* Reports the outcome. */
 	printf("wayland-confirm-form: %u checks, %u failures\n", test_checks, test_failed);
@@ -1049,4 +1051,61 @@ test_texts(void)
 	CHECK_TEXT(kwl_confirm_form_way_name(&form, 0), "");
 	kwl_confirm_form_open(&form, KWL_CONFIRM_CHANGE_PIN, KWL_CONFIRM_HAVE_SECURE_PIN);
 	CHECK_TEXT(kwl_confirm_form_way_name(&form, KWL_CONFIRM_WAY_PIN), "Secure PIN");
+}
+
+/* again for a Secure PIN the chip did not judge: the words by what is left, and busy. */
+static void
+test_secure_pin_refusals(void)
+{
+	static const struct {
+		const char *reason;
+		unsigned ways;
+		unsigned way;
+		const char *message;
+	} rows[] = {
+		{ "chip-gone", KWL_CONFIRM_WAY_PASSWORD, KWL_CONFIRM_WAY_PASSWORD,
+		  "The Secure PIN cannot be used now. Use your password." },
+		{ "device", KWL_CONFIRM_WAY_PASSWORD, KWL_CONFIRM_WAY_PASSWORD,
+		  "The Secure PIN cannot be used now. Use your password." },
+		{ "chip-gone", KWL_CONFIRM_WAY_RECOVERY, KWL_CONFIRM_WAY_RECOVERY,
+		  "The Secure PIN cannot be used now. Use your recovery code." },
+		{ "device", KWL_CONFIRM_WAY_RECOVERY, KWL_CONFIRM_WAY_RECOVERY,
+		  "The Secure PIN cannot be used now. Use your recovery code." },
+		{ "chip-gone", KWL_CONFIRM_WAY_PASSWORD | KWL_CONFIRM_WAY_RECOVERY, KWL_CONFIRM_WAY_PASSWORD,
+		  "The Secure PIN cannot be used now. Use your password." }
+	};
+	struct kwl_confirm_form form;
+	struct kwl_confirm_texts texts;
+	size_t index;
+
+	/* The PIN is gone: what is left is named, and the field takes it. */
+	for (index = 0U; index < sizeof(rows) / sizeof(rows[0]); index++) {
+		kwl_confirm_form_open(&form, KWL_CONFIRM_CHANGE_SECURE_PIN, KWL_CONFIRM_HAVE_SECURE_PIN);
+		kwl_confirm_form_ask(&form, ALL_WAYS, KWL_CONFIRM_WAY_PIN);
+		kwl_confirm_form_again(&form, rows[index].reason, rows[index].ways, rows[index].way);
+		CHECK(form.step == KWL_CONFIRM_PROVE);
+		CHECK(form.way == rows[index].way);
+		CHECK_TEXT(form.message, rows[index].message);
+		CHECK_CLEAN(&form, KEEP_NONE);
+	}
+
+	/* A busy chip keeps the PIN offered and chosen. */
+	kwl_confirm_form_open(&form, KWL_CONFIRM_CHANGE_SECURE_PIN, KWL_CONFIRM_HAVE_SECURE_PIN);
+	kwl_confirm_form_ask(&form, ALL_WAYS, KWL_CONFIRM_WAY_PIN);
+	kwl_confirm_form_again(&form, "busy", ALL_WAYS, KWL_CONFIRM_WAY_PIN);
+	CHECK(form.way == KWL_CONFIRM_WAY_PIN);
+	CHECK_TEXT(form.message, "Busy. Try again.");
+
+	/* The words are of the PIN alone: another way tried keeps its own. */
+	kwl_confirm_form_open(&form, KWL_CONFIRM_CHANGE_PIN, KWL_CONFIRM_HAVE_PIN);
+	kwl_confirm_form_ask(&form, ALL_WAYS, KWL_CONFIRM_WAY_PASSWORD);
+	kwl_confirm_form_again(&form, "device", KWL_CONFIRM_WAY_PASSWORD | KWL_CONFIRM_WAY_PIN, KWL_CONFIRM_WAY_PASSWORD);
+	CHECK_TEXT(form.message, "That did not work. Try again.");
+
+	/* A Secure PIN is named after what it is, and its new one takes the place of the old. */
+	kwl_confirm_form_open(&form, KWL_CONFIRM_CHANGE_SECURE_PIN, KWL_CONFIRM_HAVE_SECURE_PIN);
+	CHECK_TEXT(kwl_confirm_form_way_name(&form, KWL_CONFIRM_WAY_PIN), "Secure PIN");
+	kwl_confirm_form_need(&form, 0);
+	kwl_confirm_form_texts(&form, &texts);
+	CHECK_TEXT(texts.line, "Choose four to six digits.\nThey take the place of the PIN you have now.");
 }

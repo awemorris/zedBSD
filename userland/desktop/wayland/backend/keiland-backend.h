@@ -2351,6 +2351,12 @@ int kl_backend_account_administer(const char *password, const char *operation, c
 #define KL_BACKEND_STYLE_PIN		0x2U
 #define KL_BACKEND_STYLE_KEY		0x4U
 #define KL_BACKEND_STYLE_RECOVERY	0x8U	/* the recovery code of an account without a password; for kl_backend_session_confirm alone */
+#define KL_BACKEND_STYLE_SECURE_PIN	0x10U	/* with KL_BACKEND_STYLE_PIN: the PIN the account has is its Secure PIN */
+
+/* What *pin of kl_backend_session_enrolled_get is. */
+#define KL_BACKEND_PIN_NONE		0U
+#define KL_BACKEND_PIN_SET		1U	/* a PIN */
+#define KL_BACKEND_PIN_SECURE		2U	/* a Secure PIN, kept by the security chip */
 
 /* The longest reason word of a refusal, with its end. */
 #define KL_BACKEND_SESSION_REASON	24U
@@ -2440,11 +2446,15 @@ int kl_backend_session_set_pin(struct kl_backend *backend, const char *password,
 /*
  * Asks the manager what the session user has enrolled; the answer is
  * session_answer(KL_BACKEND_SESSION_ENROLLED, 0), and
- * kl_backend_session_enrolled_get then gives whether a PIN is set and how
- * many security keys are registered (0 and 0 until an answer came).
+ * kl_backend_session_enrolled_get then gives the PIN there is
+ * (KL_BACKEND_PIN_*) and how many security keys are registered
+ * (KL_BACKEND_PIN_NONE and 0 until an answer came).
  */
 int kl_backend_session_enrolled(struct kl_backend *backend);
 void kl_backend_session_enrolled_get(const struct kl_backend *backend, unsigned *pin, unsigned *keys);
+
+/* Tells whether the machine has a security chip that may keep a Secure PIN: 1 or 0. */
+int kl_backend_session_chip(const struct kl_backend *backend);
 
 /*
  * The session user's key options as the last ENROLLED told them: whether

@@ -796,6 +796,84 @@ test_pictures(void)
 	}
 }
 
+/* A question of the chosen server, which the daemon holds. */
+static void
+asked(uint32_t number, enum rf_ask_kind kind, const char *subject, int again)
+{
+	struct rf_client_question *question;
+
+	question = &fake_client.questions[0];
+	fake_client.question_count = 1U;
+	memset(question, 0, sizeof(*question));
+	question->number = number;
+	(void)snprintf(question->id, sizeof(question->id), ALPHA);
+	(void)snprintf(question->name, sizeof(question->name), "nas");
+	question->kind = kind;
+	(void)snprintf(question->subject, sizeof(question->subject), "%s", subject);
+	(void)snprintf(question->detail, sizeof(question->detail), "SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP");
+	question->again = again;
+}
+
+/* The cards of the questions, and a server that lets guests in. */
+static void
+test_cards(void)
+{
+	static const int widths[] = { 340, 680, 860 };
+	static const char *const looks[] = { "light", "dark", "glass" };
+	static const char *const long_host = "kenji@a-very-long-name-of-a-server-that-does-not-fit-on-one-line.example.internal";
+	char name[128];
+	size_t at;
+	int look;
+
+	(void)one("failed", "guest");
+	start(860, TALLEST, LOOK_LIGHT);
+	check(shows("What is sent and received as a guest is not protected."), "guest: said");
+	check(press("Connect as Guest") && strcmp(last_request(), "connect " ALPHA " 1") == 0, "guest: asks as a guest");
+
+	(void)one("question", "");
+	asked(7U, RF_ASK_PASSWORD, "awe@nas", 0);
+	start(860, TALLEST, LOOK_LIGHT);
+	check(shows("Sign in to nas") && shows("awe@nas") && !shows("was not right"), "card: password");
+	check(button("Connect") != NULL && button("Cancel") != NULL && button("Disconnect") == NULL, "card: its buttons only");
+	check(press("Cancel") && strcmp(last_request(), "cancel 7") == 0, "card: Cancel gives up");
+	check(!shows("Sign in to nas"), "card: gone once given up");
+
+	for (look = 0; look < 3; look++) {
+		for (at = 0U; at < sizeof(widths) / sizeof(widths[0]); at++) {
+			(void)one("question", "");
+			asked(8U, RF_ASK_PASSWORD, long_host, 1);
+			start(widths[at], 640, (enum look)look);
+			rf_view_show(view, ALPHA);
+			settle();
+			check(shows(long_host) && shows("The password was not right. Try again."), "card: the whole of a long host");
+			(void)snprintf(name, sizeof(name), "card-%d-%s-password", widths[at], looks[look]);
+			write_picture(name);
+
+			(void)one("question", "");
+			asked(9U, RF_ASK_PASSPHRASE, "/home/kenji/.ssh/a-key-file-with-a-long-name/id_ed25519", 1);
+			start(widths[at], 640, (enum look)look);
+			rf_view_show(view, ALPHA);
+			settle();
+			check(shows("The passphrase was not right. Try again."), "card: passphrase again");
+			(void)snprintf(name, sizeof(name), "card-%d-%s-passphrase", widths[at], looks[look]);
+			write_picture(name);
+
+			(void)one("question", "");
+			asked(10U, RF_ASK_NEW_KEY, "nas.example", 0);
+			start(widths[at], 640, (enum look)look);
+			rf_view_show(view, ALPHA);
+			settle();
+			check(shows("nas.example is new to this computer") && shows("SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP"), "card: new key");
+			(void)snprintf(name, sizeof(name), "card-%d-%s-newkey", widths[at], looks[look]);
+			write_picture(name);
+		}
+		(void)one("failed", "guest");
+		start(860, 560, (enum look)look);
+		(void)snprintf(name, sizeof(name), "card-860-%s-guest", looks[look]);
+		write_picture(name);
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -815,6 +893,7 @@ main(int argc, char **argv)
 	test_disconnect();
 	test_remove();
 	test_pictures();
+	test_cards();
 
 	kl_ui_destroy(ui);
 	rf_view_close(view);

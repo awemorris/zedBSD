@@ -2237,6 +2237,25 @@ A swipe down from the top edge opens Wiseview: a finger's on a touch screen, or
 two fingers' on a touch pad, where two fingers up from the bottom edge open App
 Home.
 
+**On a touch pad these two swipes are slow ones.** A scroll often begins at the
+bottom or the top edge and goes the same way as the swipe, so only its speed
+tells them apart. The first 4 mm of the two fingers are held back, and decide:
+at most 60 mm/s is the swipe, faster is a scroll, which then gets the held-back
+travel too, with the time it took. The decision holds until the fingers lift. The speed is the one over the
+last 30 ms before the decision, not the mean of the 4 mm: fingers start from
+rest, often after lying on the pad a while, so the mean of a quick scroll is
+slow. The left and the right edges' swipes, three fingers and the touch screen
+have no such limit (`touchpad.c`).
+
+- On App Home two quick fingers down from the top edge close it following them,
+  as two fingers down from anywhere else on the pad do; up from the bottom edge
+  they turn its pages, as anywhere else.
+- On Wiseview quick fingers down choose the current tile, as slow ones do; up
+  from the bottom edge they do nothing, where slow ones close it.
+- With `--log-frames` the compositor writes a `KWL PAD edge=` line for each
+  such decision: the edge, `swipe` or `scroll`, the speed (micrometres a
+  second), the travel and the time it was held back.
+
 **App Home and Wiseview do not lead to each other by a swipe.** While App Home
 covers the desktop, the swipe down from the top edge does not open Wiseview,
 and while Wiseview does, the swipe up from the bottom edge does not open App
@@ -2611,7 +2630,7 @@ behaves like the desktop. sessiond starts it like this:
    | Request | Answer |
    | --- | --- |
    | `READY` | `GO` once nothing else holds the display |
-   | `STYLES name` | `STYLES password[ pin][ fido2]`: the ways the account can log in now |
+   | `STYLES name` | `STYLES password[ pin\|secure-pin][ fido2]`: the ways the account can log in now. A Secure PIN is told as `secure-pin` (its request is still `AUTH name pin`), and the PIN is left out while it may not be tried |
    | `AUTH name style`, then the secret on the next line | `TOUCH` while a security key waits to be touched, then `OK`, or `FAIL reason` after a delay |
    | `KEYOWNER` | `KEYOWNER user=NAME key-pin=0\|1 key-touch=0\|1 card=0\|1`: whose the security key there is, and what its sign-in asks; or `KEYOWNER reason`, passkey's own word. At most one a second |
    | `CANCEL` | stops a security key attempt under way (its answer is `FAIL timeout`) |
@@ -2646,10 +2665,15 @@ from passkey's own ([the request](security.md#the-request)):
 | `bad-secret` | `bad-secret`, `no-such-user`, `not-enrolled`, `bad-key-pin`, `pin-policy`, and any word not in this table |
 | `locked` | `locked-account`, `key-locked`, `key-replug` |
 | `device` | `device`, `no-pin`, `not-allowed`, `pin-set` |
+| `chip-gone` | `chip-gone`, `chip-changed`, `chip-locked`, `chip-owned`; or none, when sessiond keeps the PIN away and does not ask passkey |
 | `timeout` | `timeout`, `canceled`; or none, when sessiond stopped passkey |
-| `style-off`, `no-key`, `many-keys`, `cloned`, `pin-required`, `busy`, `bad-request` | the same word |
+| `style-off`, `no-key`, `many-keys`, `cloned`, `pin-required`, `busy`, `bad-request`, and an enrolment's `chip-none`, `chip-unfit`, `changed-meanwhile` | the same word |
 | `internal` | `internal`; or none, when passkey ended by itself or is not there |
 | `pin-off` | `pin-off`; or none, when sessiond has turned the PIN off and does not ask passkey |
+
+A Secure PIN that the chip did not judge (`chip-gone`, `device` or `busy`) is
+not counted and is told without a delay
+([The Secure PIN](security.md#the-secure-pin)).
 
 The session's other requests about the PIN and the keys (below) are told
 passkey's own word.
@@ -2694,7 +2718,7 @@ signing in, and two others:
 | Request | Meaning |
 | --- | --- |
 | `UNLOCK style`, then the secret on the next line | The lock screen: check the session user's password, PIN or security key, as at login. The user is the session's, not a name the compositor sends. |
-| `STYLES` | The ways the session user can unlock now, as the greeter's `STYLES`. |
+| `STYLES` | The ways the session user can unlock now, as the greeter's `STYLES` (`secure-pin` for a Secure PIN, unlocked with `UNLOCK pin`). |
 | `KEYOWNER` | As the greeter's, for the session user's keys only. |
 | `CANCEL` | Stop a security key attempt under way. |
 | `ENROLLED` | The session user's PIN and security keys, without secrets (Settings' Users and Sign-in pages). |

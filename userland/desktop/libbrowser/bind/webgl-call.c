@@ -15,8 +15,10 @@
  * This file holds the
  * dispatch, the conversions and the members about the context itself; the
  * state's operations are in webgl-state.c, those of buffers, attributes and
- * draws in webgl-buffer.c, those of shaders and programs in webgl-program.c
- * and those of uniforms in webgl-uniform.c.
+ * draws in webgl-buffer.c, those of textures, readPixels and copies in
+ * webgl-texture.c, those of framebuffers and renderbuffers in
+ * webgl-framebuffer.c, those of shaders and programs in webgl-program.c and
+ * those of uniforms in webgl-uniform.c.
  *
  * A call converts its arguments in order, which may run script and collect,
  * and only then takes the addresses of the bytes and lists it was given; from
@@ -58,6 +60,8 @@ static const unsigned char webgl_no_bytes = 0U;
 
 static void webgl_methods_fill(void *argument);
 static int webgl_dispatch(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int webgl_signature_pick(struct vm_realm *realm, const struct webgl_method *method, unsigned count, struct webgl_call *call, size_t *needed);
+static int webgl_arguments_form(struct vm_realm *realm, const char *name, unsigned count);
 static int webgl_call_run(struct webgl_call *call, const struct webgl_method *method, size_t needed, vm_value *result);
 static void webgl_call_release(struct webgl_call *call);
 static int webgl_argument_read(struct webgl_call *call, char letter, size_t at);
@@ -70,6 +74,8 @@ static int webgl_list_append(struct webgl_call *call, size_t at, size_t count, s
 static int webgl_name_read(struct webgl_call *call, size_t at);
 static int webgl_source_read(struct webgl_call *call, size_t at);
 static int webgl_data_read(struct webgl_call *call, size_t at);
+static int webgl_view_read(struct webgl_call *call, size_t at, int nullable);
+static void webgl_view_reach(struct webgl_call *call, size_t at);
 static int64_t webgl_offset(double number);
 static int webgl_argument_type(struct webgl_call *call, size_t at, const char *type);
 static int webgl_arguments_short(struct vm_realm *realm, const char *name, unsigned needed, unsigned count);
@@ -102,6 +108,8 @@ static const struct webgl_method *const webgl_tables[] = {
 	webgl_context_methods,
 	webgl_state_methods,
 	webgl_buffer_methods,
+	webgl_texture_methods,
+	webgl_framebuffer_methods,
 	webgl_program_methods,
 	webgl_uniform_methods,
 	NULL
@@ -257,13 +265,11 @@ webgl_dispatch(
 		return status;
 	}
 
-	/* The arguments the signature names; more are ignored. */
-	needed = strlen(method->signature);
-	if (count < needed) {
-		status = webgl_arguments_short(realm, method->name, (unsigned)needed, count);
-		return status;
-	}
+	/* The form the number of arguments picks, and the arguments it names; more are ignored. */
 	memset(&call, 0, sizeof(call));
+	status = webgl_signature_pick(realm, method, count, &call, &needed);
+	if (status != 0)
+		return status;
 	wb_units_init(&call.source);
 	wb_buffer_init(&call.text);
 	call.realm = realm;
@@ -291,6 +297,55 @@ webgl_dispatch(
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
+/* Picks the form of a signature that a number of arguments calls, and how many letters it has; too few, or between the forms, throws. */
+static int
+webgl_signature_pick(
+	struct vm_realm *realm,
+	const struct webgl_method *method,
+	unsigned count,
+	struct webgl_call *call,
+	size_t *needed)
+{
+	const char *bar;
+	const char *longer;
+	size_t shortest;
+	size_t longest;
+	int status;
+
+	/* One form, or two with '|' between them, the shorter first. */
+	bar = strchr(method->signature, '|');
+	longer = method->signature;
+	shortest = strlen(method->signature);
+	longest = shortest;
+	if (bar != NULL) {
+		longer = bar + 1;
+		shortest = (size_t)(bar - method->signature);
+		longest = strlen(longer);
+	}
+
+	/* Fewer than the shorter form takes. */
+	if (count < shortest) {
+		status = webgl_arguments_short(realm, method->name, (unsigned)shortest, count);
+		return status;
+	}
+
+	/* The longer form takes its own number and more; the shorter one takes its own number alone. */
+	call->signature = method->signature;
+	call->form = 0U;
+	*needed = shortest;
+	if (bar != NULL && count >= longest) {
+		call->signature = longer;
+		call->form = 1U;
+		*needed = longest;
+	} else if (bar != NULL && count != shortest) {
+		status = webgl_arguments_form(realm, method->name, count);
+		return status;
+	}
+
+	/* Succeeded: the form. */
+	return 0;
+}
+
 /* Converts the arguments, finds the context and runs the member. */
 static int
 webgl_call_run(
@@ -304,7 +359,7 @@ webgl_call_run(
 
 	/* Left to right; the first that throws ends the call, the state of the context untouched. */
 	for (at = 0; at < needed; at++) {
-		status = webgl_argument_read(call, method->signature[at], at);
+		status = webgl_argument_read(call, call->signature[at], at);
 		if (status != 0)
 			return status;
 	}
@@ -313,19 +368,19 @@ webgl_call_run(
 	if (call->webgl->record != NULL)
 		call->context = call->webgl->record->context;
 
-	/* A draw goes into a buffer of the canvas's size. */
-	if (method->draws && call->context != NULL)
+	/* A draw and a read go to a buffer of the canvas's size. */
+	if (method->draws != 0 && call->context != NULL)
 		webgl_size_fit(call->webgl);
 
 	/* The addresses of the bytes and lists, taken now that no script or collection comes before the layer. */
 	for (at = 0; at < needed; at++)
-		webgl_argument_reach(call, method->signature[at], at);
+		webgl_argument_reach(call, call->signature[at], at);
 
 	/* The member, what the layer refused of it on the console, and the picture it drew. */
 	status = method->run(call, result);
 	if (call->context != NULL)
 		webgl_said_flush(call->webgl);
-	if (method->draws && call->context != NULL)
+	if (method->draws == WEBGL_DRAWS && call->context != NULL)
 		webgl_drawn_note(call->webgl);
 	if (status != 0)
 		return status;
@@ -417,6 +472,24 @@ webgl_argument_read(
 	case 'u':
 		status = webgl_location_read(call, at, 1);
 		break;
+	case 'C':
+		status = webgl_object_read(call, at, WEBGL_TEXTURE, 1);
+		break;
+	case 'A':
+		status = webgl_object_read(call, at, WEBGL_FRAMEBUFFER, 1);
+		break;
+	case 'R':
+		status = webgl_object_read(call, at, WEBGL_RENDERBUFFER, 1);
+		break;
+	case 'V':
+		status = webgl_view_read(call, at, 0);
+		break;
+	case 'v':
+		status = webgl_view_read(call, at, 1);
+		break;
+	case '!':
+		status = webgl_argument_type(call, at, "TexImageSource");
+		break;
 	case 'F':
 		status = webgl_numbers_read(call, at, 0);
 		break;
@@ -462,6 +535,12 @@ webgl_argument_reach(
 	unsigned char *bytes;
 	size_t length;
 
+	/* A view has its own place for what it holds. */
+	if (letter == 'V' || letter == 'v') {
+		webgl_view_reach(call, at);
+		return;
+	}
+
 	/* Where this argument's address and count go. */
 	list = &call->arguments[at].list;
 
@@ -496,7 +575,43 @@ webgl_argument_reach(
 	list->count = length;
 }
 
-/* Reads a WebGLBuffer, WebGLShader or WebGLProgram, or null where the operation takes it. */
+/* Takes the address, length and element type of a view, after every conversion: a detached one has no bytes. */
+static void
+webgl_view_reach(
+	struct webgl_call *call,
+	size_t at)
+{
+	struct webgl_bytes *view;
+	enum js_typed_view kind;
+	unsigned char *bytes;
+	size_t length;
+
+	/* The page's null has no bytes. */
+	view = &call->arguments[at].bytes;
+	if (call->forms[at] != WEBGL_FORM_VIEW)
+		return;
+
+	/* The bytes, from a place that is not NULL when there are none. */
+	bytes = NULL;
+	length = 0U;
+	(void)js_typed_bytes(call->values[at], &bytes, &length);
+	view->data = &webgl_no_bytes;
+	if (length != 0U)
+		view->data = bytes;
+	view->count = length;
+
+	/* What it holds, as OpenGL ES names it; 0 for any other. */
+	kind = js_typed_view_kind(call->values[at]);
+	view->element = 0U;
+	if (kind == JS_VIEW_UINT8 || kind == JS_VIEW_UINT8_CLAMPED)
+		view->element = GL_UNSIGNED_BYTE;
+	else if (kind == JS_VIEW_UINT16)
+		view->element = GL_UNSIGNED_SHORT;
+	else if (kind == JS_VIEW_FLOAT32)
+		view->element = GL_FLOAT;
+}
+
+/* Reads a WebGL object of a kind, or null where the operation takes it. */
 static int
 webgl_object_read(
 	struct webgl_call *call,
@@ -504,7 +619,7 @@ webgl_object_read(
 	enum webgl_kind kind,
 	int nullable)
 {
-	static const char *const names[] = { "", "WebGLBuffer", "WebGLShader", "WebGLProgram" };
+	static const char *const names[] = { "", "WebGLBuffer", "WebGLShader", "WebGLProgram", "WebGLTexture", "WebGLFramebuffer", "WebGLRenderbuffer" };
 	struct webgl_object *object;
 	int found;
 	int status;
@@ -795,6 +910,38 @@ webgl_data_read(
 	return 0;
 }
 
+/* Reads an ArrayBufferView, or null where the operation takes it; its bytes are taken after the conversions. */
+static int
+webgl_view_read(
+	struct webgl_call *call,
+	size_t at,
+	int nullable)
+{
+	struct webgl_bytes *view;
+	enum js_typed_view kind;
+	int status;
+
+	/* Null and undefined are no view. */
+	view = &call->arguments[at].bytes;
+	view->data = NULL;
+	view->count = 0U;
+	view->element = 0U;
+	call->forms[at] = WEBGL_FORM_NULL;
+	if (nullable && (call->values[at] == VM_VALUE_NULL || call->values[at] == VM_VALUE_UNDEFINED))
+		return 0;
+
+	/* A typed array or a DataView; an ArrayBuffer is none. */
+	kind = js_typed_view_kind(call->values[at]);
+	if (kind == JS_VIEW_NONE) {
+		status = webgl_argument_type(call, at, "ArrayBufferView");
+		return status;
+	}
+	call->forms[at] = WEBGL_FORM_VIEW;
+
+	/* Succeeded: a view. */
+	return 0;
+}
+
 /* A number as WebIDL's long long takes it: NaN and infinity are 0, else cut toward 0 and reduced modulo 2^64. */
 static int64_t
 webgl_offset(
@@ -854,6 +1001,24 @@ webgl_arguments_short(
 	if (needed == 1U)
 		plural = "";
 	(void)snprintf(message, sizeof(message), "Failed to execute '%s' on 'WebGLRenderingContext': %u argument%s required, but only %u present.", name, needed, plural, count);
+	status = vm_throw_type_error(realm, message);
+
+	/* Reports the throw. */
+	return status;
+}
+
+/* Throws the TypeError of a number of arguments that no form of the operation takes. */
+static int
+webgl_arguments_form(
+	struct vm_realm *realm,
+	const char *name,
+	unsigned count)
+{
+	char message[192];
+	int status;
+
+	/* The words of the other TypeErrors of an argument. */
+	(void)snprintf(message, sizeof(message), "Failed to execute '%s' on 'WebGLRenderingContext': no form of it takes %u arguments.", name, count);
 	status = vm_throw_type_error(realm, message);
 
 	/* Reports the throw. */

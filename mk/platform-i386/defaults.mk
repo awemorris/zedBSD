@@ -188,6 +188,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	objcopy \
 	od \
 	passkey-fido2 \
+	passkey-tpm \
 	passkey \
 	passwd \
 	paste \

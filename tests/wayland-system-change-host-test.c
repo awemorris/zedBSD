@@ -51,6 +51,7 @@ static struct {
 	int system_dialog;
 	int bluetooth_dialog;
 	int power_dialog;
+	int chip;
 	int begin_error;
 	int change_error;
 	unsigned begins;
@@ -239,6 +240,14 @@ kwl_notify_system_post(
 	snprintf(fake.notice_command, sizeof(fake.notice_command), "%s", command);
 	fake.notice_flags = flags;
 	return 1U;
+}
+
+int
+kl_backend_session_chip(
+	const struct kl_backend *backend)
+{
+	(void)backend;
+	return fake.chip;
 }
 
 int
@@ -517,17 +526,20 @@ test_passed(
 	size_t index;
 	int error;
 
-	/* Each change, without and with a PIN there. */
-	for (index = 0U; index < 6U; index++) {
+	/* Each change, without a PIN, with a PIN and with a Secure PIN there. */
+	for (index = 0U; index < 9U; index++) {
+		static const unsigned pins[] = { KL_BACKEND_PIN_NONE, KL_BACKEND_PIN_SET, KL_BACKEND_PIN_SECURE };
+		static const enum kwl_confirm_have haves[] = { KWL_CONFIRM_HAVE_NONE, KWL_CONFIRM_HAVE_PIN, KWL_CONFIRM_HAVE_SECURE_PIN };
+
 		fresh();
 		system_state.enrolled_known = 1U;
-		system_state.enrolled_pin = index >= 3U;
+		system_state.enrolled_pin = pins[index / 3U];
 		error = change(11U, 20U, changes[index % 3U].what, 12U);
 		CHECK(error == 0);
 		CHECK(fake.event_count == 0U);
 		CHECK(fake.begins == 1U && fake.begin_surface == &surface);
 		CHECK(fake.begin_change == changes[index % 3U].change);
-		CHECK(fake.begin_have == (index >= 3U ? KWL_CONFIRM_HAVE_PIN : KWL_CONFIRM_HAVE_NONE));
+		CHECK(fake.begin_have == haves[index / 3U]);
 		CHECK(fake.changes == 1U && fake.what == changes[index % 3U].backend_what);
 		CHECK(fake.origin == KL_BACKEND_ORIGIN_PERSON);
 	}
@@ -625,6 +637,17 @@ test_answered(
 		CHECK(fake.notices == 0U);
 	}
 
+	/* A Secure PIN set or set anew has its own title. */
+	for (index = 0U; index < 2U; index++) {
+		fresh();
+		error = change(77U, 20U, index == 0U ? KL_SYSTEM_CHANGE_SET_SECURE_PIN : KL_SYSTEM_CHANGE_RENEW_SECURE_PIN, 12U);
+		CHECK(error == 0);
+		manager_says(KL_BACKEND_CHANGE_DONE, 0, "");
+		CHECK(fake.notices == 1U);
+		CHECK(strcmp(fake.notice_title, "The Secure PIN was set") == 0);
+		CHECK(strcmp(fake.notice_body, "If this was not you, look at Sign-in in Settings.") == 0);
+	}
+
 	/* The program's object went: no result, but the notice and the asking again. */
 	fresh();
 	asked();
@@ -663,20 +686,28 @@ test_told(
 	unsigned index;
 	int error;
 
-	/* With and without a PIN. */
-	for (index = 0U; index < 2U; index++) {
+	/* Without a PIN, with one and with a Secure PIN, without a chip and with one. */
+	for (index = 0U; index < 6U; index++) {
+		static const unsigned pins[] = { KL_BACKEND_PIN_NONE, KL_BACKEND_PIN_SET, KL_BACKEND_PIN_SECURE };
+		static const uint32_t states[] = { KL_SYSTEM_PIN_NONE, KL_SYSTEM_PIN_SET, KL_SYSTEM_PIN_SECURE };
+
 		fresh();
+		fake.chip = index >= 3U;
 		system_state.enrolled_known = 1U;
-		system_state.enrolled_pin = index;
+		system_state.enrolled_pin = pins[index % 3U];
 		system_account_enrolled(&account);
 		sign_in = find_event(KL_SYSTEM_ACCOUNT_EVENT_SIGN_IN);
 		enrolled = find_event(KL_SYSTEM_ACCOUNT_EVENT_ENROLLED);
 		CHECK(sign_in != TEST_EVENTS && enrolled != TEST_EVENTS && sign_in < enrolled);
 		if (sign_in != TEST_EVENTS) {
 			CHECK(fake.events[sign_in].size == 12U);
-			CHECK(word(sign_in, 0U) == (index != 0U ? KL_SYSTEM_PIN_SET : KL_SYSTEM_PIN_NONE));
-			CHECK(word(sign_in, 1U) == 0U && word(sign_in, 2U) == 1U);
+			CHECK(word(sign_in, 0U) == states[index % 3U]);
+			CHECK(word(sign_in, 1U) == (index >= 3U ? 1U : 0U) && word(sign_in, 2U) == 1U);
 		}
+
+		/* The older event's word is whether a PIN is set. */
+		if (enrolled != TEST_EVENTS)
+			CHECK(word(enrolled, 0U) == (index % 3U != 0U ? 1U : 0U));
 	}
 
 	/* Not without the dialog, nor to an older object. */

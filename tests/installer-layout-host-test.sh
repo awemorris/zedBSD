@@ -22,6 +22,7 @@ export TMPDIR
 	userland/desktop/installer/admin/index.c \
 	userland/base/common/account.c \
 	userland/base/passkey/request.c \
+	userland/base/passkey/recovery.c \
 	userland/base/common/sha256.c \
 	-lcrypt
 "$OUT/installer-layout-host-test" "$OUT"
