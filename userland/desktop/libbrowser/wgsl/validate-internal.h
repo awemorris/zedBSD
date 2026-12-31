@@ -43,6 +43,7 @@ int wgsl_validate_control(struct wgsl_validator *validator, uint32_t severity_wo
 /* The steps, in the order they are run. */
 int wgsl_flow_validate(struct wgsl_validator *validator);
 int wgsl_attributes_validate(struct wgsl_validator *validator);
+int wgsl_entries_validate(struct wgsl_validator *validator);
 int wgsl_uses_validate(struct wgsl_validator *validator);
 
 /* A group, binding or location: a constant i32 or u32 that is not negative (attribute.c). */

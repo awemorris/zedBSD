@@ -313,9 +313,17 @@ struct fm_task {
 	/* For a copy that ended, which results have no trash to undo into (NULL until then). */
 	unsigned char *trashless;
 
-	/* Whether the names it would take are still to be looked at, and whether it is the paste of a cut, which empties the clipboard once it is queued. */
+	/* Whether the names it would take are still to be looked at. */
 	int unlooked;
-	int cut;
+
+	/*
+	 * For the paste of a cut, the paths the clipboard held (NULL
+	 * otherwise), in the window's hands: until the task is queued the
+	 * same cut is not pasted again, and when it is queued the clipboard is
+	 * emptied if it still holds that cut.
+	 */
+	char **cut_paths;
+	size_t cut_count;
 };
 
 /*
@@ -426,6 +434,7 @@ void fm_undo_free(struct fm_undo *history);
 /* The clipboard (clip.c). */
 int fm_clip_set(unsigned mode, char *const *paths, size_t count);
 int fm_clip_get(unsigned *mode, char ***paths, size_t *count);
+int fm_clip_is_cut(char *const *paths, size_t count);
 void fm_clip_clear(void);
 void fm_paths_free(char **paths, size_t count);
 

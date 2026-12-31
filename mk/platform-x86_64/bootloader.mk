@@ -121,6 +121,7 @@ ZEFI_SOURCES := \
 	bootloader/common/boot-menu.c \
 	bootloader/common/boot-menu-cli.c \
 	bootloader/common/boot-menu-config.c \
+	bootloader/common/boot-menu-disks.c \
 	bootloader/common/boot-menu-draw.c \
 	bootloader/common/boot-menu-edits.c \
 	bootloader/common/boot-menu-env.c \
@@ -216,6 +217,7 @@ $(BUILD)/uefi/BOOTX64.EFI: $(BUILD)/uefi/bootx64.o \
 			   $(BUILD)/uefi/common-boot-menu.o \
 			   $(BUILD)/uefi/common-boot-menu-cli.o \
 			   $(BUILD)/uefi/common-boot-menu-config.o \
+			   $(BUILD)/uefi/common-boot-menu-disks.o \
 			   $(BUILD)/uefi/common-boot-menu-draw.o \
 			   $(BUILD)/uefi/common-boot-menu-edits.o \
 			   $(BUILD)/uefi/common-boot-menu-env.o \
@@ -432,6 +434,10 @@ $(BUILD)/uefi/common-boot-menu-config.o: bootloader/common/boot-menu-config.c
 	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
 
 $(BUILD)/uefi/common-boot-menu-draw.o: bootloader/common/boot-menu-draw.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/uefi/common-boot-menu-disks.o: bootloader/common/boot-menu-disks.c
 	@mkdir -p $(dir $@)
 	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
 
