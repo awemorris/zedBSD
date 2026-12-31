@@ -275,7 +275,9 @@ lines too; the diagnostic records of a driver are an exception unless
 the log buffer (`dmesg`, `sysctl kern.msgbuf`) and the platform debug port
 (the serial line on the boards that have one; nothing on the PC/AT and the
 PC-98);
-the text console keeps what is written but does not draw it. With `logo=` the
+the text console keeps what is written but does not draw it, and the early
+console of the arm64 and riscv64 HAL keeps the screen black too (a stop of the
+HAL still shows its text there). With `logo=` the
 boot logo then stays on the screen, and on the x86_64 PC/AT kernel a ring of
 dots turns over it; without `logo=` the screen is black, with neither.
 The console is shown again when a process first reads it

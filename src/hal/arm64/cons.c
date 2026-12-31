@@ -75,10 +75,20 @@ static unsigned cursor_column;
  */
 static volatile unsigned output_lock;
 
+/*
+ * Whether nothing is painted: a quiet start keeps the screen black until the
+ * kernel's console takes it, or until a stop has to be read on it.  The
+ * serial line, the grid and the cursor go on all the same.  Set when a
+ * framebuffer is attached and cleared by a stop's reveal; changed only under
+ * the output lock.
+ */
+static bool cons_hidden;
+
 static bool output_enter(void);
 static void output_leave(bool interrupts_enabled);
 static void draw_locked(unsigned row, unsigned column);
 static void update_cursor_locked(void);
+static void draw_all_locked(void);
 static void clear_row_locked(unsigned row);
 static void clear_locked(void);
 static void scroll_locked(void);
@@ -158,6 +168,56 @@ prekern_bsp_cons_irq_init(
 }
 
 /*
+ * Takes the framebuffer the board found into the console: a quiet start
+ * keeps every later character off the screen.
+ */
+void
+arm64_cons_attach_screen(
+	void)
+{
+	bool interrupts_enabled;
+	bool quiet;
+
+	/* Reads whether the start was asked to be quiet. */
+	quiet = arm64_boot_parameter_given("kmsg=quiet");
+
+	/* Sets the gate the painting functions look at. */
+	interrupts_enabled = output_enter();
+
+	cons_hidden = quiet;
+
+	output_leave(interrupts_enabled);
+}
+
+/*
+ * Shows what a quiet start kept off the screen, so that a stop can be read
+ * there.  Once the kernel has published its console, that console shows the
+ * stop itself and nothing is painted here.
+ */
+void
+arm64_cons_reveal_fatal(
+	void)
+{
+	void (*kernel_output)(int c);
+	bool interrupts_enabled;
+
+	/* The kernel's console owns the screen once it is published. */
+	kernel_output = __atomic_load_n(&kernel_putc, __ATOMIC_ACQUIRE);
+	if (kernel_output != NULL)
+		return;
+
+	/* Paints the whole grid once, and every character from now on. */
+	interrupts_enabled = output_enter();
+
+	if (cons_hidden) {
+		cons_hidden = false;
+		draw_all_locked();
+	}
+
+	output_leave(interrupts_enabled);
+}
+
+/*
  * Gives the framebuffer up to the kernel's console, which took the early
  * console's window of it over and removes it.  The kernel prints through
  * its own console by then, so nothing here paints again; the view goes
@@ -233,6 +293,10 @@ draw_locked(
 {
 	const struct cell *c;
 
+	/* A quiet start paints nothing. */
+	if (cons_hidden)
+		return;
+
 	/* A cell outside the grid has nothing to paint. */
 	if (row >= CONS_ROWS || column >= CONS_COLUMNS)
 		return;
@@ -247,8 +311,30 @@ static void
 update_cursor_locked(
 	void)
 {
+	/* A quiet start paints nothing. */
+	if (cons_hidden)
+		return;
+
 	/* Draws the cursor under the cell the next character goes to. */
 	arm64_framebuffer_cursor(cursor_row, cursor_column, 1);
+}
+
+/* Paints every cell of the grid and the cursor. */
+static void
+draw_all_locked(
+	void)
+{
+	unsigned row;
+	unsigned column;
+
+	/* Paints each row, left to right. */
+	for (row = 0; row < CONS_ROWS; row++) {
+		for (column = 0; column < CONS_COLUMNS; column++)
+			draw_locked(row, column);
+	}
+
+	/* Puts the cursor back on its cell. */
+	update_cursor_locked();
 }
 
 /* Fills one row with blanks. */
