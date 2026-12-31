@@ -158,7 +158,7 @@ static int hit_item_covers(const struct layout_tree *tree, const struct layout_b
 static const struct layout_box *hit_inline_floats(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *box, layout_unit x, layout_unit y, int depth);
 static const struct layout_box *hit_ordered(const struct layout_tree *tree, layout_unit x, layout_unit y, int what);
 static int hit_target(const struct layout_tree *tree, const struct layout_box *box);
-static int hit_unclipped(const struct layout_box *layer, layout_unit x, layout_unit y);
+static int hit_unclipped(const struct layout_tree *tree, const struct layout_box *layer, layout_unit x, layout_unit y);
 static int hit_clipped_out(const struct layout_box *box, layout_unit x, layout_unit y);
 static int hit_inside(const struct layout_box *box, layout_unit x, layout_unit y);
 static int hit_clip_path_out(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y);
@@ -806,7 +806,7 @@ list_turn(
 		return 0;
 
 	/* A layer is searched only inside the clips it is painted in. */
-	if (!hit_unclipped(box, x, y))
+	if (!hit_unclipped(tree, box, x, y))
 		return 0;
 
 	/* The point where the layer is painted, its ancestors' scales undone. */
@@ -2517,7 +2517,7 @@ hit_search(
 		far = hit_far(tree, turn->box, y);
 		if (far && !turn->box->hit_mapped)
 			continue;
-		if (hit_unclipped(turn->box, x, y))
+		if (hit_unclipped(tree, turn->box, x, y))
 			found = hit_turn(tree, turn, x, y, what, &hint);
 	}
 
@@ -2529,7 +2529,7 @@ hit_search(
 		far = hit_far(tree, turn->box, y);
 		if (far && !turn->box->hit_mapped)
 			continue;
-		if (hit_unclipped(turn->box, x, y))
+		if (hit_unclipped(tree, turn->box, x, y))
 			found = hit_turn(tree, turn, x, y, what, &hint);
 	}
 
@@ -2813,14 +2813,16 @@ hit_target(
 	return 0;
 }
 
-/* Tells whether a point is inside the padding boxes, on the axes each clips, of every box that clips a layer's painting. */
+/* Tells whether a point is inside the padding boxes, on the axes each clips, of every box that clips a layer's painting, and the clip-paths around it. */
 static int
 hit_unclipped(
+	const struct layout_tree *tree,
 	const struct layout_box *layer,
 	layout_unit x,
 	layout_unit y)
 {
 	const struct layout_box *around[LAYOUT_CLIP_DEPTH];
+	const struct layout_box *up;
 	layout_unit clip_x;
 	layout_unit clip_y;
 	int count;
@@ -2833,6 +2835,16 @@ hit_unclipped(
 		clip_y = y;
 		if (!hit_into(around[index], NULL, &clip_x, &clip_y) || !hit_unscale(around[index], &clip_x, &clip_y) ||
 		    hit_clipped_out(around[index], clip_x, clip_y))
+			return 0;
+	}
+
+	/* A clip-path cuts all that is inside its box, wherever the layer's containing block is. */
+	for (up = layout_above(layer); up != NULL; up = layout_above(up)) {
+		if (up->kind == LAYOUT_INLINE || (up->style->clip_url == NULL && up->style->clip_shape == NULL))
+			continue;
+		clip_x = x;
+		clip_y = y;
+		if (!hit_into(up, NULL, &clip_x, &clip_y) || !hit_unscale(up, &clip_x, &clip_y) || hit_clip_path_out(tree, up, clip_x, clip_y))
 			return 0;
 	}
 

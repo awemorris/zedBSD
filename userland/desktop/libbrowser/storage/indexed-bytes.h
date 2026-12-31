@@ -8,8 +8,9 @@
 /*
  * The byte tools shared by the IndexedDB records on disk.
  *
- * A varint holds seven bits in each byte, lowest first, the top bit set
- * while more follow; only the shortest form is accepted.
+ * Integers of a fixed size are little-endian.  A varint holds seven bits in
+ * each byte, lowest first, the top bit set while more follow; only the
+ * shortest form is accepted.  A run is a varint length and that many bytes.
  *
  * Everything here is pure C over base/ and libc: no threads, no clocks, no
  * global state.  Readers trust nothing: every length is checked against the
@@ -27,13 +28,25 @@
 /* The most bytes of a varint. */
 #define WB_IDB_VARINT_MAX	10U
 
+/* Stores and reads a 32-bit or a 64-bit number, little-endian, at any address. */
+void wb_idb_put_u32(unsigned char *out, uint32_t value);
+void wb_idb_put_u64(unsigned char *out, uint64_t value);
+uint32_t wb_idb_get_u32(const unsigned char *in);
+uint64_t wb_idb_get_u64(const unsigned char *in);
+
 /* Writes a number as a varint into out (WB_IDB_VARINT_MAX bytes); gives how many it used. */
 size_t wb_idb_varint_write(unsigned char *out, uint64_t value);
 
 /* Appends a number as a varint.  Returns 0, EINVAL or ENOMEM. */
 int wb_idb_varint_append(struct wb_buffer *out, uint64_t value);
 
+/* Appends a run: its length as a varint, then its bytes.  Returns 0, EINVAL or ENOMEM; on failure out's length is unchanged. */
+int wb_idb_run_append(struct wb_buffer *out, const unsigned char *bytes, size_t length);
+
 /* Reads a varint in its shortest form at *at, moving *at past it.  Returns 0 or EINVAL. */
 int wb_idb_varint_read(const unsigned char *bytes, size_t length, size_t *at, uint64_t *value);
+
+/* Reads a run at *at, moving *at past it; *run points into bytes.  Returns 0 or EINVAL. */
+int wb_idb_run_read(const unsigned char *bytes, size_t length, size_t *at, const unsigned char **run, size_t *run_length);
 
 #endif

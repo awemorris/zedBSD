@@ -1,0 +1,150 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The commands of the stream: each is an operation of the device layer with
+ * its arguments.  The page's thread puts them with webgpu_client_put (see
+ * client.h) and the device's thread runs them with webgpu_dispatch.
+ *
+ * A pointer in a command points one level deep: to a tail of the record (see
+ * stream.h), to an object handle, or to a block of memory the command owns.  A
+ * block is freed when its command has run or is dropped.
+ *
+ * A new call of the device layer takes one operation here, one payload and one
+ * row of the table in dispatch.c.
+ */
+
+#ifndef KEILAND_BROWSER_WEBGPU_COMMAND_H
+#define KEILAND_BROWSER_WEBGPU_COMMAND_H
+
+#include "webgpu/buffer.h"
+#include "webgpu/device.h"
+#include "webgpu/session.h"
+#include "webgpu/stream.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* The operations; the value is the index of the row of the table. */
+enum webgpu_op {
+	WEBGPU_OP_RELEASE,
+	WEBGPU_OP_LABEL,
+	WEBGPU_OP_ADAPTER,
+	WEBGPU_OP_DEVICE,
+	WEBGPU_OP_DEVICE_DESTROY,
+	WEBGPU_OP_ERRORS_PUSH,
+	WEBGPU_OP_ERRORS_POP,
+	WEBGPU_OP_QUEUE_DONE,
+	WEBGPU_OP_BUFFER,
+	WEBGPU_OP_BUFFER_MAP,
+	WEBGPU_OP_BUFFER_MAP_REFUSE,
+	WEBGPU_OP_BUFFER_UNMAP,
+	WEBGPU_OP_BUFFER_DESTROY,
+	WEBGPU_OP_WRITE_BUFFER,
+	WEBGPU_OP_COUNT
+};
+
+/* Memory from malloc that a command takes over. */
+struct webgpu_block {
+	void *bytes;
+	uint64_t size;
+};
+
+/* The last hold of the page on a handle. */
+struct webgpu_command_release {
+	struct webgpu_object *object;
+};
+
+/* A new label of an object; the label is a tail. */
+struct webgpu_command_label {
+	struct webgpu_object *object;
+	const char *label;
+};
+
+/* requestAdapter. */
+struct webgpu_command_adapter {
+	uint64_t promise;
+};
+
+/* requestDevice; the limits, the text of their names and the label are tails. */
+struct webgpu_command_device {
+	struct webgpu_device *device;
+	uint64_t token;
+	uint64_t promise;
+	struct webgpu_device_descriptor descriptor;
+};
+
+/* GPUDevice.destroy. */
+struct webgpu_command_device_destroy {
+	struct webgpu_device *device;
+};
+
+/* pushErrorScope. */
+struct webgpu_command_errors_push {
+	struct webgpu_device *device;
+	enum webgpu_error filter;
+};
+
+/* popErrorScope and onSubmittedWorkDone, which only answer a promise. */
+struct webgpu_command_promise {
+	struct webgpu_device *device;
+	uint64_t promise;
+};
+
+/* createBuffer; the label is a tail. */
+struct webgpu_command_buffer {
+	struct webgpu_device *device;
+	struct webgpu_buffer *buffer;
+	struct webgpu_buffer_descriptor descriptor;
+};
+
+/* mapAsync. */
+struct webgpu_command_buffer_map {
+	struct webgpu_buffer *buffer;
+	uint32_t mode;
+	uint64_t offset;
+	uint64_t size;
+	uint64_t promise;
+};
+
+/* unmap, with the bytes of a mapping for writing; and the error of a mapAsync the page's side refused, and destroy, which only name a buffer. */
+struct webgpu_command_buffer_unmap {
+	struct webgpu_buffer *buffer;
+	uint64_t offset;
+	struct webgpu_block data;
+};
+
+struct webgpu_command_buffer_name {
+	struct webgpu_buffer *buffer;
+};
+
+/* writeBuffer; the bytes are a block of the command. */
+struct webgpu_command_write_buffer {
+	struct webgpu_device *device;
+	struct webgpu_buffer *buffer;
+	uint64_t offset;
+	struct webgpu_block data;
+};
+
+/*
+ * What the stream needs to know of an operation: the size of its payload, what
+ * runs it, where in the payload its block is (-1 for none), and whether it is
+ * one the device's thread must have at once.
+ */
+struct webgpu_command_info {
+	size_t size;
+	void (*run)(struct webgpu_session *session, void *command);
+	int block;
+	uint8_t flush;
+};
+
+/* The table of the operations and running the chunks (dispatch.c). */
+const struct webgpu_command_info *webgpu_command_info(enum webgpu_op op);
+void webgpu_dispatch(struct webgpu_session *session, struct webgpu_chunk *chunk);
+void webgpu_chunk_discard(struct webgpu_chunk *chunk);
+
+#endif

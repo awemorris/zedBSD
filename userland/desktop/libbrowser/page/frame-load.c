@@ -264,6 +264,7 @@ static int frame_load_javascript(struct frame_load *load, int *shown);
 static int frame_load_made(struct page *page, struct dom_element *element, struct bind_window *window, const uint16_t *units, size_t length);
 static int frame_load_made_takes(struct frame_load *load, struct bind_window *window);
 static int frame_iframe_inserted(struct page *page, struct dom_element *element);
+static int frame_iframes_inserted(struct page *page, struct dom_element **list, size_t count);
 static int frame_load_allowed(struct dom_document *document, const struct wb_buffer *location, int foreign, int *allowed);
 static int frame_load_recursive(struct page *page, struct dom_element *element, const struct wb_buffer *location, int *recursive);
 static int frame_window_key(struct bind_window *window, struct wb_buffer *text, struct wb_buffer *key, int *valid);
@@ -1628,8 +1629,6 @@ page_frames_inserted(
 	struct dom_element **list;
 	size_t count;
 	size_t index;
-	size_t rooted;
-	int error;
 
 	/* Counts the iframes in the subtree; most insertions have none. */
 	count = 0;
@@ -1649,6 +1648,57 @@ page_frames_inserted(
 		if (dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
 			list[index++] = (struct dom_element *)walk;
 	}
+	return frame_iframes_inserted(page, list, count);
+}
+
+/*
+ * The parser reached a script: the blank iframes it put into the document before it get their initial documents and tell their
+ * load, which the script does not hear any more.
+ */
+int
+page_frames_parsed(
+	struct page *page,
+	struct dom_document *document)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *element;
+	struct dom_element **list;
+	size_t count;
+	size_t index;
+
+	/* Counts the iframes nothing was loaded into yet; most scripts have none before them. */
+	count = 0;
+	for (element = dom_embedder_first(&cursor, document); element != NULL; element = dom_embedder_next(&cursor)) {
+		if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME) && !element->child_load_seen)
+			count++;
+	}
+	if (count == 0)
+		return 0;
+
+	/* A copy, as the listeners may change the document. */
+	list = calloc(count, sizeof(*list));
+	if (list == NULL)
+		return ENOMEM;
+	index = 0;
+	for (element = dom_embedder_first(&cursor, document); element != NULL; element = dom_embedder_next(&cursor)) {
+		if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME) && !element->child_load_seen)
+			list[index++] = element;
+	}
+	return frame_iframes_inserted(page, list, count);
+}
+
+/* Gives each still eligible iframe of a list its initial document in turn, and frees the list; the first error stops. */
+static int
+frame_iframes_inserted(
+	struct page *page,
+	struct dom_element **list,
+	size_t count)
+{
+	size_t index;
+	size_t rooted;
+	int error;
+
+	/* The iframes stay while the listeners run. */
 	error = 0;
 	for (rooted = 0; rooted < count; rooted++) {
 		error = vm_heap_add_root(page->heap, (struct vm_cell **)&list[rooted]);
@@ -9715,6 +9765,7 @@ frame_view_transition_held(
 			return 0;
 		}
 		entry->on = 1;
+		entry->transition.framed = 1;
 		entry->transition.heap = page->heap;
 		error = layout_transition_measure(tree, &entry->transition, 1);
 		for (index = 0; error == 0 && index < entry->transition.count; index++) {

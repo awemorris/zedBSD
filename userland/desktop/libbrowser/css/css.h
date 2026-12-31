@@ -3552,7 +3552,8 @@ struct css_media_env {
 	int vertical;
 	/*
 	 * Gives the CSS pixels of one font unit (measure, CSS_FONT_MEASURE_*; root: of the root's font) where there is a font to
-	 * ask, as for a container condition; NULL: the units are ratios of em and rem.  measure_context is handed to it.
+	 * ask, as for a container condition; NULL or negative: the units are ratios of em and rem.  measure_context is handed to
+	 * it.
 	 */
 	float (*measure)(void *context, int measure, int root);
 	void *measure_context;
@@ -3629,6 +3630,8 @@ void css_engine_set_zero_lookup(struct css_engine *engine, css_zero_lookup looku
  * has now).  Returns 1 when one changed and every kept style was forgotten, else 0.  No lane may be open.
  */
 int css_engine_zero_refresh(struct css_engine *engine, const struct dom_document *document, uint64_t serial);
+/* Makes the key of a measure (CSS_FONT_MEASURE_ZERO, _X, _CAP or _IDEOGRAPH) of the initial font at its initial size, which the font units of media queries are measured by. */
+void css_media_font_key(int measure, struct css_zero_font *key);
 /* One ch, ex, cap or ic (measure, CSS_FONT_MEASURE_*) in pixels for the style being computed at a font size. */
 float css_engine_font_measure(struct css_engine *engine, int measure, float font_size);
 /* One rex, rcap, rch or ric (measure, CSS_FONT_MEASURE_*) in CSS pixels, measured by the root element's font (no zoom). */
@@ -4417,6 +4420,7 @@ struct css_canvas_font {
 	int weight;
 	int italic;
 	int monospace;
+	int small_caps;
 	/* A bit for each family (the first the lowest) that is a generic family's keyword; a quoted name is not one. */
 	uint32_t family_generics;
 	size_t family_count;
