@@ -90,7 +90,7 @@ void webaudio_param_set_rate(struct webaudio_param *param, int each_frame);
 int webaudio_param_connect(struct webaudio_node *from, uint32_t output, struct webaudio_param *param);
 int webaudio_param_disconnect(struct webaudio_node *from, uint32_t output, struct webaudio_param *param);	/* WEBAUDIO_ALL for every output */
 
-/* Finds a node's parameter by its place in the node's list. */
+/* Finds a node's parameter by its place in the kind's list. */
 struct webaudio_param *webaudio_node_param(struct webaudio_node *node, uint32_t index);
 
 #endif
