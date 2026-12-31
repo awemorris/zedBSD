@@ -279,7 +279,7 @@ static void
 machine_reset(
 	const char *saved)
 {
-	static const char *const first[] = { "", "  Example Machine", "Press Return for the menu." };
+	static const char *const first[] = { "", "  Example Machine", "Evaluating: boot" };
 	unsigned index;
 
 	example_disks();

@@ -2197,11 +2197,14 @@ row_shows(unsigned row, const char *text)
 	return 1;
 }
 
-/* The rows of the first screen without a notice: what is started, the keys and the dots. */
+/* The row of the first screen without a notice that says what is started. */
 #define ROW_BOOT	7U
 
 /* A start with no menu.wait= line: five seconds on the first screen. */
 #define NO_WAIT_LINE "kernel=rootpart:/boot/vmunix\nrootpart=PARTUUID=" TEXT_A "\nvideo=800x600\n"
+
+/* What the first screen says of a usual start of the boot partition's kernel. */
+#define FIRST_LINE "Boot device: disk0:1  File and args:"
 
 /* The first screen and the ways from it. */
 static void
@@ -2212,8 +2215,9 @@ test_first_screen(void)
 	set_text("zedbsd.cfg", NO_WAIT_LINE);
 	run(10);
 	check(ran == RUN_GAVE_UP, "the wait is running");
-	check(row_shows(ROW_BOOT, "Boot device: disk0:2  File and args: /boot/vmunix video=800x600"), "the root partition is named");
-	check(row_shows(ROW_BOOT + 2U, "Return: start now    Control-C: command line"), "the keys are named");
+	check(row_at(screen, ROW_BOOT, "Boot device: disk0:2  File and args:", 37, ZBL_TEXT_NO_MARK),
+	      "the root partition is named, the cursor after it");
+	check(row_shows(ROW_BOOT + 1U, "") && row_shows(ROW_BOOT + 2U, ""), "nothing under it");
 
 	world_reset();
 	set_text("zedbsd.cfg", NO_WAIT_LINE);
@@ -2226,7 +2230,8 @@ test_first_screen(void)
 	case_name = "a usual start of a FAT kernel";
 	world_reset();
 	run(10);
-	check(row_shows(ROW_BOOT, "Boot device: disk0:1  File and args: /vmunix video=800x600"), "the boot partition is named");
+	check(row_at(screen, ROW_BOOT, "Boot device: disk0:1  File and args:", 37, ZBL_TEXT_NO_MARK),
+	      "the boot partition is named");
 
 	world_reset();
 	run(5000);
@@ -2236,18 +2241,29 @@ test_first_screen(void)
 	case_name = "Return at the first screen";
 	world_reset();
 	KEY_ENTER(10);
-	run(5000);
-	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
-	check(stall_calls == 10U && pictures_allocated == 0, "it starts at once, without a menu");
+	run(500);
+	check(ran == RUN_GAVE_UP && boot_menu.screen == ZBL_MENU_CLI && boot_menu.depth == 1U, "the command line is up");
+	check(row_shows(ROW_BOOT, FIRST_LINE) && row_shows(ROW_BOOT + 1U, ""), "an empty row under what is started");
+	check(row_at(screen, ROW_BOOT + 2U, "ok ", 3, ZBL_TEXT_NO_MARK), "then the prompt, the Return not typed");
 
-	case_name = "a letter, an arrow and Escape at the first screen";
+	case_name = "a letter at the first screen";
 	world_reset();
 	KEY_PLAIN(10);
+	run(500);
+	check(ran == RUN_GAVE_UP && boot_menu.screen == ZBL_MENU_CLI, "the command line is up");
+	check(row_at(screen, ROW_BOOT + 2U, "ok ", 3, ZBL_TEXT_NO_MARK), "the letter not typed");
+
+	case_name = "an arrow at the first screen";
+	world_reset();
 	KEY_UP(20);
+	run(500);
+	check(ran == RUN_GAVE_UP && boot_menu.screen == ZBL_MENU_CLI, "the command line is up");
+
+	case_name = "Escape at the first screen";
+	world_reset();
 	KEY_ESC(30);
-	run(5000);
-	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
-	check(stall_calls == 50U && pictures_allocated == 0, "the wait is as long");
+	run(500);
+	check(ran == RUN_GAVE_UP && boot_menu.screen == ZBL_MENU_CLI, "the command line is up");
 
 	case_name = "Control-C at the first screen";
 	world_reset();
@@ -2322,7 +2338,7 @@ test_typed_ahead(void)
 
 	for (wait = 0; wait < 2U; wait++) {
 		for (later = 0; later < 2U; later++) {
-			/* Control-C opens the command line without the first screen. */
+			/* Control-C opens the command line only when nothing is waited for; else it is dropped. */
 			(void)snprintf(name, sizeof(name), "%s, Control-C typed %s", names[wait], later ? "while loading" : "at the start");
 			case_name = name;
 			world_reset();
@@ -2331,9 +2347,16 @@ test_typed_ahead(void)
 				key_later(0, 0x03);
 			else
 				key(0, 0x03, 0);
-			run(1);
-			check(ran == RUN_GAVE_UP && boot_menu.machine != 0 && boot_menu.screen == ZBL_MENU_CLI, "the command line is up at once");
-			check(pictures_held() == 2, "the command line holds its pictures");
+			if (waited[wait] == 0U) {
+				run(1);
+				check(ran == RUN_GAVE_UP && boot_menu.machine != 0 && boot_menu.screen == ZBL_MENU_CLI,
+				      "the command line is up at once");
+				check(pictures_held() == 2, "the command line holds its pictures");
+			} else {
+				run(5000);
+				check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+				check(pictures_allocated == 0 && stall_calls == waited[wait], "no menu");
+			}
 
 			/* A letter counts for nothing: the usual start goes on. */
 			(void)snprintf(name, sizeof(name), "%s, a letter typed %s", names[wait], later ? "while loading" : "at the start");
@@ -2384,7 +2407,11 @@ test_typed_ahead(void)
 		check_booted(1, "kmsg=console");
 		check(pictures_allocated == 0 && stall_calls == waited[wait], "no menu");
 
-		/* The Ctrl of Control-C is no boot key: what boots from the command line has no kmsg=console. */
+		/*
+		 * Without a wait the Ctrl of Control-C is no boot key: what boots from
+		 * the command line has no kmsg=console.  With one, the Control-C is
+		 * dropped and the Ctrl held stays a boot key.
+		 */
 		(void)snprintf(name, sizeof(name), "%s, Ctrl and Control-C at the start", names[wait]);
 		case_name = name;
 		world_reset();
@@ -2395,7 +2422,10 @@ test_typed_ahead(void)
 		(void)type_line(120, "boot");
 		run(5000);
 		check_booted(1, "rootpart=PARTUUID=" TEXT_A);
-		check(strstr(boot_parameters, "kmsg=console") == 0, "no kmsg=console");
+		if (waited[wait] == 0U)
+			check(strstr(boot_parameters, "kmsg=console") == 0, "no kmsg=console");
+		else
+			check(strstr(boot_parameters, "kmsg=console") != 0, "kmsg=console");
 	}
 }
 
@@ -3633,11 +3663,8 @@ test_no_menu(void)
 		stopped_case("no screen", 2, what, lines[what]);
 }
 
-/* The rows of the command line after Control-C at the first screen: the first screen's, the seconds, the line about menu and help, the prompt. */
-#define ROW_SECONDS	11U
-#define ROW_HINT_LINE	12U
-#define ROW_PROMPT	13U
-#define HINT_LINE	"Type \"menu\" for the boot menu, \"help\" for the commands."
+/* The rows of the command line after a key at the first screen: the first screen's, an empty row and the prompt. */
+#define ROW_PROMPT	9U
 #define BOOT_LINE_A	"Boot device: disk0:1  File and args: /vmunix video=800x600"
 #define BOOT_LINE_B	"Boot device: disk0:2  File and args: /boot/nothing video=800x600"
 
@@ -3655,10 +3682,9 @@ test_command_line(void)
 	KEY_ESC(at + 30);
 	run(200);
 	check(ran == RUN_GAVE_UP && zbl_menu_console(&boot_menu), "the command line is up again");
-	check(row_shows(ROW_BOOT, BOOT_LINE_A), "the first screen's rows stay");
-	check(row_shows(ROW_BOOT + 3U, ".."), "the dots stay");
-	check(row_shows(ROW_SECONDS, "zedBSD starts in 60 seconds unless a key is pressed."), "the seconds are told");
-	check(row_shows(ROW_HINT_LINE, HINT_LINE), "where to go from here, once");
+	check(row_shows(ROW_BOOT, FIRST_LINE), "the first screen's rows stay");
+	check(row_shows(ROW_BOOT + 1U, ""), "an empty row");
+	check(!screen_has(screen, "starts in") && !screen_has(screen, "for the boot menu"), "nothing else is told");
 	check(row_shows(ROW_PROMPT, "ok setenv kmsg console"), "the typed line stays");
 	check(row_shows(ROW_PROMPT + 1U, "kmsg = console"), "its answer stays");
 	check(row_at(screen, ROW_PROMPT + 2U, "ok ", 3, ZBL_TEXT_NO_MARK), "the prompt has the cursor");
@@ -3740,10 +3766,10 @@ test_command_line(void)
 	run(300);
 	check(mode_info.HorizontalResolution == 1024U, "the mode was changed");
 	check(ran == RUN_GAVE_UP && zbl_menu_console(&boot_menu), "back on the command line");
-	check(row_shows(ROW_BOOT, BOOT_LINE_A), "the first screen's rows again");
-	check(row_shows(ROW_SECONDS, "The kernel /boot/nothing was not found on disk0:2."), "why, on the new screen, with no line about menu and help");
-	check(row_shows(ROW_SECONDS + 2U, "Can't open boot file"), "what could not be opened");
-	check(row_at(screen, ROW_SECONDS + 4U, "ok ", 3, ZBL_TEXT_NO_MARK), "the prompt");
+	check(row_shows(ROW_BOOT, FIRST_LINE), "the first screen's rows again");
+	check(row_shows(ROW_PROMPT, "The kernel /boot/nothing was not found on disk0:2."), "why, on the new screen");
+	check(row_shows(ROW_PROMPT + 2U, "Can't open boot file"), "what could not be opened");
+	check(row_at(screen, ROW_PROMPT + 4U, "ok ", 3, ZBL_TEXT_NO_MARK), "the prompt");
 	check_clean();
 
 	case_name = "reset-all";
@@ -3819,18 +3845,16 @@ test_command_line(void)
 	case_name = "Tab at the first screen";
 	world_reset();
 	key(10, '\t', 0);
-	run(5000);
-	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
-	check(stall_calls == 50U && pictures_allocated == 0, "nothing opens");
+	run(500);
+	check(ran == RUN_GAVE_UP && boot_menu.screen == ZBL_MENU_CLI, "the command line is up");
 
 	case_name = "Control-I at the first screen";
 	world_reset();
 	modifiers_held = EFI_LEFT_CONTROL_PRESSED;
 	modifiers_until = 100;
 	key(10, '\t', 0);
-	run(5000);
-	check(ran == RUN_BOOTED, "the kernel was started");
-	check(pictures_allocated == 0, "Control-I opens nothing");
+	run(500);
+	check(ran == RUN_GAVE_UP && boot_menu.screen == ZBL_MENU_CLI, "the command line is up");
 
 	case_name = "the menu's Command line, without a first screen";
 	world_reset();
@@ -3843,9 +3867,8 @@ test_command_line(void)
 	KEY_ENTER(50);
 	run(200);
 	check(ran == RUN_GAVE_UP && zbl_menu_console(&boot_menu), "the command line is up");
-	check(row_shows(8U, HINT_LINE), "the line about menu and help under the banner's rows");
-	check(row_shows(9U, "ok menu"), "the typed line stays");
-	check(row_at(screen, 10U, "ok ", 3, ZBL_TEXT_NO_MARK), "the prompt again");
+	check(row_shows(7U, "ok menu"), "the typed line stays under the banner's rows");
+	check(row_at(screen, 8U, "ok ", 3, ZBL_TEXT_NO_MARK), "the prompt again");
 	check_clean();
 }
 
@@ -3860,7 +3883,7 @@ test_command_line_memory(void)
 	run(5000);
 	check(ran == RUN_BOOTED, "started");
 	check(page_calls == 3U && page_total == 550U, "the pages");
-	check(pool_calls == 6U && pool_total == 93032U, "the pool");
+	check(pool_calls == 7U && pool_total == 162728U, "the pool");
 	check(storage_allocated == 0 && menu_storage == 0, "no storage of the menu");
 
 	case_name = "a usual start of a root kernel takes what it took";
@@ -3869,7 +3892,7 @@ test_command_line_memory(void)
 	run(5000);
 	check(ran == RUN_BOOTED, "started");
 	check(page_calls == 3U && page_total == 550U, "the pages");
-	check(pool_calls == 8U && pool_total == 95208U, "the pool");
+	check(pool_calls == 9U && pool_total == 164904U, "the pool");
 	check(storage_allocated == 0 && menu_storage == 0, "no storage of the menu");
 
 	case_name = "no memory for the menu's storage";
@@ -4742,7 +4765,8 @@ test_root_copy(void)
 	check(ran == RUN_GAVE_UP, "the wait is running");
 	check(row_shows(ROW_BOOT, "zedbsd.cfg cannot be used. Its copy on the zedBSD partition is"), "the notice");
 	check(row_shows(ROW_BOOT + 1U, "used."), "the notice's end");
-	check(row_shows(ROW_BOOT + 3U, "Boot device: disk0:1  File and args: /vmunix-2 video=800x600"), "what is started");
+	check(row_at(screen, ROW_BOOT + 3U, "Boot device: disk0:1  File and args: /vmunix-2 video=800x600", 60, ZBL_TEXT_NO_MARK),
+	      "what is started, the cursor after it");
 
 	copy_world("no file, one copy", "a", 0);
 	run(5000);
@@ -4894,8 +4918,9 @@ test_kernel_record(void)
 	check(kernel_record_taken, "the HAL takes the record");
 	check(!kernel_screen_black(), "the text stays on the screen");
 	check(kernel_record.rows == 34U && kernel_record.width == 1024U, "the screen of the mode");
-	check(record_row_starts(ROW_BOOT, "Boot device: disk0:1  File and args: /vmunix video=1024x768"), "what is started");
-	check(record_row_starts(10U, ".....") && kernel_record.cursor_row == 11U && kernel_record.cursor_column == 0U, "the cursor under the dots");
+	check(record_row_starts(ROW_BOOT, "Boot device: disk0:1  File and args:  "), "what is started");
+	check(record_row_starts(ROW_BOOT + 1U, "Evaluating: boot  ") && kernel_record.cursor_row == ROW_BOOT + 2U &&
+	      kernel_record.cursor_column == 0U, "the cursor under the line of the start");
 
 	case_name = "record, command line";
 	world_reset();

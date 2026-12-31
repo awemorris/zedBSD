@@ -52,19 +52,18 @@ unsigned char zbl_transition_end[4];
 /* A cell of the early console's grid: the character in grey on black, which it shows dark on white. */
 #define CONSOLE_CELL		0x0700U
 
-/* The rows of the first screen without a notice: what is started, the hint of the keys and the dots. */
+/* The rows of the first screen without a notice: what is started, and the row under it. */
 #define ROW_BOOT		7U
-#define ROW_HINT		9U
-#define ROW_DOTS		10U
+#define ROW_NEXT		8U
 
-/* The row of the dots when one notice stands before what is started. */
-#define ROW_DOTS_NOTICE		12U
-
-/* The text of the hint of the keys. */
-#define KEY_HINT		"Return: start now    Control-C: command line"
-
-/* What the first screen says of the settings of BASE_TEXT, on a volume of no partition number. */
-#define BOOT_LINE		"Boot device: disk0  File and args: /vmunix kmsg=quiet login=graphics"
+/*
+ * What the first screen says of a usual start on a volume of no partition
+ * number, the cursor one space after the colon, and the row under it after a
+ * wait that no key stopped.
+ */
+#define BOOT_LINE		"Boot device: disk0  File and args:"
+#define BOOT_CURSOR		35
+#define EVALUATING_LINE		"Evaluating: boot"
 
 /* The keys a script may hold. */
 #define SCRIPT_KEYS		16U
@@ -85,14 +84,6 @@ struct scripted_key {
 	CHAR16 character;
 	UINT32 shift;
 	uint16_t scan;
-};
-
-/* One length of a wait on one screen and what it shows at its end. */
-struct dot_case {
-	unsigned mode;
-	unsigned seconds;
-	unsigned dots;
-	unsigned stalls;
 };
 
 static const UINT32 mode_width[] = { 1920U, 640U, 639U };
@@ -813,7 +804,9 @@ reset(
 	fake_once.present = 0;
 	fake_backup.present = 0;
 	memset(&volume, 0, sizeof(volume));
+	strcpy(volume.uuid, "1234-ABCD");
 	root_partition.mounted = 0;
+	memset(&boot_settings, 0, sizeof(boot_settings));
 
 	memset(&loader, 0, sizeof(loader));
 	loader.system = &system_table;
@@ -898,17 +891,15 @@ screen_is_black(void)
 	return 1;
 }
 
-/* Runs one start wait with the fake menu keys on a view, or none; reports how it ended. */
+/* Runs one start wait with the fake menu keys; reports how it ended. */
 static enum zbl_uefi_start_end
 run_wait(
-	struct zbl_uefi_text_view *view,
-	unsigned row,
 	unsigned seconds)
 {
 	struct zbl_uefi_wait wait;
 
 	zbl_uefi_wait_open(&wait, &boot_services, &loader.menu_keys);
-	return zbl_uefi_start_wait(&wait, view, row, seconds);
+	return zbl_uefi_start_wait(&wait, seconds);
 }
 
 /*
@@ -944,20 +935,6 @@ row_shows(
 	return 1;
 }
 
-/* Reports whether a row shows that many dots followed by the cursor and nothing else. */
-static int
-dots_shown(
-	const uint32_t *pixels,
-	unsigned row,
-	unsigned dots)
-{
-	char text[ZBL_TEXT_COLUMNS + 1U];
-
-	memset(text, '.', dots);
-	text[dots] = '\0';
-	return row_shows(pixels, row, text, (int)dots, ZBL_TEXT_NO_MARK);
-}
-
 /* (a) The wait's length and what ends it. */
 static void
 test_wait(void)
@@ -965,186 +942,78 @@ test_wait(void)
 	static const struct {
 		CHAR16 character;
 		uint16_t scan;
-		const char *name;
-	} nothing[] = {
-		{ 'a', 0U, "a letter" },
-		{ 'c', 0U, "c alone" },
-		{ 0x1bU, 0U, "Escape as a character" },
-		{ 0U, 0x17U, "Escape" },
-		{ 0U, 0x01U, "up" },
-		{ 0U, 0x02U, "down" }
-	};
-	static const struct {
-		CHAR16 character;
 		UINT32 shift;
 		const char *name;
-	} interrupts[] = {
-		{ 0x03U, 0U, "0x03 alone" },
-		{ 'c', EFI_LEFT_CONTROL_PRESSED, "c with Control" },
-		{ 'c', EFI_RIGHT_CONTROL_PRESSED, "c with the right Control" },
-		{ 'C', EFI_LEFT_CONTROL_PRESSED | EFI_LEFT_SHIFT_PRESSED, "C with Control and Shift" },
-		{ 'c', EFI_LEFT_CONTROL_PRESSED | EFI_LEFT_ALT_PRESSED, "c with Control and Alt" },
-		{ 0x03U, EFI_LEFT_SHIFT_PRESSED, "0x03 with Shift" }
+	} keys[] = {
+		{ 'a', 0U, 0U, "a letter" },
+		{ 'x', 0U, 0U, "one byte of a serial line" },
+		{ '\r', 0U, 0U, "Return" },
+		{ '\r', 0U, EFI_LEFT_SHIFT_PRESSED, "Return with Shift" },
+		{ 0x03U, 0U, 0U, "0x03 alone" },
+		{ 'c', 0U, EFI_LEFT_CONTROL_PRESSED, "c with Control" },
+		{ 0x1bU, 0U, 0U, "Escape as a character" },
+		{ 0U, 0x17U, 0U, "Escape" },
+		{ 0U, 0x01U, 0U, "up" },
+		{ 0U, 0x02U, 0U, "down" }
 	};
-	static const UINT32 returns[] = { 0U, EFI_LEFT_SHIFT_PRESSED, EFI_LEFT_CONTROL_PRESSED, EFI_LEFT_ALT_PRESSED };
 	enum zbl_uefi_start_end ended;
 	unsigned reads[] = { 1U, 25U, 50U };
 	unsigned index;
 	unsigned at;
 
 	reset(MODE_FULL);
-	ended = run_wait(0, 0U, 1U);
+	ended = run_wait(1U);
 	check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U && stall_microseconds == 1000000U, "wait 1 s", "50 stalls of 20 ms");
 
 	reset(MODE_FULL);
-	ended = run_wait(0, 0U, 5U);
+	ended = run_wait(5U);
 	check(ended == ZBL_UEFI_START_TIME && stall_calls == 250U && stall_microseconds == 5000000U, "wait 5 s", "250 stalls");
 
 	reset(MODE_FULL);
-	ended = run_wait(0, 0U, 0U);
+	ended = run_wait(0U);
 	check(ended == ZBL_UEFI_START_TIME && stall_calls == 0U, "wait 0 s", "no stall");
 
-	/* Every other key is read and the wait is as long. */
-	for (index = 0; index < sizeof(nothing) / sizeof(nothing[0]); index++) {
+	/* Every key ends the wait at its read. */
+	for (index = 0; index < sizeof(keys) / sizeof(keys[0]); index++) {
 		for (at = 0; at < 3U; at++) {
 			reset(MODE_FULL);
-			if (nothing[index].scan != 0U)
-				add_scan(reads[at], nothing[index].scan);
+			if (keys[index].scan != 0U)
+				add_scan(reads[at], keys[index].scan);
 			else
-				add_character(reads[at], nothing[index].character, 0U);
-			ended = run_wait(0, 0U, 1U);
-			check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U, nothing[index].name, "waits to the end");
+				add_character(reads[at], keys[index].character, keys[index].shift);
+			ended = run_wait(1U);
+			check(ended == ZBL_UEFI_START_KEY && stall_calls == reads[at] - 1U, keys[index].name, "ends the wait");
 		}
 	}
 
-	/* Return ends the wait at its read, with or without a modifier. */
-	for (index = 0; index < 4U; index++) {
-		reset(MODE_FULL);
-		add_character(25U, '\r', returns[index]);
-		ended = run_wait(0, 0U, 1U);
-		check(ended == ZBL_UEFI_START_NOW && stall_calls == 24U, "Return", "starts at once");
-	}
-
-	/* Control-C ends the wait for the command line, however it came. */
-	for (index = 0; index < sizeof(interrupts) / sizeof(interrupts[0]); index++) {
-		reset(MODE_FULL);
-		add_character(25U, interrupts[index].character, interrupts[index].shift);
-		ended = run_wait(0, 0U, 1U);
-		check(ended == ZBL_UEFI_START_COMMAND_LINE && stall_calls == 24U, interrupts[index].name, "the command line");
-	}
-
+	/* A modifier alone is no key, held or given as an event of its own. */
 	reset(MODE_FULL);
 	hold_from = 1U;
 	hold_shift = EFI_LEFT_SHIFT_PRESSED;
-	ended = run_wait(0, 0U, 1U);
-	check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U, "modifier alone", "waits to the end");
-
-	/* A modifier seen earlier: a later letter counts for nothing, a Return starts. */
-	reset(MODE_FULL);
-	hold_from = 5U;
-	hold_shift = EFI_LEFT_CONTROL_PRESSED;
-	add_key(10U, 0U);
-	ended = run_wait(0, 0U, 1U);
-	check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U, "modifier then key", "waits to the end");
+	ended = run_wait(1U);
+	check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U, "modifier held", "waits to the end");
 
 	reset(MODE_FULL);
-	hold_from = 5U;
-	hold_shift = EFI_LEFT_CONTROL_PRESSED;
-	add_return(10U);
-	ended = run_wait(0, 0U, 1U);
-	check(ended == ZBL_UEFI_START_NOW && stall_calls == 9U, "modifier then Return", "starts at once");
+	add_character(25U, 0U, EFI_LEFT_CONTROL_PRESSED);
+	ended = run_wait(1U);
+	check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U, "modifier event", "waits to the end");
 
-	/* Many keys at once are eaten without lengthening the wait. */
-	reset(MODE_FULL);
-	burst_from = 1U;
-	burst_count = 100U;
-	burst_shift = EFI_LEFT_ALT_PRESSED;
-	ended = run_wait(0, 0U, 1U);
-	check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U && key_reads >= 100U, "burst", "waits one second");
-
-	reset(MODE_FULL);
-	burst_from = 3U;
-	burst_count = 100U;
-	ended = run_wait(0, 0U, 1U);
-	check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U, "plain burst", "waits one second");
-
-	/* A firmware without the extended input. */
+	/* A firmware without the extended input, as a serial console gives its bytes. */
 	reset(MODE_FULL);
 	loader.keys.input = 0;
 	system_table.ConIn = &input_plain;
 	zbl_uefi_menu_keys_open(&loader.menu_keys, &loader.keys, &system_table);
-	add_control_c(25U);
-	ended = run_wait(0, 0U, 1U);
-	check(ended == ZBL_UEFI_START_COMMAND_LINE && stall_calls == 24U, "plain input, Control-C", "the command line");
+	add_character(25U, 'x', 0U);
+	ended = run_wait(1U);
+	check(ended == ZBL_UEFI_START_KEY && stall_calls == 24U, "plain input, one byte", "ends the wait");
 
 	reset(MODE_FULL);
 	loader.keys.input = 0;
 	system_table.ConIn = &input_plain;
 	zbl_uefi_menu_keys_open(&loader.menu_keys, &loader.keys, &system_table);
-	add_return(25U);
-	ended = run_wait(0, 0U, 1U);
-	check(ended == ZBL_UEFI_START_NOW && stall_calls == 24U, "plain input, Return", "starts at once");
-
-	reset(MODE_FULL);
-	loader.keys.input = 0;
-	system_table.ConIn = &input_plain;
-	zbl_uefi_menu_keys_open(&loader.menu_keys, &loader.keys, &system_table);
-	add_key(25U, 0U);
-	ended = run_wait(0, 0U, 1U);
-	check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U, "plain input, a letter", "waits to the end");
+	ended = run_wait(1U);
+	check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U, "plain input, no key", "waits to the end");
 	system_table.ConIn = 0;
-}
-
-/* (b) A dot appears every 0.2 seconds, up to one column short of the row. */
-static void
-test_dots(void)
-{
-	static const struct dot_case cases[] = {
-		{ MODE_FULL, 1U, 5U, 50U },
-		{ MODE_FULL, 5U, 25U, 250U },
-		{ MODE_FULL, 30U, 79U, 1500U },
-		{ MODE_VGA, 30U, 52U, 1500U }
-	};
-	struct zbl_uefi_text_view view;
-	enum zbl_uefi_start_end ended;
-	unsigned index;
-	int opened;
-
-	for (index = 0; index < 4U; index++) {
-		reset(cases[index].mode);
-		opened = zbl_uefi_text_view_open(&view, &boot_services, &gop);
-		check(opened == 1, "dots", "the view opens");
-		blt_calls = 0;
-		ended = run_wait(&view, ROW_DOTS, cases[index].seconds);
-		check(ended == ZBL_UEFI_START_TIME && stall_calls == cases[index].stalls, "dots", "the whole wait");
-		check(dots_shown(screen, ROW_DOTS, cases[index].dots), "dots", "their number and the cursor");
-		check(blt_calls == cases[index].dots, "dots", "a row is drawn only when a dot is added");
-		zbl_uefi_text_view_close(&view);
-		check(pools_held() == 0U && blt_bad == 0U, "dots", "nothing is left");
-	}
-
-	/* The first dot stands at once and the second after ten turns. */
-	reset(MODE_FULL);
-	(void)zbl_uefi_text_view_open(&view, &boot_services, &gop);
-	snapshot_at = 10U;
-	(void)run_wait(&view, ROW_DOTS, 1U);
-	check(snapshot_taken && dots_shown(snapshot, ROW_DOTS, 1U), "first dot", "one dot before 0.2 s");
-	zbl_uefi_text_view_close(&view);
-
-	reset(MODE_FULL);
-	(void)zbl_uefi_text_view_open(&view, &boot_services, &gop);
-	snapshot_at = 11U;
-	(void)run_wait(&view, ROW_DOTS, 1U);
-	check(snapshot_taken && dots_shown(snapshot, ROW_DOTS, 2U), "second dot", "two dots after 0.2 s");
-	zbl_uefi_text_view_close(&view);
-
-	/* Return ends the wait with the dots left on the screen. */
-	reset(MODE_FULL);
-	(void)zbl_uefi_text_view_open(&view, &boot_services, &gop);
-	add_return(25U);
-	ended = run_wait(&view, ROW_DOTS, 1U);
-	check(ended == ZBL_UEFI_START_NOW && dots_shown(screen, ROW_DOTS, 3U), "dots and Return", "the dots stay");
-	zbl_uefi_text_view_close(&view);
 }
 
 /* Parses a configuration into config and keeps a copy. */
@@ -1156,6 +1025,21 @@ take_configuration(
 
 	result = zbl_uefi_kern_config_parse(&config, text, strlen(text), "1234-ABCD", 10U, 0);
 	check(result == ZBL_UEFI_KERN_CONFIG_OK, "configuration", "parses");
+
+	/* The start is the usual one: the text is the chosen zedbsd.cfg. */
+	boot_settings.choice.source = ZBL_BOOT_SOURCE_ZEDBSD;
+	boot_settings.zedbsd.size = strlen(text);
+	memcpy(boot_settings.zedbsd.text, text, strlen(text));
+}
+
+/* Makes the usual settings of the volume another text than the one that starts. */
+static void
+take_usual(
+	const char *text)
+{
+	boot_settings.choice.source = ZBL_BOOT_SOURCE_ZEDBSD;
+	boot_settings.zedbsd.size = strlen(text);
+	memcpy(boot_settings.zedbsd.text, text, strlen(text));
 }
 
 /* Shows the first screen over the configuration as it is now, as usual_start() does. */
@@ -1186,15 +1070,15 @@ run_start(
 	console_ascii(&loader, "loader: starting the UEFI loader\n");
 	usable = framebuffer_from_gop(&gop, framebuffer, &mapping);
 	check(usable == 1, "framebuffer", "usable");
-	typed = read_typed_keys(&loader, 0) == ZBL_UEFI_START_COMMAND_LINE;
+	typed = (read_typed_keys(&loader) & TYPED_CONTROL_C) != 0U;
 	held = loader.keys.held;
-	if (typed)
+	if (typed && loader.wait_seconds == 0U && loader.notice_seconds == 0U)
 		held &= ~(unsigned)ZBL_BOOT_OVERRIDE_KMSG;
 	byte_copy(&unchanged, &config, sizeof(config));
 	check(apply_boot_keys(&loader, &config, held) == EFI_SUCCESS, "keys", "apply");
 	prepare_screen(&loader, &volume, &config, &gop, framebuffer, &mapping);
 	held = first_screen(&loader, &volume, &config, &unchanged, &gop, framebuffer, &mapping, held, typed);
-	if (loader.asked != ZBL_UEFI_START_COMMAND_LINE)
+	if (loader.asked != ZBL_UEFI_START_KEY)
 		show_chosen(&loader, &volume, &config, &gop, framebuffer, 1);
 	notice_boot_keys(&loader, &config, held);
 	return held;
@@ -1300,9 +1184,9 @@ test_modifiers(void)
 
 	/*
 	 * A modifier first seen after the last turn of the wait: read 1 is the
-	 * look before it, read 2 the look just before the screen is drawn, read 3
-	 * the look once it is drawn, reads 4 to 53 its fifty turns, read 54 the
-	 * look after.
+	 * look before the screen, read 2 the look once it is drawn, reads 3 to
+	 * 52 its fifty turns, read 53 the look after the wait and read 54 the
+	 * look before the start.
 	 */
 	reset(MODE_FULL);
 	hold_from = 54U;
@@ -1332,25 +1216,57 @@ test_modifiers(void)
 	check(mode_info.HorizontalResolution == 1920U && framebuffer.width == 1920U, "Ctrl with a monitor", "the monitor's size");
 	check(set_mode_calls == 1U, "Ctrl with a monitor", "set once");
 
-	/* Control-C takes the Ctrl back, and the mode is not set again. */
+	/* A key in the wait keeps the Ctrl of the start and sets the mode no second time. */
 	reset(MODE_VGA);
 	plug_monitor();
 	hold_from = 1U;
 	hold_shift = EFI_LEFT_CONTROL_PRESSED;
 	add_character(10U, 'c', EFI_LEFT_CONTROL_PRESSED);
 	(void)run_start(BASE_TEXT, &framebuffer);
-	check(loader.asked == ZBL_UEFI_START_COMMAND_LINE, "Ctrl then Control-C with a monitor", "the command line");
-	check(set_mode_calls == 1U && mode_info.HorizontalResolution == 1920U, "Ctrl then Control-C with a monitor", "set once");
+	check(loader.asked == ZBL_UEFI_START_KEY, "Ctrl then a key with a monitor", "the command line");
+	check(set_mode_calls == 1U && mode_info.HorizontalResolution == 1920U, "Ctrl then a key with a monitor", "set once");
 }
 
-/* The first screen of a usual boot: the banner, what is started and the keys. */
+/* The last row of the first screen's text, as the command line starts with it. */
+static const char *
+last_row(void)
+{
+	return first_rows.lines[first_rows.count - 1U];
+}
+
+/* Stands the first screen on a 1920x1080 screen for the settings and what was typed. */
+static void
+first_of(
+	const char *text,
+	struct zbl6_framebuffer *framebuffer)
+{
+	struct zbl_uefi_framebuffer_mapping mapping;
+
+	take_configuration(text);
+	(void)framebuffer_from_gop(&gop, framebuffer, &mapping);
+	(void)show_first_screen(framebuffer, &mapping, &gop, 0U, 0);
+}
+
+/* The first screen: what is started, the cursor, a key, and the line that says the start. */
 static void
 test_first_screen(void)
 {
 	struct zbl6_framebuffer framebuffer;
 	struct zbl_uefi_framebuffer_mapping mapping;
+	static const struct {
+		CHAR16 character;
+		uint16_t scan;
+		const char *name;
+	} early[] = {
+		{ 'a', 0U, "a letter" },
+		{ '\r', 0U, "Return" },
+		{ 0x03U, 0U, "Control-C" },
+		{ 0U, 0x17U, "Escape" }
+	};
+	unsigned index;
+	unsigned read;
 
-	/* A usual boot: the screen drawn, nothing on the console, black after one second. */
+	/* A usual boot: the rows, the cursor after the colon, no file, no dots, no keys. */
 	reset(MODE_FULL);
 	paint_picture();
 	snapshot_at = 25U;
@@ -1360,209 +1276,207 @@ test_first_screen(void)
 	check(row_shows(snapshot, 1U, "", ZBL_TEXT_NO_CURSOR, -1), "usual boot", "the mark's top");
 	check(row_shows(snapshot, 2U, "        zedBSD Boot", ZBL_TEXT_NO_CURSOR, 0) ||
 	      row_shows(snapshot, 3U, "        zedBSD Boot", ZBL_TEXT_NO_CURSOR, 1), "usual boot", "the loader's line");
-	check(row_shows(snapshot, ROW_BOOT, BOOT_LINE, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "usual boot", "what is started");
-	check(row_shows(snapshot, ROW_HINT, KEY_HINT, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "usual boot", "the keys");
-	check(dots_shown(snapshot, ROW_DOTS, 3U), "usual boot", "three dots after 0.48 s");
+	check(row_shows(snapshot, ROW_BOOT, BOOT_LINE, BOOT_CURSOR, ZBL_TEXT_NO_MARK), "usual boot", "what is started, the cursor");
+	check(row_shows(snapshot, ROW_NEXT, "", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK) &&
+	      row_shows(snapshot, ROW_NEXT + 1U, "", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "usual boot", "nothing under it");
 	check(screen_is_black() && stall_calls == 50U && pools_held() == 0U, "usual boot", "black after one second");
+	check(loader.asked == ZBL_UEFI_START_TIME, "usual boot", "starts");
+
+	/* The time runs out: the cursor goes and the start is said under the line. */
+	reset(MODE_FULL);
+	first_of(BASE_TEXT, &framebuffer);
+	check(stall_calls == 50U && loader.asked == ZBL_UEFI_START_TIME, "time", "starts");
+	check(row_shows(screen, ROW_BOOT, BOOT_LINE, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK) &&
+	      row_shows(screen, ROW_NEXT, EVALUATING_LINE, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "time", "what is evaluated");
+	check(strcmp(last_row(), EVALUATING_LINE) == 0, "time", "the line is kept for the screen");
 
 	/* The device is the partition the kernel is on. */
 	reset(MODE_FULL);
 	volume.path.partition_number = 3U;
-	take_configuration(BASE_TEXT);
+	snapshot_at = 25U;
+	first_of(BASE_TEXT, &framebuffer);
+	check(row_shows(snapshot, ROW_BOOT, "Boot device: disk0:3  File and args:", 37, ZBL_TEXT_NO_MARK), "partition number", "shown");
+
+	/* A once boot names the file and the parameters, and the command that would start them. */
+	reset(MODE_FULL);
+	take_configuration("kernel=vmunix.old\nkmsg=quiet\nlogin=console\n");
+	take_usual(BASE_TEXT);
+	loader.once_used = 1;
 	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
 	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
-	check(row_shows(screen, ROW_BOOT, "Boot device: disk0:3  File and args: /vmunix kmsg=quiet login=graphics",
-			ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "partition number", "shown");
+	check(row_shows(screen, ROW_BOOT, "Boot device: disk0  File and args: /vmunix.old kmsg=quiet login=console",
+			ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "once boot", "named");
+	check(row_shows(screen, ROW_NEXT, "Evaluating: boot vmunix.old console", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
+	      "once boot", "what is evaluated");
+
+	/* A trial and the settings before name them too. */
+	reset(MODE_FULL);
+	take_configuration(BASE_TEXT);
+	boot_settings.choice.source = ZBL_BOOT_SOURCE_TRIAL;
+	boot_settings.trial = boot_settings.zedbsd;
+	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
+	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
+	check(row_shows(screen, ROW_BOOT, "Boot device: disk0  File and args: /vmunix kmsg=quiet login=graphics",
+			ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "trial", "named");
+	check(row_shows(screen, ROW_NEXT, EVALUATING_LINE, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "trial", "what is evaluated");
+
+	/* A boot key from before the screen changes what is started, and both rows say it. */
+	reset(MODE_FULL);
+	hold_from = 1U;
+	hold_shift = EFI_LEFT_SHIFT_PRESSED;
+	take_configuration(BASE_TEXT);
+	byte_copy(&unchanged, &config, sizeof(config));
+	(void)read_typed_keys(&loader);
+	check(apply_boot_keys(&loader, &config, loader.keys.held) == EFI_SUCCESS, "Shift", "applies");
+	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
+	(void)first_screen(&loader, &volume, &config, &unchanged, &gop, &framebuffer, &mapping, loader.keys.held, 0);
+	check(row_shows(screen, ROW_BOOT, "Boot device: disk0  File and args: /vmunix kmsg=quiet login=console",
+			ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "Shift", "named");
+	check(row_shows(screen, ROW_NEXT, "Evaluating: boot console", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
+	      "Shift", "what is evaluated");
 
 	/* A root that cannot be opened is named by its PARTUUID, and the line goes on in a second row. */
 	reset(MODE_FULL);
-	strcpy(volume.uuid, "1234-ABCD");
 	{
 		static const char root_text[] = "kernel=rootpart:/boot/vmunix\nrootpart=PARTUUID=030201a1-0504-0706-0809-0a0b0c0d0e0f\n";
 		unsigned hold;
 
 		check(parse_configuration(&loader, &volume, ZBL_UEFI_CONFIG_FILE_ZEDBSD, (const uint8_t *)root_text,
 					  sizeof(root_text) - 1U, &config, &hold) == EFI_SUCCESS, "root", "parses");
+		loader.once_used = 1;
 	}
 	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
 	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
 	check(row_shows(screen, ROW_BOOT, "Boot device: PARTUUID=030201a1-0504-0706-0809-0a0b0c0d0e0f  File and args: /boot",
 			ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "root", "its PARTUUID");
 	check(row_shows(screen, ROW_BOOT + 1U, "/vmunix", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "root", "the second row");
-	check(dots_shown(screen, ROW_DOTS + 1U, 5U) && loader.asked == ZBL_UEFI_START_TIME && stall_calls == 50U, "root", "waits");
+	check(strncmp(last_row(), EVALUATING_LINE, strlen(EVALUATING_LINE)) == 0 && stall_calls == 50U, "root", "waits");
 
-	/* A letter typed before the screen changes nothing. */
-	reset(MODE_FULL);
-	add_key(1U, 0U);
-	(void)run_start(BASE_TEXT, &framebuffer);
-	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 50U, "key before", "waits");
+	/* On 53 columns a long start is cut and nothing leaves the screen. */
+	reset(MODE_VGA);
+	take_configuration("kernel=vmunix.old\nkmsg=quiet\nlogin=console\n");
+	take_usual(BASE_TEXT);
+	loader.once_used = 1;
+	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
+	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
+	check(row_shows(screen, ROW_BOOT, "Boot device: disk0  File and args: /vmunix.old kmsg=q", ZBL_TEXT_NO_CURSOR,
+			ZBL_TEXT_NO_MARK), "53 columns", "the first row");
+	check(row_shows(screen, ROW_BOOT + 1U, "uiet login=console", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "53 columns",
+	      "the second row");
+	check(row_shows(screen, ROW_BOOT + 2U, "Evaluating: boot vmunix.old console", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
+	      "53 columns", "what is evaluated");
+	check(blt_bad == 0U, "53 columns", "inside the screen");
 
-	/* Control-C typed before the screen: no screen, no wait. */
-	reset(MODE_FULL);
-	add_control_c(1U);
-	(void)run_start(BASE_TEXT, &framebuffer);
-	check(loader.asked == ZBL_UEFI_START_COMMAND_LINE && stall_calls == 0U && blt_calls == 0U, "Control-C before", "no screen");
+	/* Every key typed before the screen was drawn whole counts for nothing: read 1 before it, read 2 once drawn. */
+	for (index = 0; index < sizeof(early) / sizeof(early[0]); index++) {
+		for (read = 1U; read <= 2U; read++) {
+			reset(MODE_FULL);
+			if (early[index].scan != 0U)
+				add_scan(read, early[index].scan);
+			else
+				add_character(read, early[index].character, 0U);
+			(void)run_start(BASE_TEXT, &framebuffer);
+			check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 50U, early[index].name, "typed before is dropped");
+		}
+	}
 
-	/* A Return typed before the screen is dropped. */
-	reset(MODE_FULL);
-	add_return(1U);
-	(void)run_start(BASE_TEXT, &framebuffer);
-	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 50U, "Return before", "dropped");
-
-	/* The same of a Return and Control-C typed while the mode was set, just before the drawing. */
-	reset(MODE_FULL);
-	add_return(2U);
-	(void)run_start(BASE_TEXT, &framebuffer);
-	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 50U, "Return just before", "dropped");
-
-	reset(MODE_FULL);
-	add_control_c(2U);
-	(void)run_start(BASE_TEXT, &framebuffer);
-	check(loader.asked == ZBL_UEFI_START_COMMAND_LINE && stall_calls == 0U && blt_calls == 0U, "Control-C just before", "no screen");
-
-	/* A Return or Control-C typed while the screen is drawn needs no wait. */
+	/* A key typed once the screen is drawn opens the command line under an empty row, the key not typed there. */
 	reset(MODE_FULL);
 	add_key(3U, 0U);
 	(void)run_start(BASE_TEXT, &framebuffer);
-	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 50U, "key while drawing", "waits");
+	check(loader.asked == ZBL_UEFI_START_KEY && stall_calls == 0U && blt_calls != 0U, "key while waiting", "the command line");
+	check(!screen_is_black() && row_shows(screen, ROW_BOOT, BOOT_LINE, BOOT_CURSOR, ZBL_TEXT_NO_MARK) &&
+	      row_shows(screen, ROW_NEXT, "", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "key while waiting", "no start is said");
+	check(first_rows.count == ROW_NEXT + 1U && strcmp(last_row(), "") == 0 &&
+	      strcmp(first_rows.lines[ROW_BOOT], BOOT_LINE) == 0, "key while waiting", "an empty row before ok");
 
-	reset(MODE_FULL);
-	add_return(3U);
-	(void)run_start(BASE_TEXT, &framebuffer);
-	check(loader.asked == ZBL_UEFI_START_NOW && stall_calls == 0U && blt_calls != 0U, "Return while drawing", "no wait");
-	check(screen_is_black(), "Return while drawing", "the boot goes on");
-
-	reset(MODE_FULL);
-	add_control_c(3U);
-	(void)run_start(BASE_TEXT, &framebuffer);
-	check(loader.asked == ZBL_UEFI_START_COMMAND_LINE && stall_calls == 0U && blt_calls != 0U, "Control-C while drawing", "no wait");
-	check(row_shows(screen, ROW_HINT, KEY_HINT, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK) && !screen_is_black(),
-	      "Control-C while drawing", "the screen stays");
-
-	/* Of both, Control-C counts. */
-	reset(MODE_FULL);
-	add_return(3U);
-	add_control_c(4U);
-	(void)run_start(BASE_TEXT, &framebuffer);
-	check(loader.asked == ZBL_UEFI_START_COMMAND_LINE && stall_calls == 0U, "Return, then Control-C", "Control-C");
-
-	reset(MODE_FULL);
-	add_control_c(3U);
-	add_return(4U);
-	(void)run_start(BASE_TEXT, &framebuffer);
-	check(loader.asked == ZBL_UEFI_START_COMMAND_LINE && stall_calls == 0U, "Control-C, then Return", "Control-C");
-
-	/* A Control-C queued behind the Return that ended the wait still counts. */
 	reset(MODE_FULL);
 	add_return(13U);
-	add_control_c(14U);
 	(void)run_start(BASE_TEXT, &framebuffer);
-	check(loader.asked == ZBL_UEFI_START_COMMAND_LINE && stall_calls == 9U, "Return in the wait, then Control-C", "Control-C");
+	check(loader.asked == ZBL_UEFI_START_KEY && stall_calls == 10U, "Return in the wait", "the command line, not a start");
+
+	reset(MODE_FULL);
+	add_scan(13U, 0x17U);
+	(void)run_start(BASE_TEXT, &framebuffer);
+	check(loader.asked == ZBL_UEFI_START_KEY && stall_calls == 10U, "Escape in the wait", "the command line");
 
 	/* A key typed after the last turn of the wait still counts. */
 	reset(MODE_FULL);
-	add_return(54U);
+	add_character(53U, 'q', 0U);
 	(void)run_start(BASE_TEXT, &framebuffer);
-	check(loader.asked == ZBL_UEFI_START_NOW && stall_calls == 50U, "Return at the end", "counts");
+	check(loader.asked == ZBL_UEFI_START_KEY && stall_calls == 50U, "key at the end", "counts");
 
+	/* The modifiers of the key that opens the command line are no boot keys. */
 	reset(MODE_FULL);
-	add_control_c(54U);
-	(void)run_start(BASE_TEXT, &framebuffer);
-	check(loader.asked == ZBL_UEFI_START_COMMAND_LINE && stall_calls == 50U, "Control-C at the end", "counts");
-
-	/* A Return with a modifier starts at once, and the modifier keeps its effect. */
-	reset(MODE_FULL);
-	add_return(3U);
-	hold_from = 4U;
-	hold_shift = EFI_LEFT_SHIFT_PRESSED;
-	(void)run_start(BASE_TEXT, &framebuffer);
-	check(loader.asked == ZBL_UEFI_START_NOW && stall_calls == 0U, "Return and Shift", "starts at once");
-	check(strstr(config.parameter_record.text, "login=console") != 0, "Return and Shift", "the console login");
-
-	reset(MODE_FULL);
-	add_character(13U, '\r', EFI_LEFT_CONTROL_PRESSED);
-	(void)run_start(BASE_TEXT, &framebuffer);
-	check(loader.asked == ZBL_UEFI_START_NOW && stall_calls == 9U, "Return and Ctrl", "starts at once");
-	check(strstr(config.parameter_record.text, "kmsg=console") != 0 && mode_info.HorizontalResolution == 1920U,
-	      "Return and Ctrl", "the kernel messages");
-
-	/* A letter and a modifier before the screen change nothing but what the modifier does. */
-	reset(MODE_FULL);
-	add_key(1U, 0U);
-	hold_from = 2U;
-	hold_shift = EFI_LEFT_SHIFT_PRESSED;
-	(void)run_start(BASE_TEXT, &framebuffer);
-	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 50U, "key and modifier before", "waits");
-
-	/*
-	 * Ctrl seen before the screen chose kmsg=console; Control-C takes it
-	 * back and keeps the other modifiers.
-	 */
-	reset(MODE_FULL);
-	hold_from = 1U;
+	hold_from = 10U;
 	hold_shift = EFI_LEFT_CONTROL_PRESSED;
 	add_character(10U, 'c', EFI_LEFT_CONTROL_PRESSED);
 	{
 		unsigned held;
 
 		held = run_start(BASE_TEXT, &framebuffer);
-		check(loader.asked == ZBL_UEFI_START_COMMAND_LINE && held == 0U, "Ctrl then Control-C", "no boot key");
+		check(loader.asked == ZBL_UEFI_START_KEY && held == 0U, "Control-C in the wait", "no boot key");
 	}
-	check(strstr(config.parameter_record.text, "kmsg=console") == 0 &&
-	      strstr(config.parameter_record.text, "kmsg=quiet") != 0, "Ctrl then Control-C", "the parameters as they were");
-	check(mode_info.HorizontalResolution == 1920U && framebuffer.width == 1920U, "Ctrl then Control-C", "the mode as it was");
-	check(strstr(first_rows.lines[ROW_BOOT], "kmsg=quiet") != 0 &&
-	      strstr(first_rows.lines[ROW_BOOT], "kmsg=console") == 0, "Ctrl then Control-C", "the rows are worded again");
-	/* Six turns were waited before the key: one dot. */
-	check(strcmp(first_rows.lines[first_rows.count - 1U], ".") == 0, "Ctrl then Control-C", "the dots are kept");
+	check(strstr(config.parameter_record.text, "kmsg=console") == 0 && set_mode_calls == 0U,
+	      "Control-C in the wait", "the parameters as they were");
 
+	/* Ctrl held from before the screen stays a boot key when a key opens the command line. */
 	reset(MODE_FULL);
 	hold_from = 1U;
-	hold_shift = EFI_LEFT_CONTROL_PRESSED | EFI_LEFT_SHIFT_PRESSED;
-	add_character(10U, 'C', EFI_LEFT_CONTROL_PRESSED | EFI_LEFT_SHIFT_PRESSED);
+	hold_shift = EFI_LEFT_CONTROL_PRESSED;
+	add_key(10U, EFI_LEFT_CONTROL_PRESSED);
 	{
 		unsigned held;
 
 		held = run_start(BASE_TEXT, &framebuffer);
-		check(held == ZBL_BOOT_OVERRIDE_LOGIN, "Ctrl, Shift and Control-C", "Shift stays");
+		check(loader.asked == ZBL_UEFI_START_KEY && held == ZBL_BOOT_OVERRIDE_KMSG, "Ctrl from the start", "a boot key");
 	}
-	check(strstr(config.parameter_record.text, "login=console") != 0 &&
-	      strstr(config.parameter_record.text, "kmsg=console") == 0, "Ctrl, Shift and Control-C", "only Shift");
+	check(strstr(config.parameter_record.text, "kmsg=console") != 0, "Ctrl from the start", "the kernel messages");
 
-	/* Control-C read before anything chose the mode: it never changes. */
-	reset(MODE_FULL);
-	hold_from = 1U;
-	hold_shift = EFI_LEFT_CONTROL_PRESSED;
-	add_character(1U, 'c', EFI_LEFT_CONTROL_PRESSED);
-	(void)run_start(BASE_TEXT, &framebuffer);
-	check(loader.asked == ZBL_UEFI_START_COMMAND_LINE && set_mode_calls == 0U &&
-	      strstr(config.parameter_record.text, "kmsg=console") == 0, "Control-C at the start", "no mode, no kmsg");
-
-	reset(MODE_FULL);
-	loader.wait_seconds = 0U;
-	take_configuration(BASE_TEXT);
-	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
-	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
-	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 0U && blt_calls == 0U && loader.screen_used == 0,
-	      "menu.wait=0", "no screen, no wait");
-
-	/* Control-C typed with menu.wait=0 opens the command line without the first screen. */
-	reset(MODE_FULL);
-	loader.wait_seconds = 0U;
-	add_control_c(1U);
-	take_configuration(BASE_TEXT);
-	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
-	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
-	check(loader.asked == ZBL_UEFI_START_COMMAND_LINE && stall_calls == 0U && blt_calls == 0U, "menu.wait=0, Control-C", "the command line");
-
-	/* Without a screen no Return counts, whenever it comes. */
+	/* menu.wait=0 draws the screen and starts at once, whatever was typed. */
 	reset(MODE_FULL);
 	loader.wait_seconds = 0U;
 	add_return(1U);
-	take_configuration(BASE_TEXT);
-	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
-	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
-	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 0U, "menu.wait=0, Return", "dropped");
+	first_of(BASE_TEXT, &framebuffer);
+	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 0U && blt_calls != 0U, "menu.wait=0", "drawn, no wait");
+	check(row_shows(screen, ROW_BOOT, BOOT_LINE, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK) &&
+	      row_shows(screen, ROW_NEXT, EVALUATING_LINE, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "menu.wait=0", "the start said");
+
+	/* Control-C typed already with menu.wait=0 opens the command line without the first screen. */
+	reset(MODE_FULL);
+	loader.wait_seconds = 0U;
+	add_control_c(1U);
+	(void)run_start(BASE_TEXT, &framebuffer);
+	check(loader.asked == ZBL_UEFI_START_KEY && stall_calls == 0U && blt_calls == 0U, "menu.wait=0, Control-C",
+	      "the command line");
+
+	/* With a wait the same Control-C is dropped with the other keys. */
+	reset(MODE_FULL);
+	add_control_c(1U);
+	(void)run_start(BASE_TEXT, &framebuffer);
+	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 50U && blt_calls != 0U, "Control-C before", "dropped");
+
+	/* menu.wait=0 with the firmware's picture draws nothing. */
+	reset(MODE_FULL);
+	loader.wait_seconds = 0U;
+	paint_picture();
+	first_of("kernel=vmunix\nkmsg=quiet\nlogo=firmware\n", &framebuffer);
+	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 0U && blt_calls == 0U &&
+	      memcmp(screen, before_screen, sizeof(screen)) == 0, "menu.wait=0, firmware logo", "the picture stays");
+
+	/* A firmware that cannot wait goes on at once, a key typed or not. */
+	reset(MODE_FULL);
+	boot_services.Stall = 0;
+	add_key(2U, 0U);
+	first_of(BASE_TEXT, &framebuffer);
+	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 0U && blt_calls == 0U, "no Stall", "goes on");
+	boot_services.Stall = fake_stall;
+
+	/* A firmware whose keyboard gives nothing but the time still starts after the wait. */
+	reset(MODE_FULL);
+	loader.wait_seconds = 5U;
+	first_of(BASE_TEXT, &framebuffer);
+	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 250U, "no key at all", "starts after five seconds");
 
 	/* A screen too small for the pictures. */
 	reset(MODE_SHORT);
@@ -1611,12 +1525,13 @@ test_first_screen(void)
 	console_ascii(&loader, "loader: kept\n");
 	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
 	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
-	check(console_calls == 0U && snapshot_taken && row_shows(snapshot, ROW_HINT, KEY_HINT, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
+	check(console_calls == 0U && snapshot_taken &&
+	      row_shows(snapshot, ROW_BOOT, BOOT_LINE, BOOT_CURSOR, ZBL_TEXT_NO_MARK),
 	      "kmsg=console", "the screen, no text");
 	show_chosen(&loader, &volume, &config, &gop, &framebuffer, 1);
 	check(console_calls == 0U && !screen_is_black() &&
-	      row_shows(screen, ROW_HINT, KEY_HINT, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK) &&
-	      row_shows(screen, ROW_DOTS + 1U, "loader: kept", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
+	      row_shows(screen, ROW_NEXT, EVALUATING_LINE, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK) &&
+	      row_shows(screen, ROW_NEXT + 1U, "loader: kept", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
 	      "kmsg=console", "the kept text under the first screen");
 
 	/* A notice stands before what is started and lengthens the wait to ten seconds. */
@@ -1625,12 +1540,14 @@ test_first_screen(void)
 	loader.notices[0] = "zedonce.cfg rejected: invalid-character (line 2)";
 	loader.notice_seconds = 10U;
 	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
+	snapshot_at = 100U;
 	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
 	check(stall_calls == 500U, "notice", "ten seconds");
+	check(row_shows(snapshot, ROW_BOOT + 2U, BOOT_LINE, BOOT_CURSOR, ZBL_TEXT_NO_MARK), "notice", "the cursor in the wait");
 	check(row_shows(screen, ROW_BOOT, "zedonce.cfg rejected: invalid-character (line 2)", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
 	      "notice", "shown");
 	check(row_shows(screen, ROW_BOOT + 2U, BOOT_LINE, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "notice", "before what is started");
-	check(dots_shown(screen, ROW_DOTS_NOTICE, 50U), "notice", "fifty dots");
+	check(row_shows(screen, ROW_BOOT + 3U, EVALUATING_LINE, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "notice", "then the start");
 
 	reset(MODE_FULL);
 	loader.wait_seconds = 0U;
@@ -1642,7 +1559,7 @@ test_first_screen(void)
 	check(stall_calls == 500U && row_shows(screen, ROW_BOOT, "a notice", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
 	      "notice with menu.wait=0", "shown for ten seconds");
 
-	/* Return ends the wait of a notice too. */
+	/* A key ends the wait of a notice too. */
 	reset(MODE_FULL);
 	take_configuration(BASE_TEXT);
 	loader.notices[1] = "a notice";
@@ -1650,7 +1567,7 @@ test_first_screen(void)
 	add_return(10U);
 	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
 	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
-	check(loader.asked == ZBL_UEFI_START_NOW && stall_calls == 7U, "notice and Return", "starts at once");
+	check(loader.asked == ZBL_UEFI_START_KEY && stall_calls == 8U, "notice and a key", "the command line");
 
 	/* A notice without a time of its own does not lengthen the wait, and the two stand in their order. */
 	reset(MODE_FULL);
@@ -1973,13 +1890,19 @@ test_record_written(void)
 	check(record->framebuffer_base == (uint64_t)(uintptr_t)screen && record->width == 1920U &&
 	      record->height == 1080U && record->stride == 1920U &&
 	      record->format == ZBL6_FRAMEBUFFER_BGRX8888, "record", "its framebuffer");
-	check(record->cursor_row == ROW_DOTS + 1U && record->cursor_column == 0U, "record", "the cursor under the dots");
-	check(row_shows(screen, ROW_DOTS, ".....", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "record", "no cursor on the screen");
-	check(record_row_is(ROW_DOTS, 0U, "....."), "record", "the dots");
-	check(record_row_is(ROW_HINT, 0U, KEY_HINT), "record", "the keys");
-	check(record_row_is(ROW_BOOT, 0U, "Boot device: disk0  File and args: /vmunix login=graphics"), "record", "what is started");
+	check(record->cursor_row == ROW_NEXT + 1U && record->cursor_column == 0U, "record", "the cursor under the start");
+	check(row_shows(screen, ROW_BOOT, BOOT_LINE, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "record", "no cursor on the screen");
+	check(record_row_is(ROW_NEXT, 0U, EVALUATING_LINE), "record", "what is evaluated");
+	check(record_row_is(ROW_BOOT, 0U, BOOT_LINE), "record", "what is started");
 	check(record_row_under_mark(1U) && record_row_under_mark(2U) && record_row_under_mark(5U), "record", "the cells under the mark");
 	check(record_row_is(0U, 0U, "") && record_row_is(6U, 0U, ""), "record", "spaces above and below the mark");
+
+	/* menu.wait=0 starts over the same screen. */
+	reset(MODE_FULL);
+	loader.wait_seconds = 0U;
+	record_start(LOUD_TEXT, &framebuffer);
+	check(loader.text_kept == 1 && stall_calls == 0U && record_taken(&framebuffer), "record, menu.wait=0", "the HAL takes it");
+	check(record_row_is(ROW_NEXT, 0U, EVALUATING_LINE), "record, menu.wait=0", "what is evaluated");
 
 	/* 1920x1440: the characters at twice their size. */
 	reset(MODE_FULL);
@@ -2050,22 +1973,24 @@ test_record_not_written(void)
 	check(console_calls != 0U && screen_is_black(), "kmsg=console on 640x480", "black, then the text");
 
 	reset(MODE_FULL);
-	loader.wait_seconds = 0U;
+	boot_services.Stall = 0;
 	(void)run_start("kernel=vmunix\nkmsg=console\n", &framebuffer);
 	check_no_record(&framebuffer, "kmsg=console without a first screen");
 	check(console_calls != 0U, "kmsg=console without a first screen", "the text is written");
+	boot_services.Stall = fake_stall;
 
 	reset(MODE_FULL);
 	(void)run_start("kernel=vmunix\nkmsg=console\nlogo=firmware\n", &framebuffer);
 	check_no_record(&framebuffer, "kmsg=console and a logo");
 
-	/* No wait, no first screen, no text on the display. */
+	/* A firmware that cannot wait: no first screen, no text on the display. */
 	reset(MODE_FULL);
-	loader.wait_seconds = 0U;
+	boot_services.Stall = 0;
 	paint_picture();
 	(void)run_start(LOUD_TEXT, &framebuffer);
 	check_no_record(&framebuffer, "no screen");
 	check(screen_is_black(), "no screen", "black");
+	boot_services.Stall = fake_stall;
 
 	/* 640x480 and 1024x500 take less than 80 columns and 24 rows. */
 	reset(MODE_VGA);
@@ -2149,11 +2074,11 @@ test_console_screen(void)
 	unsigned index;
 	unsigned used;
 
-	/* The text kept back, under the row of the dots. */
+	/* The text kept back, under the line of the start. */
 	kmsg_start(&framebuffer);
 	check(loader.text_kept == 1 && loader.console_screen == 1 && console_calls == 0U, "console", "on the screen");
-	check(row_shows(screen, ROW_DOTS, ".....", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK) &&
-	      row_shows(screen, ROW_DOTS + 1U, "loader: starting the UEFI loader", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
+	check(row_shows(screen, ROW_NEXT, EVALUATING_LINE, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK) &&
+	      row_shows(screen, ROW_NEXT + 1U, "loader: starting the UEFI loader", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
 	      "console", "under the first screen");
 	check(strcmp(outputs[OUTPUT_SERIAL].text, "loader: starting the UEFI loader\r\n") == 0, "console", "the serial line once");
 	check(outputs[OUTPUT_COMBINED].used == 0U && outputs[OUTPUT_SCREEN].used == 0U && outputs[OUTPUT_UNUSED].used == 0U,
@@ -2161,8 +2086,8 @@ test_console_screen(void)
 	check(pools_held() == 1U, "console", "one row's storage");
 	write_record(&framebuffer);
 	check(record_taken(&framebuffer) && record_drawn_is_screen(&framebuffer), "console", "the kernel draws the same screen");
-	check(record_row_is(ROW_DOTS + 1U, 0U, "loader: starting the UEFI loader"), "console", "the record's text");
-	check(record->cursor_row == ROW_DOTS + 2U && record->cursor_column == 0U, "console", "the record's cursor");
+	check(record_row_is(ROW_NEXT + 1U, 0U, "loader: starting the UEFI loader"), "console", "the record's text");
+	check(record->cursor_row == ROW_NEXT + 2U && record->cursor_column == 0U, "console", "the record's cursor");
 
 	/* A line longer than 80 columns goes on in the next row. */
 	memset(text, 'a', 80U);
@@ -2170,14 +2095,14 @@ test_console_screen(void)
 	strcpy(text + 100, "\n");
 	console_ascii(&loader, text);
 	text[80] = 0;
-	check(row_shows(screen, ROW_DOTS + 2U, text, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK) &&
-	      row_shows(screen, ROW_DOTS + 3U, "bbbbbbbbbbbbbbbbbbbb", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
+	check(row_shows(screen, ROW_NEXT + 2U, text, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK) &&
+	      row_shows(screen, ROW_NEXT + 3U, "bbbbbbbbbbbbbbbbbbbb", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
 	      "console", "wrapped");
 
 	/*
-	 * Forty more lines from row 12 on, after the kept one in row 11: the last
-	 * belongs 51 rows down, 18 below the bottom row, 33, so the screen moved
-	 * up 18 rows and its top row is what stood in row 18, the seventh line.
+	 * Forty more lines from row 10 on, after the kept one in row 9: the last
+	 * belongs 49 rows down, 16 below the bottom row, 33, so the screen moved
+	 * up 16 rows and its top row is what stood in row 16, the seventh line.
 	 */
 	kmsg_start(&framebuffer);
 	for (index = 0; index < 40U; index++) {
@@ -2204,7 +2129,7 @@ test_console_screen(void)
 	earlier = strstr(console_text, "loader: starting the UEFI loader\r\n");
 	reason = strstr(console_text, "the step: 0x8000000000000007");
 	check(clear_calls == 1U && loader.console_screen == 0 && pools_held() == 0U, "console failure", "cleared");
-	check(strstr(console_text, ".....\r\n") != 0 && earlier != 0 && reason != 0 && earlier < reason,
+	check(strstr(console_text, EVALUATING_LINE "\r\n") != 0 && earlier != 0 && reason != 0 && earlier < reason,
 	      "console failure", "the rows, then the reason");
 	check(outputs[OUTPUT_SERIAL].used == used, "console failure", "the serial line has it from the combined console");
 
@@ -2333,7 +2258,6 @@ main(void)
 	input_plain.ReadKeyStroke = fake_read_key_plain;
 
 	test_wait();
-	test_dots();
 	test_modifiers();
 	test_first_screen();
 	test_loaded();

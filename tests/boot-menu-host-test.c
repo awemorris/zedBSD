@@ -187,7 +187,7 @@ static const char *bottom_row(void);
 static void test_recovery(void);
 static void test_failed(void);
 static void test_cli(void);
-static void test_cli_hint(void);
+static void test_cli_first_rows(void);
 static void test_cli_commands(void);
 static void test_cli_names(void);
 static void test_cli_pages(void);
@@ -229,7 +229,7 @@ main(void)
 	test_recovery();
 	test_failed();
 	test_cli();
-	test_cli_hint();
+	test_cli_first_rows();
 	test_cli_commands();
 	test_cli_names();
 	test_cli_pages();
@@ -3113,7 +3113,7 @@ rows_make(void)
 {
 	static const char *const first[] = {
 		"", "  Example Machine", "  zedBSD 1.0", "  Example CPU", "  Memory 16 GB", "  Ethernet 00:11:22:33:44:55", "",
-		"Boot device: disk0:2  File and args: /boot/vmunix login=graphical", "Press Return for the menu.", ".....",
+		"Boot device: disk0:2  File and args: /boot/vmunix login=graphical", "Evaluating: boot", "",
 	};
 	static const char *const banner[] = { "", "  Example Machine", "  zedBSD 1.0", "  Example CPU" };
 	unsigned index;
@@ -3305,7 +3305,7 @@ test_cli(void)
 	zbl_menu_console_size(&menu, 80, 34);
 	expect_text("cli", view_text(),
 		    "\n  Example Machine\n  zedBSD 1.0\n  Example CPU\n  Memory 16 GB\n  Ethernet 00:11:22:33:44:55\n\n"
-		    "Boot device: disk0:2  File and args: /boot/vmunix login=graphical\nPress Return for the menu.\n.....\n"
+		    "Boot device: disk0:2  File and args: /boot/vmunix login=graphical\nEvaluating: boot\n\n"
 		    "ok \n");
 	for (index = 0; index < 34; index++) {
 		view = view_row(index);
@@ -3322,7 +3322,7 @@ test_cli(void)
 	expect(strstr(view_text(), "ok help help\n") != NULL, "kept");
 	zbl_menu_console_size(&menu, 80, 30);
 	expect(strstr(view_text(), "ok help help\n") == NULL, "started again");
-	expect(strstr(view_text(), "Press Return") != NULL, "with the first screen");
+	expect(strstr(view_text(), "Evaluating") != NULL, "with the first screen");
 
 	/* Escape goes back and the rows and the typed line stay. */
 	zbl_menu_console_size(&menu, 80, 34);
@@ -3393,7 +3393,8 @@ test_cli(void)
 	add_example();
 	start();
 	open_prompt();
-	expect(strstr(view_text(), "zedBSD starts in 60 seconds unless a key is pressed.\nok \n") != NULL, "the seconds");
+	expect(strstr(view_text(), "zedBSD starts in") == NULL, "the seconds are not written out");
+	expect_text("the prompt", bottom_row(), "ok ");
 	for (index = 0; index < 59; index++)
 		expect(zbl_menu_second(&menu) != ZBL_MENU_BOOT, "not yet");
 	expect(zbl_menu_second(&menu) == ZBL_MENU_BOOT, "the sixtieth");
@@ -3414,43 +3415,25 @@ test_cli(void)
 		expect(zbl_menu_second(&menu) == ZBL_MENU_NONE, "nor back again");
 }
 
-/* The line about menu and help above the first prompt: once, and folded on a narrow screen. */
+/*
+ * The command line starts with the first screen's rows: the line of what is
+ * started, an empty row and the prompt, nothing else written between.
+ */
 static void
-test_cli_hint(void)
+test_cli_first_rows(void)
 {
-	static const char one_row[] = "zedBSD starts in 60 seconds unless a key is pressed.\n"
-				      "Type \"menu\" for the boot menu, \"help\" for the commands.\nok \n";
-	static const char two_rows[] = "Type \"menu\" for the boot menu,\n\"help\" for the commands.\nok \n";
+	static const char under_the_line[] = "Boot device: disk0  File and args:\n\nok \n";
 
 	machine_reset(PARTITION_CFG);
 	add_example();
 	start();
-	expect(zbl_menu_open_cli(&menu) == ZBL_MENU_LIST, "the disk is read first");
-	zbl_menu_console_hint(&menu);
-	zbl_menu_listed(&menu, 1);
-	zbl_menu_console_size(&menu, 80, 34);
-	expect(strstr(view_text(), one_row) != NULL, "under the seconds, above the prompt");
-
-	/* Leaving the command line and coming back does not say it again. */
-	press(ZBL_MENU_KEY_ESCAPE);
-	open_cli();
-	zbl_menu_console_size(&menu, 80, 34);
-	expect(strstr(view_text(), one_row) != NULL, "kept as it was");
-	zbl_menu_console_size(&menu, 80, 30);
-	expect(strstr(view_text(), "for the boot menu") == NULL, "not said on a new screen");
-
-	/* A screen of 53 columns folds it. */
-	start();
-	(void)zbl_menu_open_cli(&menu);
-	zbl_menu_console_hint(&menu);
-	zbl_menu_listed(&menu, 1);
-	zbl_menu_console_size(&menu, 53, 21);
-	expect(strstr(view_text(), two_rows) != NULL, "two rows");
-
-	/* Without asking for it the command line says nothing of it. */
-	start();
+	memset(&start_rows, 0, sizeof(start_rows));
+	snprintf(start_rows.lines[0], sizeof(start_rows.lines[0]), "%s", "Boot device: disk0  File and args:");
+	start_rows.count = 2;
 	open_prompt();
-	expect(strstr(view_text(), "for the boot menu") == NULL, "not asked");
+	expect(strcmp(view_text(), under_the_line) == 0, "an empty row, then the prompt");
+	expect(strstr(view_text(), "menu") == NULL, "no hint of the menu");
+	rows_make();
 }
 
 /* help, words, printenv, setenv, unsetenv, set-default, set-defaults, before, save and banner. */
