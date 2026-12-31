@@ -3739,6 +3739,8 @@ emit_path_offsets(
 	old = path->offset_count;
 	if (old == 0U)
 		old = 1U;
+
+	/* A stage has no more samplers than this (the link refuses them first). */
 	if (length > EMIT_SAMPLER_CHOICES / old)
 		glsl_give_up(state->module->arena, "more than 16 samplers");
 	count = old * length;
@@ -3746,6 +3748,7 @@ emit_path_offsets(
 	/* Each earlier offset at each element of this array. */
 	offsets = glsl_alloc(state->module->arena, count * sizeof(*offsets));
 	for (outer = 0U; outer < old; outer++) {
+		/* The offset an earlier subscript reached (none at the first). */
 		before = 0U;
 		if (path->offset_count != 0U)
 			before = path->offsets[outer];
@@ -5213,6 +5216,8 @@ emit_sampler_choice(
 				operands[0] = path->indices[path->index_count - 1U];
 				operands[1] = emit_uint(state, index);
 				same = glsl_emit_op(state, SPV_OP_I_EQUAL, glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_BOOL)), operands, 2U);
+
+				/* Both name it when both choose. */
 				if (condition == 0U) {
 					condition = same;
 				} else {
