@@ -15,11 +15,16 @@
 #include "paint/paint.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+static const struct layout_box *transition_node_box(const struct layout_box *box, const struct dom_node *node, int depth);
+static void transition_matrix_move(double *matrix, double x, double y);
+static void transition_matrix_paint(double *matrix, const struct layout_paint_map *paint);
+static void transition_matrix_apply(double *matrix, const double *step);
 static int transition_collect(const struct layout_tree *tree, const struct layout_box *box, struct layout_transition *transition, int old_state, int depth);
 static struct layout_transition_name *transition_add(struct layout_transition *transition, struct vm_string *name);
 static void transition_rect(const struct layout_box *box, struct layout_rect *rect);
@@ -294,24 +299,194 @@ layout_transition_box_rect(
 	return 1;
 }
 
-/* A named box's border box in the viewport the tree was laid out at (the groups of the transition are in it, and stay with it); 0 when it has none. */
+/*
+ * Maps a named box's border box, as it is painted without its own transform, from its top left (CSS px) to the
+ * viewport the tree was laid out at: through its own transform with its parent's perspective, those of everything
+ * above it, and the page's scroll (the groups of the transition are in the viewport, and stay with it).  The map
+ * is 3 by 3 in row order, its last row 0 0 1 but for a perspective.  size gets the border box's width and height,
+ * at no place.  Returns 0 when the box has no rectangle.
+ */
 int
-layout_transition_view_rect(
+layout_transition_map(
 	const struct layout_tree *tree,
 	const struct layout_box *box,
-	struct layout_rect *rect)
+	double map[9],
+	struct layout_rect *size)
 {
+	const struct layout_box *up;
+	struct layout_paint_map paint;
+	struct layout_rect rect;
+	double step[9];
 	int found;
+	int mapped;
+	int index;
 
-	/* Where it is in the document. */
-	found = layout_transition_box_rect(box, rect);
+	/* Where the layout put it, which its own translation is in already. */
+	found = layout_transition_box_rect(box, &rect);
 	if (!found)
 		return 0;
+	transition_matrix_move(map, (double)layout_to_px(rect.x), (double)layout_to_px(rect.y));
 
-	/* Found: from the corner the page is scrolled to. */
-	rect->x -= tree->scroll_x;
-	rect->y -= tree->scroll_y;
+	/* Each map the painting applies to it, the nearest first. */
+	for (up = box; up != NULL; up = layout_map_above(up)) {
+		mapped = layout_paint_map(up, &paint);
+		if (!mapped)
+			continue;
+		transition_matrix_paint(step, &paint);
+		transition_matrix_apply(map, step);
+	}
+
+	/* From the corner the page is scrolled to. */
+	transition_matrix_move(step, -(double)layout_to_px(tree->scroll_x), -(double)layout_to_px(tree->scroll_y));
+	transition_matrix_apply(map, step);
+
+	/* The last element is 1 where there is one to divide by (a map that presses the box to nothing is kept as it is). */
+	if (fabs(map[8]) > 1e-9 && map[8] != 1.0) {
+		double scale;
+
+		scale = map[8];
+		for (index = 0; index < 9; index++)
+			map[index] /= scale;
+	}
+
+	/* The size alone. */
+	size->x = 0;
+	size->y = 0;
+	size->width = rect.width;
+	size->height = rect.height;
+
+	/* Succeeded: the box is mapped. */
 	return 1;
+}
+
+/* Tells whether a node is one a transition captured, in either state. */
+int
+layout_transition_captured(
+	const struct layout_transition *transition,
+	const struct dom_node *node)
+{
+	size_t index;
+
+	/* Each name's two elements. */
+	if (node == NULL)
+		return 0;
+	for (index = 0; index < transition->count; index++) {
+		if (transition->names[index].old_node == node || transition->names[index].new_node == node)
+			return 1;
+	}
+
+	/* None is it. */
+	return 0;
+}
+
+/*
+ * The box a name's new image shows: the box that has the name now, or the captured element's once it has the name
+ * no longer (NULL: none).
+ */
+const struct layout_box *
+layout_transition_live_box(
+	const struct layout_transition *transition,
+	const struct layout_box *root,
+	const struct layout_transition_name *entry)
+{
+	const struct layout_box *box;
+
+	box = layout_transition_box(transition, root, entry->name, 0);
+	if (box == NULL && entry->new_node != NULL)
+		box = transition_node_box(root, entry->new_node, 0);
+	return box;
+}
+
+/* Finds the box of an element below a box (itself included; NULL: none). */
+static const struct layout_box *
+transition_node_box(
+	const struct layout_box *box,
+	const struct dom_node *node,
+	int depth)
+{
+	const struct layout_box *child;
+	const struct layout_box *found;
+
+	/* The transition's own boxes are none of the page's. */
+	if (depth > LAYOUT_DEPTH_MAX || box->vt_tree)
+		return NULL;
+	if (box->node == node && box->node_element && box->pseudo == CSS_PSEUDO_ELEMENT_NONE)
+		return box;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		found = transition_node_box(child, node, depth + 1);
+		if (found != NULL)
+			return found;
+	}
+	return NULL;
+}
+
+/* Makes a 3 by 3 matrix that moves. */
+static void
+transition_matrix_move(
+	double *matrix,
+	double x,
+	double y)
+{
+	int index;
+
+	for (index = 0; index < 9; index++)
+		matrix[index] = index % 4 == 0 ? 1.0 : 0.0;
+	matrix[2] = x;
+	matrix[5] = y;
+}
+
+/*
+ * Makes the 3 by 3 matrix, over document coordinates in CSS px, of a map the painting applies about its origin in
+ * layout units.
+ */
+static void
+transition_matrix_paint(
+	double *matrix,
+	const struct layout_paint_map *paint)
+{
+	double unit;
+	double x;
+	double y;
+	int row;
+
+	/* About the origin's place, in px: the moves shrink to px and the divisions are per px. */
+	unit = (double)LAYOUT_UNIT;
+	x = (double)paint->origin_x / unit;
+	y = (double)paint->origin_y / unit;
+	matrix[0] = (double)paint->a;
+	matrix[1] = (double)paint->c;
+	matrix[2] = (double)paint->e / unit;
+	matrix[3] = (double)paint->b;
+	matrix[4] = (double)paint->d;
+	matrix[5] = (double)paint->f / unit;
+	matrix[6] = (double)paint->g * unit;
+	matrix[7] = (double)paint->h * unit;
+	matrix[8] = 1.0;
+
+	/* Move there after the map, and back before it. */
+	for (row = 0; row < 3; row++) {
+		matrix[row] += x * matrix[6 + row];
+		matrix[3 + row] += y * matrix[6 + row];
+	}
+	for (row = 0; row < 3; row++)
+		matrix[row * 3 + 2] -= x * matrix[row * 3] + y * matrix[row * 3 + 1];
+}
+
+/* Applies a step after a matrix: the product with the step on the left, into the matrix. */
+static void
+transition_matrix_apply(
+	double *matrix,
+	const double *step)
+{
+	double product[9];
+	int column;
+	int row;
+
+	for (row = 0; row < 3; row++) {
+		for (column = 0; column < 3; column++)
+			product[row * 3 + column] = step[row * 3] * matrix[column] + step[row * 3 + 1] * matrix[3 + column] + step[row * 3 + 2] * matrix[6 + column];
+	}
+	memcpy(matrix, product, sizeof(product));
 }
 
 /*
@@ -330,6 +505,7 @@ transition_collect(
 	struct layout_transition_name *entry;
 	struct layout_rect rect;
 	struct vm_string *name;
+	double map[9];
 	int error;
 
 	if (depth > LAYOUT_DEPTH_MAX)
@@ -337,11 +513,12 @@ transition_collect(
 	if (box->vt_tree)
 		return 0;
 	if (layout_transition_named(box) && box->style->display != CSS_DISPLAY_NONE && !box->fragmented &&
-	    layout_transition_view_rect(tree, box, &rect)) {
+	    layout_transition_map(tree, box, map, &rect)) {
 		name = layout_transition_name_of(transition, box);
 		entry = layout_transition_find(transition, name);
 		if (box->parent == NULL) {
 			/* The root is the whole viewport. */
+			transition_matrix_move(map, 0.0, 0.0);
 			rect.x = 0;
 			rect.y = 0;
 			rect.width = tree->viewport_width;
@@ -356,6 +533,8 @@ transition_collect(
 			entry->has_old = 1;
 			entry->is_root = box->parent == NULL;
 			entry->old_rect = rect;
+			memcpy(entry->old_map, map, sizeof(map));
+			entry->old_node = box->node_element && box->pseudo == CSS_PSEUDO_ELEMENT_NONE && box->parent != NULL ? box->node : NULL;
 			entry->classes = box->style->view_transition_class;
 		} else {
 			if (entry != NULL && entry->has_new)
@@ -368,6 +547,8 @@ transition_collect(
 			entry->has_new = 1;
 			entry->new_is_root = box->parent == NULL;
 			entry->new_rect = rect;
+			memcpy(entry->new_map, map, sizeof(map));
+			entry->new_node = box->node_element && box->pseudo == CSS_PSEUDO_ELEMENT_NONE && box->parent != NULL ? box->node : NULL;
 			entry->classes = box->style->view_transition_class;
 		}
 	}
@@ -396,8 +577,10 @@ layout_transition_measure(
 	if (tree->root == NULL)
 		return EINVAL;
 	if (!old_state) {
-		for (index = 0; index < transition->count; index++)
+		for (index = 0; index < transition->count; index++) {
 			transition->names[index].has_new = 0;
+			transition->names[index].new_node = NULL;
+		}
 	}
 	error = transition_collect(tree, tree->root, transition, old_state, 0);
 	if (error != 0)

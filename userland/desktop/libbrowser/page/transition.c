@@ -14,6 +14,7 @@
 #include "page/page.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,7 +46,9 @@ static int transition_look_read(struct bind_window *window, struct dom_element *
 static int transition_text_utf8(const struct wb_units *units, char **text);
 static int transition_rules_ascii(struct wb_units *out, const char *text);
 static int transition_rules_selector(struct wb_units *out, const char *kind, const struct vm_string *name);
-static int transition_rules_place(struct wb_units *out, const struct layout_rect *rect);
+static int transition_rules_place(struct wb_units *out, const struct layout_rect *rect, const double *map);
+static int transition_map_moves(const double *map);
+static int transition_map_differs(const double *map, const double *other);
 static int transition_rules_name(struct wb_units *out, const struct layout_transition_name *entry);
 static int transition_pseudo_work(void *argument);
 static int transition_highlight_work(void *argument);
@@ -301,6 +304,7 @@ page_view_transition_follow(
 	struct layout_transition_name *entry;
 	const struct layout_box *box;
 	struct layout_rect rect;
+	double map[9];
 	size_t index;
 	int looked;
 	int changed;
@@ -317,17 +321,18 @@ page_view_transition_follow(
 		entry = &page->transition.names[index];
 		if (!entry->has_new || entry->new_is_root)
 			continue;
-		box = layout_transition_box(&page->transition, page->layout.root, entry->name, 0);
+		box = layout_transition_live_box(&page->transition, page->layout.root, entry);
 		if (box != NULL && box->fragmented && !page->transition_broken && page->window != NULL) {
 			page->transition_broken = 1;
 			bind_window_view_transition_break(page->window, 1);
 		}
-		if (box == NULL || box->fragmented || !layout_transition_view_rect(&page->layout, box, &rect))
+		if (box == NULL || box->fragmented || !layout_transition_map(&page->layout, box, map, &rect))
 			continue;
-		if (rect.x == entry->new_rect.x && rect.y == entry->new_rect.y &&
-		    rect.width == entry->new_rect.width && rect.height == entry->new_rect.height)
+		changed = transition_map_differs(map, entry->new_map);
+		if (!changed && rect.width == entry->new_rect.width && rect.height == entry->new_rect.height)
 			continue;
 		entry->new_rect = rect;
+		memcpy(entry->new_map, map, sizeof(map));
 		moved = 1;
 	}
 
@@ -428,6 +433,7 @@ page_view_transition_rules(
 {
 	const struct layout_transition_name *entry;
 	const struct layout_rect *rect;
+	const double *map;
 	struct wb_units out;
 	uint16_t *units;
 	size_t index;
@@ -443,10 +449,16 @@ page_view_transition_rules(
 
 		/* The group, at the size and place of the new state (or of the old one with no new), with the captured properties. */
 		rect = entry->has_new ? &entry->new_rect : &entry->old_rect;
+		map = entry->has_new ? entry->new_map : entry->old_map;
 		error = transition_rules_selector(&out, "group", entry->name);
 		if (error == 0)
-			error = transition_rules_place(&out, rect);
-		/* A translation alone, so the group keeps the initial transform-origin, which an author's transform turns about. */
+			error = transition_rules_place(&out, rect, map);
+		/*
+		 * A matrix of more than a move is about the top left.  With moves alone, the group keeps the initial
+		 * transform-origin, which an author's transform turns about.
+		 */
+		if (error == 0 && ((entry->has_old && !transition_map_moves(entry->old_map)) || (entry->has_new && !transition_map_moves(entry->new_map))))
+			error = transition_rules_ascii(&out, " transform-origin: 0 0;");
 		if (error == 0)
 			error = transition_rules_ascii(&out, " ");
 		if (error == 0 && entry->look != NULL)
@@ -581,7 +593,7 @@ page_view_transition_keyframes(
 		return ENOENT;
 
 	/* From the old state, to the new one (backdrop-filter is the last of the captured declarations). */
-	error = transition_rules_place(units, &entry->old_rect);
+	error = transition_rules_place(units, &entry->old_rect, entry->old_map);
 	if (error == 0)
 		error = transition_rules_ascii(units, " backdrop-filter: ");
 	if (error == 0)
@@ -589,7 +601,7 @@ page_view_transition_keyframes(
 	if (error == 0)
 		error = transition_rules_ascii(units, "\n");
 	if (error == 0)
-		error = transition_rules_place(units, &entry->new_rect);
+		error = transition_rules_place(units, &entry->new_rect, entry->new_map);
 	backdrop = entry->look != NULL ? strstr(entry->look, "backdrop-filter: ") : NULL;
 	if (error == 0 && backdrop != NULL)
 		error = transition_rules_ascii(units, " ");
@@ -701,19 +713,60 @@ transition_rules_selector(
 	return error;
 }
 
-/* Appends the declarations of a group's size and place. */
+/* Appends the declarations of a group's size and place: the matrix that puts its border box where it is seen. */
 static int
 transition_rules_place(
 	struct wb_units *out,
-	const struct layout_rect *rect)
+	const struct layout_rect *rect,
+	const double *map)
 {
-	char text[192];
+	char text[512];
+	double m[9];
+	int index;
 	int error;
 
-	(void)snprintf(text, sizeof(text), "width: %.9gpx; height: %.9gpx; transform: matrix(1, 0, 0, 1, %.9g, %.9g);",
-	    (double)layout_to_px(rect->width), (double)layout_to_px(rect->height), (double)layout_to_px(rect->x), (double)layout_to_px(rect->y));
+	/* Roundings of the arithmetic are none. */
+	for (index = 0; index < 9; index++)
+		m[index] = fabs(map[index]) < 1e-7 ? 0.0 : map[index];
+
+	/* A move or a matrix in the plane is matrix(); a perspective needs matrix3d(), flat in depth. */
+	if (transition_map_moves(map)) {
+		(void)snprintf(text, sizeof(text), "width: %.9gpx; height: %.9gpx; transform: matrix(1, 0, 0, 1, %.9g, %.9g);",
+		    (double)layout_to_px(rect->width), (double)layout_to_px(rect->height), m[2], m[5]);
+	} else if (m[6] == 0.0 && m[7] == 0.0) {
+		(void)snprintf(text, sizeof(text), "width: %.9gpx; height: %.9gpx; transform: matrix(%.9g, %.9g, %.9g, %.9g, %.9g, %.9g);",
+		    (double)layout_to_px(rect->width), (double)layout_to_px(rect->height), m[0], m[3], m[1], m[4], m[2], m[5]);
+	} else {
+		(void)snprintf(text, sizeof(text),
+		    "width: %.9gpx; height: %.9gpx; transform: matrix3d(%.9g, %.9g, 0, %.9g, %.9g, %.9g, 0, %.9g, 0, 0, 1, 0, %.9g, %.9g, 0, %.9g);",
+		    (double)layout_to_px(rect->width), (double)layout_to_px(rect->height), m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]);
+	}
 	error = transition_rules_ascii(out, text);
 	return error;
+}
+
+/* Tells whether a map only moves. */
+static int
+transition_map_moves(
+	const double *map)
+{
+	return fabs(map[0] - 1.0) < 1e-6 && fabs(map[4] - 1.0) < 1e-6 && fabs(map[8] - 1.0) < 1e-6 &&
+	    fabs(map[1]) < 1e-6 && fabs(map[3]) < 1e-6 && fabs(map[6]) < 1e-9 && fabs(map[7]) < 1e-9;
+}
+
+/* Tells whether two maps put a box apart: a move of more than a layout unit, or any other change past a rounding. */
+static int
+transition_map_differs(
+	const double *map,
+	const double *other)
+{
+	int index;
+
+	for (index = 0; index < 9; index++) {
+		if (fabs(map[index] - other[index]) > (index == 2 || index == 5 ? 1.0 / LAYOUT_UNIT : 1e-6))
+			return 1;
+	}
+	return 0;
 }
 
 /* Appends the rules of a name with both states: the group's animation from the old one, and the images' blending and isolation. */
@@ -752,7 +805,7 @@ transition_rules_name(
 	if (error == 0)
 		error = transition_rules_ascii(out, " { from { ");
 	if (error == 0)
-		error = transition_rules_place(out, &entry->old_rect);
+		error = transition_rules_place(out, &entry->old_rect, entry->old_map);
 	if (error == 0)
 		error = transition_rules_ascii(out, " backdrop-filter: ");
 	if (error == 0)
