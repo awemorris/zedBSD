@@ -314,8 +314,10 @@ opus_packet_signaled(
 	end = size - padding;
 
 	/* Frames of different lengths: all the lengths but the last are written. */
-	if ((frames & 0x80U) != 0U)
-		return opus_packet_lengths(data, position, end, count, packet);
+	if ((frames & 0x80U) != 0U) {
+		error = opus_packet_lengths(data, position, end, count, packet);
+		return error;
+	}
 
 	/* Frames of one length divide what is left. */
 	if (((end - position) % count) != 0U)

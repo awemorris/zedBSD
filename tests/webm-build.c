@@ -34,12 +34,16 @@ put_bytes(
 		grown = realloc(buffer->data, buffer->room);
 		if (grown == NULL)
 			exit(2);
+
+		/* Takes the larger room. */
 		buffer->data = grown;
 	}
 
 	/* The bytes. */
 	if (size != 0U)
 		memcpy(buffer->data + buffer->length, data, size);
+
+	/* Counts them. */
 	buffer->length += size;
 }
 
@@ -188,6 +192,8 @@ webm_open_cluster(
 		put_number(&webm->clusters, 0x00ffffffffffffffULL, 7U);
 	else
 		put_number(&webm->clusters, 0U, 7U);
+
+	/* The cluster's time. */
 	put_uint(&webm->clusters, ID_TIMECODE, time);
 	webm_size(webm);
 }
@@ -303,8 +309,12 @@ webm_group(
 	/* Its duration and reference. */
 	if (duration >= 0)
 		put_uint(&group, ID_BLOCKDURATION, (uint64_t)duration);
+
+	/* A reference makes it no keyframe. */
 	if (referenced)
 		put_uint(&group, ID_REFERENCE, 1U);
+
+	/* Appends the group to the cluster. */
 	webm_child(webm, ID_BLOCKGROUP, group.data, group.length);
 	buffer_free(&body);
 	buffer_free(&group);
@@ -388,8 +398,12 @@ webm_entry(
 	/* The times' settings. */
 	if (track->delay_ns != 0U)
 		put_uint(&body, ID_DELAY, track->delay_ns);
+
+	/* How much the decoder needs after a jump. */
 	if (track->preroll_ns != 0U)
 		put_uint(&body, ID_PREROLL, track->preroll_ns);
+
+	/* A frame's length. */
 	if (track->default_ns != 0U)
 		put_uint(&body, ID_DEFAULT, track->default_ns);
 
@@ -419,8 +433,12 @@ webm_entry(
 		put_uint(&video, ID_HEIGHT, 64U);
 		if (track->has_matrix)
 			put_uint(&colour, ID_MATRIX, track->matrix);
+
+		/* The range. */
 		if (track->has_range)
 			put_uint(&colour, ID_RANGE, track->range);
+
+		/* The colour, within the video settings. */
 		put_element(&video, ID_COLOUR, colour.data, colour.length);
 		put_element(&body, ID_VIDEO, video.data, video.length);
 		buffer_free(&video);
@@ -468,11 +486,15 @@ webm_build(
 		memcpy(&bits, &webm->duration, sizeof(bits));
 		put_uint(&info, ID_DURATION, bits);
 	}
+
+	/* The Info, complete. */
 	put_element(&head, ID_INFO, info.data, info.length);
 
 	/* The tracks. */
 	for (t = 0; t < webm->track_count; t++)
 		webm_entry(&webm->tracks[t], &tracks);
+
+	/* The Tracks, complete. */
 	put_element(&head, ID_TRACKS, tracks.data, tracks.length);
 
 	/* The cues: their length does not depend on the offsets, so a first pass finds it. */
@@ -499,6 +521,8 @@ webm_build(
 	put_bytes(&segment, head.data, head.length);
 	if (webm->cues)
 		put_element(&segment, ID_CUES, cues.data, cues.length);
+
+	/* The clusters. */
 	put_bytes(&segment, webm->clusters.data, webm->clusters.length);
 	if (webm->unknown_segment) {
 		put_number(file, ID_SEGMENT, 4U);

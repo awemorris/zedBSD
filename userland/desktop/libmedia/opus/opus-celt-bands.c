@@ -447,6 +447,7 @@ opus_celt_count(
 	unsigned bins,
 	unsigned pulses)
 {
+	/* The row of this number of bins, at this number of pulses. */
 	return opus_celt_counts[opus_celt_count_start[bins] + pulses];
 }
 
