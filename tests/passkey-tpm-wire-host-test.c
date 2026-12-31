@@ -7,8 +7,8 @@
 
 /*
  * Host test of passkey-tpm's pure parts (userland/base/passkey-tpm/wire.c):
- * the value made from a PIN, the account's line, the reasons' words, and the
- * three requests of passkey-tpm in passkey's parser.  The expected bytes are
+ * the value made from a PIN, the account's line, the helper's records, the
+ * reasons' words, and the three requests of passkey-tpm in passkey's parser.  The expected bytes are
  * worked out from the description of the formats, not from the code under
  * test.  No file and no chip is used.
  */
@@ -55,6 +55,16 @@ static void test_secret(void);
 static void test_line_write(void);
 static void test_line_read(void);
 static void test_line_refusals(void);
+static void test_full_record(struct tpm_record *record);
+static void test_kind_record(const struct tpm_record *full, unsigned kind, struct tpm_record *record);
+static void test_same_record(const struct tpm_record *left, const struct tpm_record *right, const char *what);
+static void test_unwritable(const struct tpm_record *record, const char *what);
+static void test_unreadable(const uint8_t *bytes, const char *what);
+static void test_record_round(void);
+static void test_record_places(void);
+static void test_record_write_refusals(void);
+static void test_record_read_refusals(void);
+static void test_record_unused_bytes(void);
 static void test_words(void);
 static void test_requests(void);
 static void test_request(const char *text, int operation, int parsed, const char *what);
@@ -71,6 +81,11 @@ main(
 	test_line_write();
 	test_line_read();
 	test_line_refusals();
+	test_record_round();
+	test_record_places();
+	test_record_write_refusals();
+	test_record_read_refusals();
+	test_record_unused_bytes();
 	test_words();
 	test_requests();
 
@@ -501,6 +516,409 @@ test_line_refusals(
 	/* Dates too long or empty. */
 	test_refused_field(8U, "1234567890123456", "a date of 16 characters is refused");
 	test_refused_field(8U, "", "an empty date is refused");
+}
+
+/* Fills a record with a value in every field, so that a field a kind does not use would show. */
+static void
+test_full_record(
+	struct tpm_record *record)
+{
+	/* Every field, each with bytes of its own. */
+	memset(record, 0, sizeof(*record));
+	memset(record->parent, 0x11, sizeof(record->parent));
+	memset(record->signature.r, 0x22, sizeof(record->signature.r));
+	memset(record->signature.s, 0x33, sizeof(record->signature.s));
+	memset(record->public_part, 0x44, 90U);
+	record->public_size = 90U;
+	memset(record->private_part, 0x55, 200U);
+	record->private_size = 200U;
+	record->lockout.tries = 0x01020304U;
+	record->lockout.max = 0x05060708U;
+	record->lockout.interval = 0x090a0b0cU;
+	record->lockout.owner_auth = 1;
+	record->lockout.lockout_auth = 0;
+	record->lockout.owner_enabled = 1;
+}
+
+/* Builds the record that a kind keeps of a full one, from the table of the layout. */
+static void
+test_kind_record(
+	const struct tpm_record *full,
+	unsigned kind,
+	struct tpm_record *record)
+{
+	/* The kind, and a reason for a failure only. */
+	memset(record, 0, sizeof(*record));
+	record->kind = kind;
+	if (kind == TPM_RECORD_FAIL)
+		record->reason = TPM_REASON_BUSY;
+
+	/* The fields of the kind. */
+	if (kind == TPM_RECORD_PARENT)
+		memcpy(record->parent, full->parent, sizeof(record->parent));
+	if (kind == TPM_RECORD_MADE || kind == TPM_RECORD_SIGNED)
+		record->signature = full->signature;
+	if (kind == TPM_RECORD_MADE) {
+		memcpy(record->public_part, full->public_part, sizeof(record->public_part));
+		record->public_size = full->public_size;
+		memcpy(record->private_part, full->private_part, sizeof(record->private_part));
+		record->private_size = full->private_size;
+	}
+	if (kind == TPM_RECORD_STATE)
+		record->lockout = full->lockout;
+}
+
+/* Checks that two records have the same value in every field. */
+static void
+test_same_record(
+	const struct tpm_record *left,
+	const struct tpm_record *right,
+	const char *what)
+{
+	int same;
+
+	/* The kind and the reason. */
+	test_check(left->kind == right->kind, what);
+	test_check(left->reason == right->reason, what);
+
+	/* The digest and the signature. */
+	same = memcmp(left->parent, right->parent, sizeof(left->parent));
+	test_check(same == 0, what);
+	same = memcmp(left->signature.r, right->signature.r, sizeof(left->signature.r));
+	test_check(same == 0, what);
+	same = memcmp(left->signature.s, right->signature.s, sizeof(left->signature.s));
+	test_check(same == 0, what);
+
+	/* The two parts of a key. */
+	test_check(left->public_size == right->public_size, what);
+	same = memcmp(left->public_part, right->public_part, sizeof(left->public_part));
+	test_check(same == 0, what);
+	test_check(left->private_size == right->private_size, what);
+	same = memcmp(left->private_part, right->private_part, sizeof(left->private_part));
+	test_check(same == 0, what);
+
+	/* The count of tries and the settings. */
+	test_check(left->lockout.tries == right->lockout.tries, what);
+	test_check(left->lockout.max == right->lockout.max, what);
+	test_check(left->lockout.interval == right->lockout.interval, what);
+	test_check(left->lockout.owner_auth == right->lockout.owner_auth, what);
+	test_check(left->lockout.lockout_auth == right->lockout.lockout_auth, what);
+	test_check(left->lockout.owner_enabled == right->lockout.owner_enabled, what);
+}
+
+/* Expects a record not to be written, and no byte of it to stay. */
+static void
+test_unwritable(
+	const struct tpm_record *record,
+	const char *what)
+{
+	static const uint8_t zeros[TPM_RECORD_SIZE];
+	uint8_t bytes[TPM_RECORD_SIZE];
+	int error;
+	int same;
+
+	/* Bytes that any leftover would show in. */
+	memset(bytes, 0xa5, sizeof(bytes));
+	error = tpm_record_write(record, bytes);
+	test_check(error == EINVAL, what);
+	same = memcmp(bytes, zeros, sizeof(bytes));
+	test_check(same == 0, what);
+}
+
+/* Expects bytes not to read, and the record to be all zeros. */
+static void
+test_unreadable(
+	const uint8_t *bytes,
+	const char *what)
+{
+	struct tpm_record record;
+	struct tpm_record zeros;
+	int error;
+	int same;
+
+	/* A record that any leftover would show in. */
+	memset(&record, 0xa5, sizeof(record));
+	memset(&zeros, 0, sizeof(zeros));
+	error = tpm_record_read(bytes, &record);
+	test_check(error == EINVAL, what);
+	same = memcmp(&record, &zeros, sizeof(record));
+	test_check(same == 0, what);
+}
+
+/* Every kind written and read back, from a record with a value in every field. */
+static void
+test_record_round(
+	void)
+{
+	struct tpm_record full;
+	struct tpm_record written;
+	struct tpm_record expected;
+	struct tpm_record read_back;
+	uint8_t bytes[TPM_RECORD_SIZE];
+	unsigned kind;
+	int error;
+
+	test_full_record(&full);
+
+	/* The seven kinds, each with all the other fields filled too. */
+	for (kind = TPM_RECORD_PARENT; kind <= TPM_RECORD_SIGNING; kind++) {
+		written = full;
+		written.kind = kind;
+		if (kind == TPM_RECORD_FAIL)
+			written.reason = TPM_REASON_BUSY;
+		error = tpm_record_write(&written, bytes);
+		test_check(error == 0, "a record is written");
+		memset(&read_back, 0xa5, sizeof(read_back));
+		error = tpm_record_read(bytes, &read_back);
+		test_check(error == 0, "a written record reads");
+		test_kind_record(&full, kind, &expected);
+		test_same_record(&read_back, &expected, "the fields of the kind alone come back");
+	}
+
+	/* The largest parts of a key, and the largest reason. */
+	test_full_record(&full);
+	full.kind = TPM_RECORD_MADE;
+	memset(full.public_part, 0x66, sizeof(full.public_part));
+	full.public_size = TPM2_PUBLIC_MAX;
+	memset(full.private_part, 0x77, sizeof(full.private_part));
+	full.private_size = TPM2_PRIVATE_MAX;
+	error = tpm_record_write(&full, bytes);
+	test_check(error == 0, "the largest parts are written");
+	error = tpm_record_read(bytes, &read_back);
+	test_check(error == 0, "the largest parts read");
+	test_check(read_back.public_size == TPM2_PUBLIC_MAX, "the largest public part's size");
+	test_check(read_back.private_size == TPM2_PRIVATE_MAX, "the largest private part's size");
+	memset(&written, 0, sizeof(written));
+	written.kind = TPM_RECORD_FAIL;
+	written.reason = TPM_REASON_MAX;
+	error = tpm_record_write(&written, bytes);
+	test_check(error == 0, "the largest reason is written");
+	error = tpm_record_read(bytes, &read_back);
+	test_check(error == 0, "the largest reason reads");
+	test_check(read_back.reason == TPM_REASON_MAX, "the largest reason");
+}
+
+/* The bytes of records, at the places of the layout and big endian. */
+static void
+test_record_places(
+	void)
+{
+	struct tpm_record record;
+	uint8_t expected[TPM_RECORD_SIZE];
+	uint8_t bytes[TPM_RECORD_SIZE];
+	int error;
+	int same;
+
+	/* A failure with the reason busy: version, kind, reason, zero, and nothing else. */
+	test_full_record(&record);
+	record.kind = TPM_RECORD_FAIL;
+	record.reason = TPM_REASON_BUSY;
+	memset(expected, 0, sizeof(expected));
+	expected[0] = 0x01U;
+	expected[1] = 0x06U;
+	expected[2] = 0x0bU;
+	error = tpm_record_write(&record, bytes);
+	test_check(error == 0, "a failure is written");
+	same = memcmp(bytes, expected, sizeof(bytes));
+	test_check(same == 0, "the bytes of a failure");
+
+	/* The parent's digest. */
+	record.kind = TPM_RECORD_PARENT;
+	record.reason = TPM_REASON_NONE;
+	memset(expected, 0, sizeof(expected));
+	expected[0] = 0x01U;
+	expected[1] = 0x01U;
+	memset(expected + 4, 0x11, 32U);
+	error = tpm_record_write(&record, bytes);
+	test_check(error == 0, "a parent is written");
+	same = memcmp(bytes, expected, sizeof(bytes));
+	test_check(same == 0, "the bytes of a parent");
+
+	/* A key that was made: the signature, the two sizes and the two parts. */
+	record.kind = TPM_RECORD_MADE;
+	memset(expected, 0, sizeof(expected));
+	expected[0] = 0x01U;
+	expected[1] = 0x03U;
+	memset(expected + 36, 0x22, 32U);
+	memset(expected + 68, 0x33, 32U);
+	expected[124] = 0x00U;
+	expected[125] = 90U;
+	expected[126] = 0x00U;
+	expected[127] = 200U;
+	memset(expected + 128, 0x44, 90U);
+	memset(expected + 256, 0x55, 200U);
+	error = tpm_record_write(&record, bytes);
+	test_check(error == 0, "a made key is written");
+	same = memcmp(bytes, expected, sizeof(bytes));
+	test_check(same == 0, "the bytes of a made key");
+
+	/* The count of tries, and 1 for a setting that is any number but 0. */
+	record.kind = TPM_RECORD_STATE;
+	record.lockout.owner_auth = 5;
+	record.lockout.lockout_auth = 5;
+	record.lockout.owner_enabled = 5;
+	memset(expected, 0, sizeof(expected));
+	expected[0] = 0x01U;
+	expected[1] = 0x05U;
+	(void)test_hex("0102030405060708090a0b0c000000010000000100000001", expected + 100);
+	error = tpm_record_write(&record, bytes);
+	test_check(error == 0, "a state is written");
+	same = memcmp(bytes, expected, sizeof(bytes));
+	test_check(same == 0, "the bytes of a state");
+}
+
+/* Records that must not be written. */
+static void
+test_record_write_refusals(
+	void)
+{
+	struct tpm_record record;
+
+	/* A kind that is none. */
+	test_full_record(&record);
+	record.kind = 0U;
+	test_unwritable(&record, "kind 0 is not written");
+	record.kind = 8U;
+	test_unwritable(&record, "kind 8 is not written");
+
+	/* A failure without a reason or with one too large, and a reason where none may be. */
+	record.kind = TPM_RECORD_FAIL;
+	record.reason = 0;
+	test_unwritable(&record, "a failure without a reason is not written");
+	record.reason = 13;
+	test_unwritable(&record, "reason 13 is not written");
+	record.kind = TPM_RECORD_GO;
+	record.reason = TPM_REASON_BUSY;
+	test_unwritable(&record, "a go with a reason is not written");
+
+	/* A made key whose parts are empty or too large. */
+	record.kind = TPM_RECORD_MADE;
+	record.reason = TPM_REASON_NONE;
+	record.public_size = 0U;
+	test_unwritable(&record, "an empty public part is not written");
+	record.public_size = TPM2_PUBLIC_MAX + 1U;
+	test_unwritable(&record, "a public part too large is not written");
+	record.public_size = 90U;
+	record.private_size = 0U;
+	test_unwritable(&record, "an empty private part is not written");
+	record.private_size = TPM2_PRIVATE_MAX + 1U;
+	test_unwritable(&record, "a private part too large is not written");
+}
+
+/* Bytes that must not read because of their head, their sizes or their settings. */
+static void
+test_record_read_refusals(
+	void)
+{
+	struct tpm_record record;
+	uint8_t good[TPM_RECORD_SIZE];
+	uint8_t bytes[TPM_RECORD_SIZE];
+	size_t offset;
+	int error;
+
+	/* A go record that reads, to change one thing at a time. */
+	memset(&record, 0, sizeof(record));
+	record.kind = TPM_RECORD_GO;
+	error = tpm_record_write(&record, good);
+	test_check(error == 0, "a go record is written");
+
+	/* The version, the kind and the fourth byte. */
+	memcpy(bytes, good, sizeof(bytes));
+	bytes[0] = 0U;
+	test_unreadable(bytes, "version 0 does not read");
+	bytes[0] = 2U;
+	test_unreadable(bytes, "version 2 does not read");
+	memcpy(bytes, good, sizeof(bytes));
+	bytes[1] = 0U;
+	test_unreadable(bytes, "kind 0 does not read");
+	bytes[1] = 8U;
+	test_unreadable(bytes, "kind 8 does not read");
+	memcpy(bytes, good, sizeof(bytes));
+	bytes[3] = 1U;
+	test_unreadable(bytes, "a fourth byte does not read");
+
+	/* A failure without a reason or with one too large, and a reason where none may be. */
+	memcpy(bytes, good, sizeof(bytes));
+	bytes[1] = TPM_RECORD_FAIL;
+	test_unreadable(bytes, "a failure without a reason does not read");
+	bytes[2] = 13U;
+	test_unreadable(bytes, "reason 13 does not read");
+	memcpy(bytes, good, sizeof(bytes));
+	bytes[2] = TPM_REASON_BUSY;
+	test_unreadable(bytes, "a go with a reason does not read");
+
+	/* A made key whose sizes are 0 or too large: 129 and 513. */
+	test_full_record(&record);
+	record.kind = TPM_RECORD_MADE;
+	error = tpm_record_write(&record, good);
+	test_check(error == 0, "a made record is written");
+	memcpy(bytes, good, sizeof(bytes));
+	bytes[125] = 0U;
+	test_unreadable(bytes, "a public size of 0 does not read");
+	bytes[125] = 129U;
+	test_unreadable(bytes, "a public size of 129 does not read");
+	bytes[124] = 0xffU;
+	bytes[125] = 0xffU;
+	test_unreadable(bytes, "a public size of 65535 does not read");
+	memcpy(bytes, good, sizeof(bytes));
+	bytes[127] = 0U;
+	test_unreadable(bytes, "a private size of 0 does not read");
+	bytes[126] = 0x02U;
+	bytes[127] = 0x01U;
+	test_unreadable(bytes, "a private size of 513 does not read");
+	bytes[126] = 0xffU;
+	bytes[127] = 0xffU;
+	test_unreadable(bytes, "a private size of 65535 does not read");
+
+	/* The three settings are 0 or 1: their last bytes are at 115, 119 and 123. */
+	test_full_record(&record);
+	record.kind = TPM_RECORD_STATE;
+	error = tpm_record_write(&record, good);
+	test_check(error == 0, "a state record is written");
+	for (offset = 115U; offset <= 123U; offset += 4U) {
+		memcpy(bytes, good, sizeof(bytes));
+		bytes[offset] = 2U;
+		test_unreadable(bytes, "a setting of 2 does not read");
+		bytes[offset] = 0U;
+		bytes[offset - 3U] = 0x80U;
+		test_unreadable(bytes, "a large setting does not read");
+	}
+}
+
+/* A byte that the kind does not use must be 0. */
+static void
+test_record_unused_bytes(
+	void)
+{
+	static const size_t made_offsets[] = { 4U, 35U, 100U, 123U, 128U + 90U, 255U, 256U + 200U, 767U, 768U, 1023U };
+	struct tpm_record record;
+	uint8_t good[TPM_RECORD_SIZE];
+	uint8_t bytes[TPM_RECORD_SIZE];
+	size_t offset;
+	size_t index;
+	int error;
+
+	/* A go record uses nothing behind its head: every byte from the fourth on. */
+	memset(&record, 0, sizeof(record));
+	record.kind = TPM_RECORD_GO;
+	error = tpm_record_write(&record, good);
+	test_check(error == 0, "a go record is written");
+	for (offset = 2U; offset < TPM_RECORD_SIZE; offset++) {
+		memcpy(bytes, good, sizeof(bytes));
+		bytes[offset] = 1U;
+		test_unreadable(bytes, "a byte a go record does not use does not read");
+	}
+
+	/* A made record: the digest, the settings, behind each part's size and behind the last part. */
+	test_full_record(&record);
+	record.kind = TPM_RECORD_MADE;
+	error = tpm_record_write(&record, good);
+	test_check(error == 0, "a made record is written");
+	for (index = 0U; index < sizeof(made_offsets) / sizeof(made_offsets[0]); index++) {
+		memcpy(bytes, good, sizeof(bytes));
+		bytes[made_offsets[index]] = 1U;
+		test_unreadable(bytes, "a byte a made record does not use does not read");
+	}
 }
 
 /* The words of the reasons. */
