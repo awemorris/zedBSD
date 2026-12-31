@@ -14,6 +14,7 @@
 
 #include "wgsl/validate-internal.h"
 #include "wgsl/internal.h"
+#include "wgsl/uniform.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -39,7 +40,8 @@ static int (*const validate_steps[])(struct wgsl_validator *) = {
 	wgsl_entries_validate,
 	wgsl_uses_validate,
 	wgsl_memory_validate,
-	wgsl_handles_validate
+	wgsl_handles_validate,
+	wgsl_uniform_validate
 };
 
 /* The words that name the severities a diagnostic control may give. */

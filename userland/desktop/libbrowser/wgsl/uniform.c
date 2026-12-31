@@ -122,6 +122,9 @@ wgsl_uniform_release(
 	wb_vector_release(&run->summaries);
 	wb_vector_release(&run->parameters);
 	wb_vector_release(&run->sources);
+	wb_vector_release(&run->arrivals);
+	wb_vector_release(&run->closing);
+	wb_vector_release(&run->carried);
 	free(run->values);
 	free(run->paths);
 	free(run->merged);
@@ -340,6 +343,40 @@ wgsl_uniform_exits(
 	return 0;
 }
 
+/*
+ * Takes the severity the diagnostic attributes of a function, a block or a
+ * statement give the derivatives' rule, which holds until the caller puts back
+ * the one it had.  The attributes step has read them all, so none is refused.
+ */
+int
+wgsl_uniform_attributes(
+	struct wgsl_uniform_run *run,
+	uint32_t node)
+{
+	const struct wgsl_node *nodes;
+	enum wgsl_severity severity;
+	enum wgsl_rule rule;
+	uint32_t attribute;
+	uint32_t severity_word;
+	int status;
+
+	/* Each diagnostic attribute, of which at most one names the rule. */
+	nodes = run->validator->module->nodes;
+	for (attribute = nodes[node].attributes; attribute != 0U; attribute = nodes[attribute].next) {
+		if (nodes[attribute].detail != WGSL_ATTRIBUTE_DIAGNOSTIC)
+			continue;
+		severity_word = nodes[attribute].a;
+		status = wgsl_validate_control(run->validator, severity_word, nodes[severity_word].next, &severity, &rule);
+		if (status != 0)
+			return status;
+		if (rule == WGSL_RULE_DERIVATIVE_UNIFORMITY)
+			run->severity = (uint8_t)severity;
+	}
+
+	/* Succeeded: the severity of the thing holds. */
+	return 0;
+}
+
 /* Makes the arrays of a run, with one empty summary for each place. */
 static int
 uniform_prepare(
@@ -363,6 +400,9 @@ uniform_prepare(
 	wb_vector_init(&run->summaries, sizeof(struct wgsl_uniform_summary));
 	wb_vector_init(&run->parameters, sizeof(struct wgsl_uniform_parameter));
 	wb_vector_init(&run->sources, sizeof(struct wgsl_uniform_source));
+	wb_vector_init(&run->arrivals, sizeof(struct wgsl_uniform_arrival));
+	wb_vector_init(&run->closing, sizeof(struct wgsl_uniform_arrival));
+	wb_vector_init(&run->carried, sizeof(struct wgsl_uniform_carried));
 
 	/* The arrays by node of the tree. */
 	nodes = validator->module->node_count;
@@ -428,6 +468,7 @@ uniform_function(
 	uint32_t place)
 {
 	const struct wgsl_node *nodes;
+	struct wgsl_uniform_arrival none;
 	uint32_t function;
 	uint32_t body;
 	uint32_t after;
@@ -447,6 +488,16 @@ uniform_function(
 	wb_vector_clear(&run->changes);
 	wb_vector_clear(&run->outs);
 	wb_vector_clear(&run->arguments);
+	wb_vector_clear(&run->arrivals);
+	wb_vector_clear(&run->carried);
+	run->breaks = NULL;
+	run->continues = NULL;
+
+	/* An arrival's number is never 0, which ends a chain. */
+	memset(&none, 0, sizeof(none));
+	status = wb_vector_push(&run->arrivals, &none);
+	if (status != 0)
+		return status;
 
 	/* The parameters' nodes, and the node of the result when there is one. */
 	status = uniform_parameters(run, function, &count);
@@ -462,8 +513,11 @@ uniform_function(
 		return status;
 
 	/* The body, from the start's flow; one that can go on leaves what the pointers hold. */
+	status = wgsl_uniform_attributes(run, function);
+	if (status != 0)
+		return status;
 	body = nodes[function].c;
-	status = wgsl_uniform_statements(run, nodes[body].a, WGSL_UNIFORM_START, &after);
+	status = wgsl_uniform_block(run, body, WGSL_UNIFORM_START, &after);
 	if (status != 0)
 		return status;
 	ways = run->validator->validated->flows[function];

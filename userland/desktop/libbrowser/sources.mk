@@ -195,6 +195,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wgsl/uniform.c \
 	$(LIBBROWSER_DIR)/wgsl/uniform-expression.c \
 	$(LIBBROWSER_DIR)/wgsl/uniform-statement.c \
+	$(LIBBROWSER_DIR)/wgsl/uniform-join.c \
 	userland/desktop/libglesv2/glsl/module.c \
 	userland/desktop/libglesv2/glsl/arena.c
 

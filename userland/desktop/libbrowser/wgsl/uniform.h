@@ -91,6 +91,33 @@ struct wgsl_uniform_change {
 };
 
 /*
+ * The contents a variable has on one way into a join.  The arrivals of one join
+ * are a chain through the run's list, so that those of an inner join do not
+ * move those of an outer one.
+ */
+struct wgsl_uniform_arrival {
+	uint32_t next;		/* the arrival before it in the same join, or 0 */
+	uint32_t root;
+	uint32_t contents;
+};
+
+/*
+ * Ways of a parting statement that come together: the statement after an if or
+ * a switch, the target of the breaks of a loop, or of its continues.
+ */
+struct wgsl_uniform_join {
+	uint32_t first;		/* the last arrival, or 0 */
+	uint32_t ways;		/* how many ways arrived */
+	size_t base;		/* how long the list of changes was where the ways parted */
+};
+
+/* A variable a loop writes, and the node that joins what it holds at the start of each iteration. */
+struct wgsl_uniform_carried {
+	uint32_t root;
+	uint32_t node;
+};
+
+/*
  * One run of the analysis over a module: the graph of the function being walked
  * and the summaries of those walked before it.  It owns its arrays until
  * wgsl_uniform_release frees them; the graph's arrays are used again from one
@@ -114,6 +141,13 @@ struct wgsl_uniform_run {
 	struct wb_vector arguments;		/* uint32_t: the nodes of the arguments of the calls being walked */
 	uint32_t *merged;			/* by node of the tree: the number of the last joining that took the root */
 	uint32_t merge_number;
+
+	/* The parting statements around the walk. */
+	struct wb_vector arrivals;		/* struct wgsl_uniform_arrival, from place 1 */
+	struct wb_vector closing;		/* struct wgsl_uniform_arrival: those of the join being closed */
+	struct wb_vector carried;		/* struct wgsl_uniform_carried, those of the loops around */
+	struct wgsl_uniform_join *breaks;	/* where a break goes, or NULL */
+	struct wgsl_uniform_join *continues;	/* where a continue goes, or NULL */
 
 	/* The summaries of the functions walked. */
 	struct wb_vector summaries;		/* struct wgsl_uniform_summary, by place in names.order */
@@ -145,14 +179,21 @@ int wgsl_uniform_need(struct wgsl_uniform_run *run, uint32_t target, uint32_t at
 int wgsl_uniform_write(struct wgsl_uniform_run *run, uint32_t root, uint32_t contents);
 int wgsl_uniform_written(const struct wgsl_uniform_run *run, uint32_t parameter);
 int wgsl_uniform_exits(struct wgsl_uniform_run *run);
+int wgsl_uniform_attributes(struct wgsl_uniform_run *run, uint32_t node);
+
+/* Bringing the ways of a parting statement together (uniform-join.c). */
+void wgsl_uniform_join_open(const struct wgsl_uniform_run *run, struct wgsl_uniform_join *join);
+int wgsl_uniform_arrive(struct wgsl_uniform_run *run, struct wgsl_uniform_join *join);
+void wgsl_uniform_rewind(struct wgsl_uniform_run *run, size_t base);
+int wgsl_uniform_join_close(struct wgsl_uniform_run *run, const struct wgsl_uniform_join *join, int declared);
+int wgsl_uniform_carry(struct wgsl_uniform_run *run, uint32_t loop, uint32_t start);
+int wgsl_uniform_carry_end(struct wgsl_uniform_run *run, size_t base);
 
 /* The expressions (uniform-expression.c). */
 int wgsl_uniform_expression(struct wgsl_uniform_run *run, uint32_t node, uint32_t flow, uint32_t *value);
 
-/* A list of statements (uniform-statement.c): *after is the flow once they have gone on. */
+/* A block and a list of statements (uniform-statement.c): *after is the flow once they have gone on. */
+int wgsl_uniform_block(struct wgsl_uniform_run *run, uint32_t block, uint32_t flow, uint32_t *after);
 int wgsl_uniform_statements(struct wgsl_uniform_run *run, uint32_t first, uint32_t flow, uint32_t *after);
-
-/* The statements that part the flow (uniform-statement.c). */
-int wgsl_uniform_branch(struct wgsl_uniform_run *run, uint32_t node, uint32_t flow, uint32_t *after);
 
 #endif
