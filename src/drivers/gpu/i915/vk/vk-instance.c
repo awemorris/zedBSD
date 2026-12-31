@@ -23,6 +23,7 @@
 #include "vk-object.h"
 #include "vk-state.h"
 #include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/pmem.h>
 
 #include "../i915.h"
 #include "../memory.h"
@@ -106,6 +107,7 @@ static void i915_instance_core11(struct i915_vkc_core11 *core11);
 static void i915_instance_core12(struct i915_vkc_core12 *core12);
 static int i915_instance_identity_reply(struct i915_render_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int i915_instance_memory_properties(struct i915_render_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
+static VkDeviceSize i915_instance_heap_bytes(void);
 static int i915_instance_queue_families(struct i915_render_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static void i915_instance_format_features(uint32_t format, int video, VkFormatProperties *properties);
 static uint32_t i915_instance_storage_features(uint32_t format);
@@ -913,7 +915,7 @@ i915_instance_memory_properties(
 
 	/* Describes one heap of the budget the GPU's share of the system's memory is given. */
 	memory->memoryHeapCount = 1U;
-	memory->memoryHeaps[0].size = I915_VK_HEAP_BYTES;
+	memory->memoryHeaps[0].size = i915_instance_heap_bytes();
 	memory->memoryHeaps[0].flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
 
 	/* Replies the present word and the record. */
@@ -922,6 +924,23 @@ i915_instance_memory_properties(
 
 	/* Succeeded: the memory properties are reported. */
 	return 0;
+}
+
+/* The bytes of the memory heap: half of the system's memory, never less than I915_VK_HEAP_BYTES. */
+static VkDeviceSize
+i915_instance_heap_bytes(void)
+{
+	struct kern_memstat memory;
+	VkDeviceSize bytes;
+
+	/* Half of the memory of the machine, which the GPU shares with the CPU. */
+	kern_memstat(&memory);
+	bytes = (VkDeviceSize)(memory.physical_total / 2U);
+	if (bytes < I915_VK_HEAP_BYTES)
+		bytes = I915_VK_HEAP_BYTES;
+
+	/* The budget. */
+	return bytes;
 }
 
 /*
