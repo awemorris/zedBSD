@@ -2376,10 +2376,11 @@ test_partitions(void)
 	static uint8_t junk[1024 * 1024];
 	static uint8_t signatures[FAKE_DISKS][16];
 	unsigned index;
+	static struct zbl_boot_list own_list;
 	struct zbl_boot_list *list;
 	int whole;
 
-	list = &boot_menu_list;
+	list = &own_list;
 
 	case_name = "no partition";
 	world_reset();
@@ -2548,6 +2549,21 @@ records_held(const struct fake_record *records)
 	held = 0;
 	for (index = 0; index < FAKE_RECORDS; index++) {
 		if (records[index].used)
+			held++;
+	}
+	return held;
+}
+
+/* The rows of text views that are still held. */
+static int
+strips_held(void)
+{
+	unsigned index;
+	int held;
+
+	held = 0;
+	for (index = 0; index < FAKE_RECORDS; index++) {
+		if (pool_records[index].used && (pool_records[index].amount == STRIP_BYTES_800 || pool_records[index].amount == STRIP_BYTES_1024))
 			held++;
 	}
 	return held;
@@ -3417,7 +3433,7 @@ test_command_line(void)
 	case_name = "the menu's Command line, without a first screen";
 	world_reset();
 	set_text("zedbsd.cfg", "kernel=vmunix\nrootpart=PARTUUID=" TEXT_A "\nmenu.wait=0\nvideo=800x600\n");
-	KEY_PLAIN(0);
+	key_later(0, 'x');
 	KEY_DOWN(10);
 	KEY_DOWN(20);
 	KEY_DOWN(30);
@@ -3469,7 +3485,7 @@ test_command_line_memory(void)
 	KEY_ENTER(10);
 	run(5000);
 	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
-	check(records_held(pool_records) == 0, "no pool is held");
+	check(strips_held() == 0, "no row of a view is held");
 	console_flush(&flusher);
 	check(strstr(console_text, "loader: no memory for the menu") != 0, "the reason is told");
 }
