@@ -1748,11 +1748,11 @@ drop_one(
 	app->drop_operation = FM_TASK_MOVE;
 	snprintf(app->drop_folder, sizeof(app->drop_folder), "%s", folder);
 	fm_drop_perform(app, paths, 1U);
-	for (turn = 0; turn < 200 && app->task_count > 0; turn++) {
+	for (turn = 0; turn < 200 && (app->task_count > 0 || app->collision_task != NULL); turn++) {
 		tick(app, 1U);
 		usleep(2000U);
 	}
-	check("drop: the operation finished", app->task_count == 0);
+	check("drop: the operation finished", app->task_count == 0 && app->collision_task == NULL);
 }
 
 /* A drop between a server's mount and this computer copies; inside one mount it moves. */
@@ -1875,10 +1875,10 @@ test_drop_silent(
 	}
 	draw_window(app);
 	check("silent drop: the window's thread makes no call on the folder", gate_window_calls == 0U);
-	check("silent drop: the operation waits", app->task_count == 1);
+	check("silent drop: the operation waits for its names", app->task_count == 0 && app->collision_look != NULL && app->dialog == FM_DIALOG_NONE);
 	words[0] = '\0';
-	if (app->task_count == 1)
-		fm_task_text(app->tasks[0], words, sizeof(words));
+	if (app->collision_task != NULL)
+		fm_task_text(app->collision_task, words, sizeof(words));
 	check("silent drop: the row says what it does", strstr(words, "Moving") != NULL);
 
 	/* The window goes on elsewhere while it waits. */
@@ -1890,11 +1890,11 @@ test_drop_silent(
 	/* The folder answers, and the file arrives. */
 	gate_pass_window(0);
 	gate_open();
-	for (turn = 0; turn < 200 && app->task_count > 0; turn++) {
+	for (turn = 0; turn < 200 && (app->task_count > 0 || app->collision_task != NULL); turn++) {
 		tick(app, 1U);
 		usleep(2000U);
 	}
-	check("silent drop: the operation finished", app->task_count == 0);
+	check("silent drop: the operation finished", app->task_count == 0 && app->collision_task == NULL);
 	check("silent drop: the file arrived", access(made, F_OK) == 0 && access(source, F_OK) != 0);
 	go_folder(app, test_fast);
 	settle(app);
@@ -1978,11 +1978,11 @@ drop_finish(
 {
 	int turn;
 
-	for (turn = 0; turn < 1000 && app->task_count > 0; turn++) {
+	for (turn = 0; turn < 1000 && (app->task_count > 0 || app->collision_task != NULL); turn++) {
 		tick(app, 1U);
 		usleep(2000U);
 	}
-	check("the operations finished", app->task_count == 0);
+	check("the operations finished", app->task_count == 0 && app->collision_task == NULL);
 }
 
 /* Returns a file's size, or -1 when it is not there; past the gate, so the test's own looks are not counted. */
