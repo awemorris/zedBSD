@@ -100,7 +100,8 @@ static void peer_on_auth(void *user, const char *dom, const char *usr, const cha
 static void peer_on_disconnect(void *user, uint32_t err);
 static void pump_loopback(struct rdp_client *c, struct loopback_peer *cp, struct rdp_server *s, struct loopback_peer *sp, int byte_by_byte);
 static void test_wire_codecs(void);
-static void test_loopback_session(int byte_by_byte);
+static void test_loopback_session(int byte_by_byte, uint32_t channels);
+static void unexpected_clip_ready(void *user);
 static void test_auth_rejection(void);
 static void test_frame_ack_flow(void);
 static void test_refusals(void);
@@ -182,6 +183,21 @@ static void test_clip_receive_text(void);
 static void test_clip_send_text(void);
 static void test_clip_states(void);
 static void test_clip_long_message(void);
+struct clip_client;
+static void clip_client_open(struct clip_client *x, uint16_t ids, uint16_t clip_id, uint8_t join_result);
+static void clip_client_close(struct clip_client *x);
+static void clip_client_feed_mcs(struct clip_client *x, const struct rdp_buf *mcs);
+static uint16_t clip_client_next(struct clip_client *x, uint8_t *choice);
+static void clip_client_join(struct clip_client *x, uint16_t channel, uint8_t result);
+static int clip_client_channel_cb(void *ctx, const uint8_t *chunk, size_t len);
+static void clip_client_message(struct clip_client *x, uint16_t type, uint16_t flags, const uint8_t *data, size_t len);
+static void clip_client_expect(struct clip_client *x, const uint8_t *msg, size_t len);
+static void client_on_ready(void *user);
+static void client_on_offer(void *user, int has_text);
+static void client_on_text(void *user, const char *text, size_t len);
+static void client_on_request(void *user);
+static void test_clip_client(void);
+static void test_clip_client_without(void);
 
 /*
  * Runs all librdp unit and loopback tests.
@@ -194,8 +210,11 @@ main(
 	test_wire_codecs();
 
 	/* Tests full client-server roundtrip in bulk and byte-by-byte modes. */
-	test_loopback_session(0);
-	test_loopback_session(1);
+	test_loopback_session(0, 0U);
+	test_loopback_session(1, 0U);
+
+	/* A server without a clipboard takes a client that asks for one. */
+	test_loopback_session(0, RDP_CHANNEL_CLIPBOARD);
 
 	/* Tests server authentication rejection path. */
 	test_auth_rejection();
@@ -246,6 +265,10 @@ main(
 	test_clip_send_text();
 	test_clip_states();
 	test_clip_long_message();
+
+	/* Tests the clipboard's channel through the client, and doing without it. */
+	test_clip_client();
+	test_clip_client_without();
 	printf("librdp-host-test: all tests passed\n");
 
 	/* Succeeded: all tests passed. */
@@ -563,7 +586,8 @@ test_wire_codecs(
 /* Tests full client-server session lifecycle, AVC420/444 frames, resize, and input. */
 static void
 test_loopback_session(
-	int byte_by_byte)
+	int byte_by_byte,
+	uint32_t channels)
 {
 	struct loopback_peer cp;
 	struct loopback_peer sp;
@@ -591,6 +615,7 @@ test_loopback_session(
 	ccb.on_avc_frame = peer_on_avc_frame;
 	ccb.on_resize = peer_on_resize;
 	ccb.on_disconnect = peer_on_disconnect;
+	ccb.on_clip_ready = unexpected_clip_ready;
 	memset(&scb, 0, sizeof(scb));
 	scb.send_bytes = peer_send_bytes;
 	scb.on_tls_required = peer_on_tls;
@@ -618,6 +643,7 @@ test_loopback_session(
 	ccfg.user_name = "awe";
 	ccfg.password = "pass123";
 	ccfg.client_name = "hosttest";
+	ccfg.channels = channels;
 	assert(rdp_client_connect(c, &ccfg) == RDP_OK);
 
 	/* Pumps X.224 CR/CC negotiation to TLS transition. */
@@ -4424,4 +4450,420 @@ test_clip_long_message(
 	rdp_vc_reasm_reset(&reasm);
 	rdp_buf_free(&chunk);
 	clip_close(&r);
+}
+
+/* No clipboard is expected on a server that has none. */
+static void
+unexpected_clip_ready(
+	void *user)
+{
+	UNUSED_PARAMETER(user);
+	assert(0);
+}
+
+/*
+ * A client with a clipboard, driven by the test in place of a server: what it
+ * sends is read packet by packet from tx.
+ */
+struct clip_client {
+	struct loopback_peer cp;
+	struct rdp_client *c;
+	struct rdp_vc_reasm reasm;
+	const uint8_t *payload;		/* The last packet's channel data. */
+	size_t payload_len;
+	uint8_t packet[4096];
+	int ready;
+	int offers;
+	int has_text;
+	int texts;
+	int no_text;
+	char text[64];
+	int requests;
+};
+
+#define CLIP_CLIENT_USER	1007U
+
+/* The record the callbacks of the one client under test write. */
+static struct clip_client *clip_client_now;
+
+static void
+client_on_ready(
+	void *user)
+{
+	UNUSED_PARAMETER(user);
+	clip_client_now->ready++;
+}
+
+static void
+client_on_offer(
+	void *user,
+	int has_text)
+{
+	UNUSED_PARAMETER(user);
+	clip_client_now->offers++;
+	clip_client_now->has_text = has_text;
+}
+
+static void
+client_on_text(
+	void *user,
+	const char *text,
+	size_t len)
+{
+	UNUSED_PARAMETER(user);
+	clip_client_now->texts++;
+	clip_client_now->no_text = 0;
+	clip_client_now->text[0] = '\0';
+	if (text == NULL) {
+		clip_client_now->no_text = 1;
+		return;
+	}
+	assert(len < sizeof(clip_client_now->text));
+	memcpy(clip_client_now->text, text, len + 1U);
+}
+
+static void
+client_on_request(
+	void *user)
+{
+	UNUSED_PARAMETER(user);
+	clip_client_now->requests++;
+}
+
+/* Hands the client one MCS PDU. */
+static void
+clip_client_feed_mcs(
+	struct clip_client *x,
+	const struct rdp_buf *mcs)
+{
+	struct rdp_buf tpkt;
+
+	rdp_buf_init(&tpkt);
+	assert(rdp_x224_encode_dt(&tpkt, mcs->data, mcs->len) == RDP_OK);
+	assert(rdp_client_feed(x->c, tpkt.data, tpkt.len) == RDP_OK);
+	rdp_buf_free(&tpkt);
+}
+
+/* Takes the next packet the client sent; returns its channel, and its MCS choice. */
+static uint16_t
+clip_client_next(
+	struct clip_client *x,
+	uint8_t *choice)
+{
+	struct rdp_packet pkt;
+	struct rdp_x224_neg neg;
+	struct rdp_mcs_pdu pdu;
+	const uint8_t *dt;
+	size_t dt_len;
+	size_t consumed;
+
+	assert(rdp_stream_next_packet(&x->cp.tx, &pkt, &consumed) == RDP_OK);
+	assert(rdp_x224_decode(pkt.payload, pkt.payload_len, &neg, &dt, &dt_len) == RDP_OK);
+	assert(rdp_mcs_decode_pdu(dt, dt_len, &pdu) == RDP_OK);
+	*choice = pdu.choice;
+	assert(pdu.payload_len <= sizeof(x->packet));
+	if (pdu.payload_len > 0U)
+		memcpy(x->packet, pdu.payload, pdu.payload_len);
+	x->payload = x->packet;
+	x->payload_len = pdu.payload_len;
+	rdp_buf_consume(&x->cp.tx, consumed);
+	return pdu.channel_id;
+}
+
+/* Expects the client's join of a channel and confirms it with result. */
+static void
+clip_client_join(
+	struct clip_client *x,
+	uint16_t channel,
+	uint8_t result)
+{
+	struct rdp_buf mcs;
+	uint16_t asked;
+	uint8_t choice;
+
+	asked = clip_client_next(x, &choice);
+	assert(choice == 14U && asked == channel);
+	rdp_buf_init(&mcs);
+	assert(rdp_mcs_encode_channel_join_confirm(&mcs, CLIP_CLIENT_USER, channel) == RDP_OK);
+	mcs.data[1] = result;
+	clip_client_feed_mcs(x, &mcs);
+	rdp_buf_free(&mcs);
+}
+
+/*
+ * Connects a client that asks for the clipboard up to its logon, with a server
+ * that names ids channels, gives the clipboard clip_id and answers its join
+ * with join_result.
+ */
+static void
+clip_client_open(
+	struct clip_client *x,
+	uint16_t ids,
+	uint16_t clip_id,
+	uint8_t join_result)
+{
+	static const uint8_t pair[4] = { 0xECU, 0x03U, 0xEDU, 0x03U };
+	struct rdp_callbacks cb;
+	struct rdp_client_config cfg;
+	struct rdp_buf tpkt;
+	struct rdp_buf mcs;
+	struct rdp_packet pkt;
+	size_t consumed;
+	size_t i;
+	uint8_t choice;
+
+	memset(x, 0, sizeof(*x));
+	clip_client_now = x;
+	rdp_buf_init(&x->cp.tx);
+	rdp_buf_init(&x->reasm.buf);
+	memset(&cb, 0, sizeof(cb));
+	cb.send_bytes = peer_send_bytes;
+	cb.on_clip_ready = client_on_ready;
+	cb.on_clip_offer = client_on_offer;
+	cb.on_clip_text = client_on_text;
+	cb.on_clip_request = client_on_request;
+	x->c = rdp_client_create(&cb, &x->cp);
+	assert(x->c != NULL);
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.user_name = "awe";
+	cfg.password = "pass123";
+	cfg.channels = RDP_CHANNEL_CLIPBOARD;
+	assert(rdp_client_connect(x->c, &cfg) == RDP_OK);
+	rdp_buf_clear(&x->cp.tx);
+
+	/* The negotiation's answer and TLS bring the Connect-Initial out. */
+	rdp_buf_init(&tpkt);
+	assert(rdp_x224_encode_cc(&tpkt, RDP_NEG_PROTO_SSL) == RDP_OK);
+	assert(rdp_client_feed(x->c, tpkt.data, tpkt.len) == RDP_OK);
+	rdp_buf_free(&tpkt);
+	assert(rdp_client_tls_established(x->c) == RDP_OK);
+	rdp_buf_clear(&x->cp.tx);
+
+	/* The Connect-Response, with the clipboard's ID as asked. */
+	rdp_buf_init(&mcs);
+	assert(rdp_mcs_encode_connect_response(&mcs, ids, RDP_NEG_PROTO_SSL) == RDP_OK);
+	for (i = 0U; i + sizeof(pair) <= mcs.len; i++) {
+		if (memcmp(mcs.data + i, pair, sizeof(pair)) == 0) {
+			mcs.data[i + 2U] = (uint8_t)clip_id;
+			mcs.data[i + 3U] = (uint8_t)(clip_id >> 8);
+		}
+	}
+	clip_client_feed_mcs(x, &mcs);
+
+	/* Erect Domain and Attach User, then the confirm. */
+	for (i = 0U; i < 2U; i++) {
+		assert(rdp_stream_next_packet(&x->cp.tx, &pkt, &consumed) == RDP_OK);
+		rdp_buf_consume(&x->cp.tx, consumed);
+	}
+	rdp_buf_clear(&mcs);
+	assert(rdp_mcs_encode_attach_user_confirm(&mcs, CLIP_CLIENT_USER) == RDP_OK);
+	clip_client_feed_mcs(x, &mcs);
+	rdp_buf_free(&mcs);
+
+	/* The joins: the I/O channel, the user's, the clipboard's when it has one, drdynvc last. */
+	clip_client_join(x, RDP_MCS_IO_CHANNEL, 0U);
+	clip_client_join(x, CLIP_CLIENT_USER, 0U);
+	if (ids >= 2U && clip_id != 0U)
+		clip_client_join(x, clip_id, join_result);
+	clip_client_join(x, 1004U, 0U);
+
+	/* The logon follows on the I/O channel. */
+	assert(clip_client_next(x, &choice) == RDP_MCS_IO_CHANNEL);
+	assert(choice == 25U);
+	assert(x->cp.tx.len == 0U);
+}
+
+static void
+clip_client_close(
+	struct clip_client *x)
+{
+	rdp_client_destroy(x->c);
+	rdp_vc_reasm_reset(&x->reasm);
+	rdp_buf_free(&x->cp.tx);
+	clip_client_now = NULL;
+}
+
+/* Sends one static channel chunk to the client on the clipboard's channel. */
+static int
+clip_client_channel_cb(
+	void *ctx,
+	const uint8_t *chunk,
+	size_t len)
+{
+	struct clip_client *x;
+	struct rdp_buf mcs;
+
+	x = (struct clip_client *)ctx;
+	rdp_buf_init(&mcs);
+	assert(rdp_mcs_encode_send_data_ind(&mcs, CLIP_CLIENT_USER, 1005U, chunk, len) == RDP_OK);
+	clip_client_feed_mcs(x, &mcs);
+	rdp_buf_free(&mcs);
+	return RDP_OK;
+}
+
+/* Sends a clipboard message to the client in channel chunks. */
+static void
+clip_client_message(
+	struct clip_client *x,
+	uint16_t type,
+	uint16_t flags,
+	const uint8_t *data,
+	size_t len)
+{
+	struct rdp_buf msg;
+
+	rdp_buf_init(&msg);
+	assert(rdp_buf_append_u16_le(&msg, type) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&msg, flags) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&msg, (uint32_t)len) == RDP_OK);
+	if (len > 0U)
+		assert(rdp_buf_append(&msg, data, len) == RDP_OK);
+	assert(rdp_vc_send_chunked(clip_client_channel_cb, x, msg.data, msg.len) == RDP_OK);
+	rdp_buf_free(&msg);
+}
+
+/* Reassembles the client's next message on the clipboard's channel and checks it. */
+static void
+clip_client_expect(
+	struct clip_client *x,
+	const uint8_t *msg,
+	size_t len)
+{
+	const uint8_t *out;
+	size_t out_len;
+	uint16_t channel;
+	uint8_t choice;
+
+	out = NULL;
+	out_len = 0U;
+	while (out == NULL) {
+		channel = clip_client_next(x, &choice);
+		assert(choice == 25U && channel == 1005U);
+
+		/* Every chunk asks for the protocol to be shown. */
+		assert(x->payload_len >= 8U);
+		assert((x->payload[4] & 0x10U) != 0U);
+		assert(rdp_vc_reasm_feed(&x->reasm, x->payload, x->payload_len, &out, &out_len) == RDP_OK);
+	}
+	assert(out_len == len);
+	assert(memcmp(out, msg, len) == 0);
+}
+
+/* The clipboard's messages through the client's channel. */
+static void
+test_clip_client(
+	void)
+{
+	static const uint8_t list_none[8] = { 0x02U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U };
+	static const uint8_t list_text[44] = {
+		0x02U, 0x00U, 0x00U, 0x00U, 0x24U, 0x00U, 0x00U, 0x00U, 0x0DU
+	};
+	static const uint8_t request[12] = {
+		0x04U, 0x00U, 0x00U, 0x00U, 0x04U, 0x00U, 0x00U, 0x00U, 0x0DU, 0x00U, 0x00U, 0x00U
+	};
+	static const uint8_t text[8] = { 'h', 0, 'i', 0, 0, 0, 0, 0 };
+	static const uint8_t format[4] = { 0x0DU, 0x00U, 0x00U, 0x00U };
+	struct clip_client x;
+	struct rdp_buf big;
+	uint8_t *huge;
+	char many[4000];
+	size_t i;
+	uint8_t chunk[16];
+
+	clip_client_open(&x, 2U, 1005U, 0U);
+
+	/* Before the server is ready nothing is sent; the offer is kept. */
+	assert(rdp_client_clip_offer(x.c, 0) == RDP_OK);
+	assert(rdp_client_clip_request(x.c) == RDP_OK);
+	assert(rdp_client_clip_send(x.c, "x", 1U) == RDP_OK);
+	assert(x.cp.tx.len == 0U);
+
+	/* Monitor Ready: an empty list, and ready. */
+	clip_client_message(&x, 0x0001U, 0U, NULL, 0U);
+	clip_client_expect(&x, list_none, sizeof(list_none));
+	assert(x.ready == 1);
+
+	/* Offering and taking both ways. */
+	assert(rdp_client_clip_offer(x.c, 1) == RDP_OK);
+	clip_client_expect(&x, list_text, sizeof(list_text));
+	assert(rdp_client_clip_request(x.c) == RDP_OK);
+	clip_client_expect(&x, request, sizeof(request));
+	clip_client_message(&x, 0x0005U, 0x0001U, text, 6U);
+	assert(x.texts == 1 && strcmp(x.text, "hi") == 0);
+
+	/* A request answered with a text longer than one chunk. */
+	clip_client_message(&x, 0x0004U, 0U, format, sizeof(format));
+	assert(x.requests == 1);
+	memset(many, 'z', sizeof(many));
+	assert(rdp_client_clip_send(x.c, many, sizeof(many)) == RDP_OK);
+	rdp_buf_init(&big);
+	assert(rdp_buf_append_u16_le(&big, 0x0005U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&big, 0x0001U) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&big, 8002U) == RDP_OK);
+	for (i = 0U; i < sizeof(many); i++)
+		assert(rdp_buf_append_u16_le(&big, 'z') == RDP_OK);
+	assert(rdp_buf_append_u16_le(&big, 0U) == RDP_OK);
+	clip_client_expect(&x, big.data, big.len);
+	rdp_buf_free(&big);
+
+	/* An answer too long is reported missing and the session stays. */
+	assert(rdp_client_clip_request(x.c) == RDP_OK);
+	clip_client_expect(&x, request, sizeof(request));
+	huge = (uint8_t *)calloc(1U, RDP_CLIP_MESSAGE_MAX);
+	assert(huge != NULL);
+	clip_client_message(&x, 0x0005U, 0x0001U, huge, RDP_CLIP_MESSAGE_MAX);
+	free(huge);
+	assert(x.texts == 2 && x.no_text == 1);
+
+	/* A chunk with no first chunk, and one too short for its header. */
+	memset(chunk, 0, sizeof(chunk));
+	chunk[4] = (uint8_t)RDP_CHANNEL_FLAG_LAST;
+	assert(clip_client_channel_cb(&x, chunk, sizeof(chunk)) == RDP_OK);
+	assert(clip_client_channel_cb(&x, chunk, 3U) == RDP_OK);
+	assert(x.cp.tx.len == 0U);
+
+	/* The clipboard goes on. */
+	clip_client_message(&x, 0x0002U, 0U, NULL, 0U);
+	assert(x.offers == 1 && x.has_text == 0);
+	clip_client_close(&x);
+}
+
+/* A refused join, or no ID for the clipboard: the session goes on without one. */
+static void
+test_clip_client_without(
+	void)
+{
+	static const struct {
+		uint16_t ids;
+		uint16_t clip_id;
+		uint8_t join_result;
+	} cases[] = {
+		{ 2U, 1005U, 1U },
+		{ 2U, 0U, 0U },
+		{ 1U, 0U, 0U }
+	};
+	struct clip_client x;
+	struct rdp_buf mcs;
+	struct rdp_buf chunk;
+	size_t i;
+
+	for (i = 0U; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		clip_client_open(&x, cases[i].ids, cases[i].clip_id, cases[i].join_result);
+
+		/* A message on the channel is not the clipboard's. */
+		rdp_buf_init(&chunk);
+		assert(rdp_buf_append_u32_le(&chunk, 8U) == RDP_OK);
+		assert(rdp_buf_append_u32_le(&chunk, RDP_CHANNEL_FLAG_FIRST | RDP_CHANNEL_FLAG_LAST) == RDP_OK);
+		assert(rdp_buf_append_u16_le(&chunk, 0x0001U) == RDP_OK);
+		assert(rdp_buf_append_zeros(&chunk, 6U) == RDP_OK);
+		rdp_buf_init(&mcs);
+		assert(rdp_mcs_encode_send_data_ind(&mcs, CLIP_CLIENT_USER, 1005U, chunk.data, chunk.len) == RDP_OK);
+		clip_client_feed_mcs(&x, &mcs);
+		rdp_buf_free(&mcs);
+		rdp_buf_free(&chunk);
+		assert(rdp_client_clip_offer(x.c, 1) == RDP_OK);
+		assert(rdp_client_clip_request(x.c) == RDP_OK);
+		assert(x.cp.tx.len == 0U && x.ready == 0);
+		clip_client_close(&x);
+	}
 }
