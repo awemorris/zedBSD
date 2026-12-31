@@ -7002,9 +7002,13 @@ computed_write_keyword(
 		error = computed_write_scale(style, out);
 		break;
 	case COMPUTED_APPEARANCE:
-		/* auto (and the theme's other keywords, which draw as it) only matters for a control itself, not its pseudo-elements. */
-		error = computed_ascii(computed_pseudo == 0 && style->appearance != CSS_APPEARANCE_NONE && computed_owner != NULL &&
-		    computed_control(computed_owner) ? "auto" : "none", out);
+		/* auto (and the theme's other keywords, which draw as it) and menulist-button only matter for a control itself, not its pseudo-elements. */
+		if (computed_pseudo != 0 || style->appearance == CSS_APPEARANCE_NONE || computed_owner == NULL || !computed_control(computed_owner))
+			error = computed_ascii("none", out);
+		else if (style->appearance == CSS_APPEARANCE_MENULIST_BUTTON)
+			error = computed_ascii("menulist-button", out);
+		else
+			error = computed_ascii("auto", out);
 		break;
 	case COMPUTED_FIELD_SIZING:
 		error = computed_name(computed_field_sizings, 2, style->field_sizing, out);
