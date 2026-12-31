@@ -6,9 +6,10 @@
  */
 
 /*
- * Host test of the reading side of passkey-tpm's store.c: the account, the
- * copy of /etc/passkey, the account's line of kind tpm and the mark of what
- * must not change.  The expected values are worked out from the description
+ * Host test of passkey-tpm's store.c: the account, the copy of /etc/passkey,
+ * the account's line of kind tpm, the mark of what must not change, the other
+ * accounts' parent digests, the rewrite of the file and the removal of what a
+ * cut-off change left.  The expected values are worked out from the description
  * of the functions (tpm.h), not from the code under test; the digests are
  * those of another program's SHA-256.
  *
@@ -45,6 +46,13 @@
 #define TEST_BOB_TPM	"bob:1001:tpm:" TEST_KEY ":2026-01-02"
 #define TEST_BOB_PIN	"bob:1001:pin:$6$saltsalt$pinhash"
 
+/* Another person's line made under another parent key: the first character of its parent's digest differs. */
+#define TEST_CAROL_OTHER \
+	"carol:1002:tpm:1:o:AHEllos7cQSfvEgC0eQKceoTWd7Pq6z3CzRYgDfU_ww:AFgAIwALAAQAcgAAABAAGAALAAMAEAAgaxfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpYAIE_jQuL-Gn-bjufrSnwPnhYrzjNXazFezsu2QGg3v1H1:AAQBAgME:2026-01-02"
+
+/* The new line that a rewrite puts into the file. */
+#define TEST_NEW	"awe:1000:tpm:" TEST_KEY ":2026-02-03"
+
 /* The largest file /etc/passkey that is read. */
 #define TEST_FILE_LARGEST	65535U
 
@@ -69,6 +77,14 @@ static void test_mark_is(const struct tpm_account *account, const char *text, co
 static void test_mark_differs(const struct tpm_account *account, const char *text, const char *hex, const char *what);
 static void test_marks(void);
 static void test_wipe(void);
+static void test_parent_is(const char *text, const uint8_t *parent, int expected, const char *what);
+static void test_parents(void);
+static void test_file_is(const char *text, const char *what);
+static void test_replace(const char *before, int expected, const char *after, const char *what);
+static void test_replaces(void);
+static void test_path(char *path, size_t size, const char *name);
+static int test_there(const char *name);
+static void test_sweeps(void);
 
 /*
  * Runs every section and tells how many checks failed.
@@ -86,6 +102,9 @@ main(
 	test_lines();
 	test_marks();
 	test_wipe();
+	test_parents();
+	test_replaces();
+	test_sweeps();
 
 	/* The count of the run. */
 	(void)printf("passkey-tpm-store-host-test: %u checks, %u failures\n", test_checks, test_failures);
@@ -560,4 +579,294 @@ test_wipe(
 	tpm_store_wipe();
 	error = tpm_store_line("awe", 1000, &line);
 	test_check(error == ENOENT, "no line is there after the wipe");
+}
+
+/* Loads a file and expects an answer for awe's comparison of a parent's digest with the other accounts'. */
+static void
+test_parent_is(
+	const char *text,
+	const uint8_t *parent,
+	int expected,
+	const char *what)
+{
+	int error;
+
+	/* The file. */
+	test_passkey(text, 0600);
+	error = tpm_store_load();
+	test_check(error == 0, "the file of a parent test loads");
+
+	/* The answer. */
+	error = tpm_store_parent("awe", parent);
+	test_check(error == expected, what);
+}
+
+/* The parent's digest against the other accounts' lines. */
+static void
+test_parents(
+	void)
+{
+	struct tpm_line line;
+	uint8_t parent[TPM_PARENT_SIZE];
+	char long_line[5000];
+	char text[12000];
+	int error;
+
+	/* The digest of the lines made from TEST_KEY, as a line of it reads. */
+	test_passkey(TEST_HEADER TEST_BOB_TPM "\n", 0600);
+	error = tpm_store_load();
+	test_check(error == 0, "the file of the digest loads");
+	memset(&line, 0, sizeof(line));
+	error = tpm_store_line("bob", 1001, &line);
+	test_check(error == 0, "the digest's line reads");
+	memcpy(parent, line.parent, sizeof(parent));
+
+	/* No line of another account: nothing to compare with. */
+	test_parent_is("", parent, ENOENT, "an empty file has no other line");
+	test_parent_is(TEST_HEADER, parent, ENOENT, "a header only has no other line");
+	test_parent_is(TEST_HEADER TEST_TPM "\n", parent, ENOENT, "the account's own line is not another's");
+	test_parent_is(TEST_HEADER "awe:2000:tpm:bad\n", parent, ENOENT, "the name's line under another user ID is not another's");
+	test_parent_is(TEST_HEADER TEST_BOB_PIN "\nbob:1001:fido2:a:b:0:rp:x:2026-01-01\nbob:1001:tpmx:1\nbob:1001:tp:1\n",
+	    parent, ENOENT, "other kinds are not lines of the key");
+	test_parent_is(TEST_HEADER "# " TEST_BOB_TPM "\n", parent, ENOENT, "a comment is no line");
+
+	/* One line of the same digest among the others is enough. */
+	test_parent_is(TEST_HEADER TEST_BOB_TPM "\n", parent, 0, "another account's line of the same parent");
+	test_parent_is(TEST_HEADER TEST_CAROL_OTHER "\n" TEST_BOB_TPM "\n", parent, 0, "the same parent behind another");
+	test_parent_is(TEST_HEADER TEST_BOB_TPM "\n" TEST_CAROL_OTHER "\n", parent, 0, "the same parent before another");
+	test_parent_is(TEST_HEADER "dave:1003:tpm:2:o:x:y:z:2026-01-02\n" TEST_BOB_TPM "\n", parent, 0,
+	    "the same parent beside a line that does not read");
+	test_parent_is(TEST_HEADER TEST_BOB_TPM, parent, 0, "a last line without an end");
+
+	/* Lines of other accounts, none with the digest. */
+	test_parent_is(TEST_HEADER TEST_CAROL_OTHER "\n", parent, EACCES, "another parent");
+	test_parent_is(TEST_HEADER TEST_CAROL_OTHER "\n" TEST_TPM "\n", parent, EACCES, "the account's own line does not count");
+	test_parent_is(TEST_HEADER "dave:1003:tpm:2:o:x:y:z:2026-01-02\n", parent, EACCES, "a line that does not read is there");
+	test_parent_is(TEST_HEADER "dave:1003:tpm\n", parent, EACCES, "a line of the kind without fields is there");
+	test_parent_is(TEST_HEADER "aw:1000:tpm:bad\n", parent, EACCES, "a name that starts like the account's is another");
+	test_parent_is(TEST_HEADER "awex:1000:tpm:bad\n", parent, EACCES, "a longer name is another");
+
+	/* A line too long to be read is there too. */
+	memset(long_line, 'A', sizeof(long_line));
+	(void)memcpy(long_line, "dave:1003:tpm:", 14U);
+	long_line[4500] = '\0';
+	(void)snprintf(text, sizeof(text), "%s%s\n", TEST_HEADER, long_line);
+	test_parent_is(text, parent, EACCES, "a long line of another account");
+}
+
+/* Expects /etc/passkey to be exactly the text, and root's alone. */
+static void
+test_file_is(
+	const char *text,
+	const char *what)
+{
+	static char found[70000];
+	struct stat status;
+	ssize_t got;
+	int descriptor;
+	int error;
+
+	/* Its mode. */
+	error = stat(PASSKEY_FILE, &status);
+	test_check(error == 0 && (status.st_mode & 07777) == 0600, "the file has mode 0600");
+
+	/* Its bytes. */
+	descriptor = open(PASSKEY_FILE, O_RDONLY);
+	test_check(descriptor >= 0, "the file opens");
+	if (descriptor < 0)
+		return;
+	got = read(descriptor, found, sizeof(found));
+	(void)close(descriptor);
+	test_check(got == (ssize_t)strlen(text) && memcmp(found, text, strlen(text)) == 0, what);
+}
+
+/* Writes a file, loads it, puts the new line in and expects the answer and the file behind it. */
+static void
+test_replace(
+	const char *before,
+	int expected,
+	const char *after,
+	const char *what)
+{
+	int error;
+
+	/* The file, as it was read. */
+	test_passkey(before, 0600);
+	error = tpm_store_load();
+	test_check(error == 0, "the file before a rewrite loads");
+
+	/* The rewrite. */
+	error = tpm_store_replace("awe", TEST_NEW);
+	test_check(error == expected, what);
+	test_file_is(after, what);
+}
+
+/* The one rewrite of /etc/passkey. */
+static void
+test_replaces(
+	void)
+{
+	static char large[70000];
+	static char result[70000];
+	size_t size;
+	int error;
+
+	/* The account's lines of the kinds tpm and pin go, the new line comes at the end, all else stays in order. */
+	test_replace(TEST_HEADER
+	    TEST_BOB_PIN "\n"
+	    TEST_PIN "\n"
+	    "awe:1000:fido2:abc:def:0:rp:label:2026-01-01\n"
+	    "# a comment\n"
+	    "awe:1000:options:methods=password:key-pin=1:key-touch=1\n"
+	    TEST_TPM "\n"
+	    "awe:1000:recovery:xyz\n"
+	    "awex:1003:pin:x\n"
+	    "awe:999:pin:an-earlier-user-id\n"
+	    TEST_BOB_TPM "\n",
+	    0,
+	    TEST_HEADER
+	    TEST_BOB_PIN "\n"
+	    "awe:1000:fido2:abc:def:0:rp:label:2026-01-01\n"
+	    "# a comment\n"
+	    "awe:1000:options:methods=password:key-pin=1:key-touch=1\n"
+	    "awe:1000:recovery:xyz\n"
+	    "awex:1003:pin:x\n"
+	    TEST_BOB_TPM "\n"
+	    TEST_NEW "\n",
+	    "the account's PIN and key give way to the new line");
+
+	/* Nothing of the account's yet, no line at all, and no header. */
+	test_replace(TEST_HEADER TEST_BOB_TPM "\n", 0, TEST_HEADER TEST_BOB_TPM "\n" TEST_NEW "\n",
+	    "the new line beside another's");
+	test_replace("", 0, TEST_HEADER TEST_NEW "\n", "the new line in an empty file");
+	test_replace(TEST_BOB_PIN, 0, TEST_HEADER TEST_BOB_PIN "\n" TEST_NEW "\n", "a file without header and end");
+
+	/* A missing file is made, root's alone. */
+	error = unlink(PASSKEY_FILE);
+	test_check(error == 0, "the test's file goes");
+	error = tpm_store_load();
+	test_check(error == 0, "a missing file loads as empty");
+	error = tpm_store_replace("awe", TEST_NEW);
+	test_check(error == 0, "a missing file is written");
+	test_file_is(TEST_HEADER TEST_NEW "\n", "the made file has the header and the line");
+
+	/* A later version is not written. */
+	test_replace("# zedBSD passkey 2\n" TEST_PIN "\n", EROFS, "# zedBSD passkey 2\n" TEST_PIN "\n",
+	    "a later version stays as it is");
+
+	/* A file that would grow past what can be read stays as it is. */
+	size = strlen(TEST_HEADER);
+	(void)memcpy(large, TEST_HEADER, size);
+	while (size + 100U < TEST_FILE_LARGEST - 50U) {
+		memset(large + size, 'x', 99U);
+		large[size] = '#';
+		large[size + 99U] = '\n';
+		size += 100U;
+	}
+	large[size] = '\0';
+	test_replace(large, EFBIG, large, "a result too large to be read is not written");
+
+	/* The largest result that can be read is written: the header, comments and the new line to 65,535 bytes. */
+	size = strlen(TEST_HEADER);
+	(void)memcpy(large, TEST_HEADER, size);
+	while (size + 200U < TEST_FILE_LARGEST - strlen(TEST_NEW "\n")) {
+		memset(large + size, 'x', 99U);
+		large[size] = '#';
+		large[size + 99U] = '\n';
+		size += 100U;
+	}
+	memset(large + size, 'x', TEST_FILE_LARGEST - strlen(TEST_NEW "\n") - size);
+	large[size] = '#';
+	large[TEST_FILE_LARGEST - strlen(TEST_NEW "\n") - 1U] = '\n';
+	large[TEST_FILE_LARGEST - strlen(TEST_NEW "\n")] = '\0';
+	(void)memcpy(result, large, strlen(large));
+	(void)memcpy(result + strlen(large), TEST_NEW "\n", sizeof(TEST_NEW "\n"));
+	test_check(strlen(result) == TEST_FILE_LARGEST, "the largest result has 65,535 bytes");
+	test_replace(large, 0, result, "a result of 65,535 bytes is written");
+	error = tpm_store_load();
+	test_check(error == 0, "the largest result loads again");
+}
+
+/* Gives the path of a file beside /etc/passkey. */
+static void
+test_path(
+	char *path,
+	size_t size,
+	const char *name)
+{
+	(void)snprintf(path, size, "%s/%s", TPM_TEST_DIR, name);
+}
+
+/* Tells whether a name is there beside /etc/passkey, as a file, a directory or a link. */
+static int
+test_there(
+	const char *name)
+{
+	struct stat status;
+	char path[512];
+	int result;
+
+	test_path(path, sizeof(path), name);
+	result = lstat(path, &status);
+	return result == 0;
+}
+
+/* Removing what a cut-off change left beside the file. */
+static void
+test_sweeps(
+	void)
+{
+	char path[512];
+	char other[512];
+	int error;
+
+	/* What a change may leave: files of its name with six characters. */
+	test_path(path, sizeof(path), ".account.Ab12Cd");
+	test_write_file(path, "old", 3U, 0600);
+	test_path(path, sizeof(path), ".account.zzzzzz");
+	test_write_file(path, "old", 3U, 0000);
+
+	/* What is not of that name, or not such a file. */
+	test_path(path, sizeof(path), ".account.abc");
+	test_write_file(path, "x", 1U, 0600);
+	test_path(path, sizeof(path), ".account.1234567");
+	test_write_file(path, "x", 1U, 0600);
+	test_path(path, sizeof(path), "x.account.abcdef");
+	test_write_file(path, "x", 1U, 0600);
+	test_path(path, sizeof(path), ".accounts.abcde");
+	test_write_file(path, "x", 1U, 0600);
+	test_path(path, sizeof(path), ".account.folder");
+	error = mkdir(path, 0700);
+	test_check(error == 0, "a directory of the name is made");
+	test_path(path, sizeof(path), ".account.symlnk");
+	error = symlink("passkey", path);
+	test_check(error == 0, "a symbolic link of the name is made");
+	test_path(path, sizeof(path), ".account.linked");
+	test_write_file(path, "x", 1U, 0600);
+	test_path(other, sizeof(other), "linked-too");
+	error = link(path, other);
+	test_check(error == 0, "a second link is made");
+
+	/* A file that is not root's stays. */
+	test_path(path, sizeof(path), ".account.strang");
+	test_write_file(path, "x", 1U, 0600);
+	test_write_file(TEST_OWNER, "1", 1U, 0600);
+	tpm_store_sweep();
+	test_check(test_there(".account.strang"), "a file that is not root's stays");
+	test_check(test_there(".account.Ab12Cd"), "no file goes while its owner is another");
+	test_write_file(TEST_OWNER, "", 0U, 0600);
+
+	/* The sweep. */
+	tpm_store_sweep();
+	test_check(!test_there(".account.Ab12Cd"), "a left file goes");
+	test_check(!test_there(".account.zzzzzz"), "a left file without a mode goes");
+	test_check(!test_there(".account.strang"), "a left file of root's goes");
+	test_check(test_there(".account.abc"), "a shorter name stays");
+	test_check(test_there(".account.1234567"), "a longer name stays");
+	test_check(test_there("x.account.abcdef"), "another start stays");
+	test_check(test_there(".accounts.abcde"), "another word stays");
+	test_check(test_there(".account.folder"), "a directory stays");
+	test_check(test_there(".account.symlnk"), "a symbolic link stays");
+	test_check(test_there(".account.linked") && test_there("linked-too"), "a file of two links stays");
+	test_check(test_there("passkey") && test_there("accounts"), "the files themselves stay");
 }
