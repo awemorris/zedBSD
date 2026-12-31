@@ -8,7 +8,8 @@
 /*
  * The senders of the changes (change-internal.h): which change is taken next,
  * one round of its sending, and what a failure leaves.  The handle on the
- * server's file and its version are change-file.c's.
+ * server's file and its version are change-file.c's; a handle left to be
+ * closed is closed before anything else is sent through the server's file.
  *
  * A file that stays open and grows is sent every grow_ms, only the whole units
  * past what the server has; it is never blocked by that.
@@ -26,11 +27,12 @@
 #include <string.h>
 
 static void change_back_off(struct rf_change *change, int64_t first_ms, int64_t most_ms);
+static int change_trusted(int error);
 static int change_wants_send(const struct rf_change *change);
 static void change_drop_over(struct rf_change *change);
-static struct rf_change *change_pick(struct rf_changes *changes, int connected, int64_t now_ms, int64_t *wake_ms, int *put_away, int *grow);
+static struct rf_change *change_pick(struct rf_changes *changes, int connected, int64_t now_ms, int64_t *wake_ms, enum change_job *job);
 static int change_grows(const struct rf_changes *changes, const struct rf_change *change, int connected);
-static int change_run(struct change_sender *sender, struct rf_change *change, int put_away, int grow, int connected);
+static int change_run(struct change_sender *sender, struct rf_change *change, enum change_job job, int connected);
 static void change_grow(struct change_sender *sender, struct rf_change *change);
 static int change_flush(struct rf_changes *changes, struct rf_change *change, struct change_waiter **answers);
 static int change_grown(struct rf_changes *changes, struct rf_change *change);
@@ -53,6 +55,20 @@ change_back_off(
 	if (change->interval_ms > most_ms)
 		change->interval_ms = most_ms;
 	change->due_ms = rf_change_now_ms() + change->interval_ms;
+}
+
+/* Tells whether what the server took before a round stopped so did arrive. */
+static int
+change_trusted(
+	int error)
+{
+	if (error == CHANGE_YIELD || error == CHANGE_LATER || error == CHANGE_DISK_FULL)
+		return 1;
+	if (error == ETIMEDOUT || error == ECANCELED || error == EBUSY)
+		return 1;
+
+	/* Anything else may have left the server's file otherwise. */
+	return 0;
 }
 
 /* Tells whether a change has something the server is to get now; the lock is held. */
@@ -79,6 +95,9 @@ change_drop_over(
 	struct rf_change *older;
 	struct rf_change *next;
 
+	/* A handle one of them still has is the newer one's to close, for the version it tells. */
+	rf_change_inherit(change);
+
 	/* The newer file replaced them all; their fsyncs wait for it. */
 	for (older = change->over; older != NULL; older = next) {
 		next = older->over;
@@ -104,8 +123,7 @@ rf_change_sender_main(
 	int64_t wake_ms;
 	int64_t poll_ms;
 	int connected;
-	int put_away;
-	int grow;
+	enum change_job job;
 	int freed;
 
 	sender = argument;
@@ -128,7 +146,7 @@ rf_change_sender_main(
 		/* Nothing to do: sleeps until a change does or a time comes. */
 		now_ms = rf_change_now_ms();
 		wake_ms = now_ms + poll_ms;
-		change = change_pick(changes, connected, now_ms, &wake_ms, &put_away, &grow);
+		change = change_pick(changes, connected, now_ms, &wake_ms, &job);
 		if (change == NULL) {
 			changes->idle++;
 			if (changes->list == NULL)
@@ -140,12 +158,12 @@ rf_change_sender_main(
 			continue;
 		}
 		change->busy = 1;
-		if (put_away != 0)
+		if (job == CHANGE_JOB_PUT_AWAY)
 			change->ending = 1;
 
 		(void)pthread_mutex_unlock(&changes->lock);
 
-		freed = change_run(sender, change, put_away, grow, connected);
+		freed = change_run(sender, change, job, connected);
 		if (freed == 0) {
 			(void)pthread_mutex_lock(&changes->lock);
 
@@ -164,9 +182,10 @@ rf_change_sender_main(
 }
 
 /*
- * Chooses the change a sender takes next, an fsync's first and then the one
- * that waited longest, and last a growing file (*grow); NULL when there is
- * none, with *wake_ms made earlier when one becomes due.  The lock is held.
+ * Chooses the change a sender takes next and what to do with it: one with an
+ * fsync first, then a handle left to be closed, then what has waited longest,
+ * and last a growing file; NULL when there is none, with *wake_ms made earlier
+ * when one becomes due.  The lock is held.
  */
 static struct rf_change *
 change_pick(
@@ -174,25 +193,28 @@ change_pick(
 	int connected,
 	int64_t now_ms,
 	int64_t *wake_ms,
-	int *put_away,
-	int *grow)
+	enum change_job *job)
 {
 	struct rf_change *change;
 	struct rf_change *grower;
 	struct rf_change *best;
 	struct change_waiter *waiter;
-	int best_put_away;
-	int best_waiting;
+	enum change_job what;
+	enum change_job best_job;
+	int best_rank;
+	int rank;
 	int waiting;
 	int disk;
 	int net;
+	int round;
 	int growing;
+	int closing;
 	int end;
 
 	best = NULL;
 	grower = NULL;
-	best_put_away = 0;
-	best_waiting = 0;
+	best_job = CHANGE_JOB_ROUND;
+	best_rank = 0;
 	for (change = changes->list; change != NULL; change = change->next) {
 		if (change->busy != 0 || change->wanted != 0)
 			continue;
@@ -213,6 +235,18 @@ change_pick(
 		/* What nobody uses and the server has, or nobody wants, is put away. */
 		end = (change->unwanted != 0 || change->sent != 0) && change->users == 0;
 
+		/* A handle left open, or one of what is to be put away, is closed first; a held one is the newer one's. */
+		closing = connected != 0 && change->file != NULL && change->held_by == NULL && (change->leaving != 0 || end != 0);
+		if (closing != 0 && change->leave_due_ms > now_ms) {
+			if (change->leave_due_ms < *wake_ms)
+				*wake_ms = change->leave_due_ms;
+			closing = 0;
+		}
+
+		/* It is put away only with nothing open, unless the connection is gone. */
+		if (end != 0 && change->file != NULL && connected != 0)
+			end = 0;
+
 		/* One whose record found no room waits its time whole. */
 		if (end == 0 && change->disk_due_ms > now_ms) {
 			if (change->disk_due_ms < *wake_ms)
@@ -221,11 +255,9 @@ change_pick(
 		}
 		disk = 0;
 		net = 0;
+		round = 0;
 		waiting = 0;
-		if (end == 0) {
-			if (change->unwanted != 0 || change->sent != 0 || change->unflushed != 0 || change->doubtful != 0)
-				continue;
-
+		if (end == 0 && change->unwanted == 0 && change->sent == 0 && change->unflushed == 0 && change->doubtful == 0) {
 			/* The disk's part needs no connection and waits for no time. */
 			disk = change->modifiers == 0 && change->epoch != change->closed_epoch;
 			for (waiter = change->waiters; waiter != NULL; waiter = waiter->next) {
@@ -234,33 +266,50 @@ change_pick(
 					disk = 1;
 			}
 			net = change_wants_send(change);
-			if (disk == 0 && net == 0)
-				continue;
-			if (disk == 0 && connected == 0) {
+			round = disk;
+			if (disk == 0 && net != 0 && connected == 0)
 				change->offline = 1;
-				continue;
+			else if (disk == 0 && net != 0 && change->due_ms > now_ms) {
+				if (change->due_ms < *wake_ms)
+					*wake_ms = change->due_ms;
+			} else if (net != 0) {
+				round = 1;
 			}
 		}
-		if (disk == 0 && change->due_ms > now_ms) {
-			if (change->due_ms < *wake_ms)
-				*wake_ms = change->due_ms;
+		if (end != 0) {
+			if (change->due_ms > now_ms) {
+				if (change->due_ms < *wake_ms)
+					*wake_ms = change->due_ms;
+				continue;
+			}
+			what = CHANGE_JOB_PUT_AWAY;
+		} else if (round != 0 && (waiting != 0 || closing == 0)) {
+			what = CHANGE_JOB_ROUND;
+		} else if (closing != 0) {
+			what = CHANGE_JOB_CLOSE;
+			waiting = change->waiters != NULL;
+		} else {
 			continue;
 		}
 
-		/* An fsync goes first, then what has waited longest. */
-		if (best != NULL && best_waiting > waiting)
+		/* An fsync goes first, then a close, then what has waited longest. */
+		rank = 0;
+		if (what == CHANGE_JOB_CLOSE)
+			rank = 1;
+		if (waiting != 0)
+			rank = 2;
+		if (best != NULL && best_rank > rank)
 			continue;
-		if (best != NULL && best_waiting == waiting && best->since_ms <= change->since_ms)
+		if (best != NULL && best_rank == rank && best->since_ms <= change->since_ms)
 			continue;
 		best = change;
-		best_waiting = waiting;
-		best_put_away = end;
+		best_rank = rank;
+		best_job = what;
 	}
-	*put_away = best_put_away;
-	*grow = 0;
+	*job = best_job;
 	if (best == NULL && grower != NULL) {
 		best = grower;
-		*grow = 1;
+		*job = CHANGE_JOB_GROW;
 	}
 
 	/* Succeeded: the change, or NULL. */
@@ -281,6 +330,10 @@ change_grows(
 
 	/* Nothing of a disk that may have lost bytes goes to the server. */
 	if (change->doubtful != 0)
+		return 0;
+
+	/* A handle left to be closed is closed before anything more is written. */
+	if (change->leaving != 0)
 		return 0;
 
 	/* Not one that is blocked, held or done with. */
@@ -321,8 +374,7 @@ static int
 change_run(
 	struct change_sender *sender,
 	struct rf_change *change,
-	int put_away,
-	int grow,
+	enum change_job job,
 	int connected)
 {
 	struct rf_changes *changes;
@@ -331,12 +383,16 @@ change_run(
 	int freed;
 
 	changes = sender->changes;
-	if (put_away != 0) {
+	if (job == CHANGE_JOB_PUT_AWAY) {
 		freed = rf_change_put_away(changes, change, &sender->answers);
 		return freed;
 	}
-	if (grow != 0) {
+	if (job == CHANGE_JOB_GROW) {
 		change_grow(sender, change);
+		return 0;
+	}
+	if (job == CHANGE_JOB_CLOSE) {
+		(void)rf_change_close_left(changes, change);
 		return 0;
 	}
 
@@ -380,7 +436,6 @@ change_grow(
 	uint64_t size;
 	uint64_t first;
 	int looked;
-	int keep;
 	int error;
 
 	changes = sender->changes;
@@ -398,6 +453,22 @@ change_grow(
 	/* Nothing past what the server has is asked about nothing. */
 	if (change->size_low == change->size_high && size / RF_UNIT <= (change->size_low + RF_UNIT - 1U) / RF_UNIT)
 		return;
+
+	/*
+	 * There are units to send, so the file was written and the change is not
+	 * thrown away as unused: the older one's handle is taken and closed first.
+	 */
+	(void)pthread_mutex_lock(&changes->lock);
+
+	rf_change_inherit(change);
+
+	(void)pthread_mutex_unlock(&changes->lock);
+
+	if (change->leaving != 0) {
+		error = rf_change_close_left(changes, change);
+		if (error != 0)
+			return;
+	}
 
 	/* Only bytes on the disk are sent: what was not written back may be lost before it is read. */
 	error = change_flush(changes, change, &sender->answers);
@@ -425,8 +496,7 @@ change_grow(
 
 		(void)pthread_mutex_unlock(&changes->lock);
 	}
-	keep = error == CHANGE_YIELD || error == CHANGE_LATER;
-	rf_change_drop_file(changes, change, keep);
+	rf_change_leave_file(changes, change, change_trusted(error));
 }
 
 /*
@@ -636,12 +706,22 @@ change_send(
 
 	changes = sender->changes;
 
-	/* The release this round sends. */
+	/* The release this round sends; a handle an older one it holds still has is taken over. */
 	(void)pthread_mutex_lock(&changes->lock);
 
 	epoch = change->epoch;
+	rf_change_inherit(change);
 
 	(void)pthread_mutex_unlock(&changes->lock);
+
+	/* A handle left to be closed is closed before anything else is done with the server's file. */
+	if (change->leaving != 0) {
+		error = rf_change_close_left(changes, change);
+		if (error != 0) {
+			freed = change_failed(sender, change, epoch, CHANGE_LATER);
+			return freed;
+		}
+	}
 
 	looked = fstat(change->descriptor, &status);
 	if (looked != 0) {
@@ -981,10 +1061,11 @@ change_failed(
 	(void)pthread_mutex_unlock(&changes->lock);
 
 	/*
-	 * A round that stopped holds nothing open: the next one opens the file and
-	 * compares it again.  After a mere stop the hashes are still good.
+	 * A round that stopped writes no more through its handle: it is closed,
+	 * and the next round opens the file and compares it again.  After a mere
+	 * stop the hashes are still good.
 	 */
-	rf_change_drop_file(changes, change, error == CHANGE_YIELD || error == CHANGE_LATER || error == CHANGE_DISK_FULL);
+	rf_change_leave_file(changes, change, change_trusted(error));
 
 	return 0;
 }
@@ -1005,7 +1086,9 @@ rf_change_put_away(
 	uint64_t node;
 	int error;
 
-	rf_change_drop_file(changes, change, 0);
+	/* A handle still here goes with its connection, or with the halt, which waits for none. */
+	change->file = NULL;
+	change->leaving = 0;
 
 	/* The bytes of a change the server has become a copy of the cache. */
 	kept = NULL;
