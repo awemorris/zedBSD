@@ -21,12 +21,14 @@
   ownHandler(SCHEDULER_AUDIO_HOLDER, 'complete');
   ownHandler(SCHEDULER_AUDIO_HOLDER, 'ended');
   ownHandler(SCHEDULER_AUDIO_HOLDER, 'error');
+  ownHandler(SCHEDULER_AUDIO_HOLDER, 'audioprocess');
   var SCHEDULER_AUDIO_HANDLERS = {
     __proto__: null,
     statechange: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'onstatechange'),
     complete: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'oncomplete'),
     ended: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'onended'),
-    error: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'onerror')
+    error: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'onerror'),
+    audioprocess: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'onaudioprocess')
   };
   native.schedulerSupport({
     __proto__: null,

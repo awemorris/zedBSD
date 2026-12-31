@@ -23,10 +23,10 @@ these registrations; it does not add its own screen for registering one.
 
 | Task | Where |
 | --- | --- |
-| Set, change or remove the account's PIN | Settings → Security Keys → **Software Security Key** |
-| Register or remove a security key (up to five) | Settings → Security Keys → **Security keys** → Add Key, Remove |
+| Set or change the account's PIN | Settings → Sign-in → **PIN**; the compositor's card asks for the secrets |
+| Register or remove a security key (up to five) | Settings → Sign-in → **Security keys** → Add Key, Remove |
 | Set or change the key's own PIN, or reset the key | The same card → Change PIN, Reset Key; Add Key offers a first PIN to a key without one |
-| Choose what a key asks: PIN and touch, touch only, or neither to unlock | Settings → Security Keys → **Sign in with a security key** |
+| Choose what a key asks: PIN and touch, touch only, or neither to unlock | Settings → Sign-in → **Sign in with a security key** |
 | Turn the password, the PIN and the security key on or off for the login and lock screens | Settings → Users → **Sign-in Methods** |
 | Log in or unlock with the PIN or a key | The login screen and the lock screen |
 | Run a command as another user with the PIN or a key instead of the password | [`sudo --passkey`](../../userland/base/sudo/sudo.1) in a terminal |
@@ -46,8 +46,8 @@ these registrations; it does not add its own screen for registering one.
 | A key's PIN is sent to one key only. | A key that does not know the PIN counts it as a wrong try. |
 | A registration takes exactly one key being present. A USB key currently held by another program is not counted; if another card is lying on an NFC reader at that time, that card is registered. | A second device cannot slip in its own credential; keep only the key to be registered connected and clear the NFC reader. |
 | The login screen and the lock screen are different requests (`login` and `unlock`), and `sessiond` chooses which. An unlock is always of the session's own user. On an NFC reader, being there is the touch: a card already lying on the reader can answer a login with nobody doing anything (`sudo`'s request, `auth-fido2 NAME sudo`, takes only a card that arrives after the reader was empty). With that said, a login always asks for a touch; an unlock may go without one only if the account chose so, and the compositor sends `UNLOCK` only after the lock screen's swipe (`sessiond` does not see pointer or touch input). | The compositor of a session runs as its user, so it must not be able to name another account. |
-| The login and lock screens always accept the password or a security key: the methods cannot be only the PIN. | The methods can never shut an account out of the screens. |
-| Changing the PIN, the registered keys, how a key signs in or the sign-in methods asks for the account's password. A key reset asks for it too; setting or changing only the key's own PIN does not. | A reset erases the key and this machine's records of it. The key's PIN is checked by the key itself. |
+| The login and lock screens always accept the password or a security key: the methods cannot be only the PIN. An account without a password (`*passkey`) is never offered the password: it is offered the methods it chose of those it has, or all it has when it has none of them (a PIN alone is then enough). | The methods can never shut an account out of the screens. |
+| Changing the registered keys, how a key signs in or the sign-in methods asks for the account's password. A key reset asks for it too; setting or changing only the key's own PIN does not. A change of the account's PIN from the desktop is confirmed by `sessiond` ([Changing the PIN from the desktop](security.md#changing-the-pin-from-the-desktop)). | A reset erases the key and this machine's records of it. The key's PIN is checked by the key itself. |
 | The account's sign-in methods never turn the password off outside the login and lock screens: the console login, `su`, `sudo`, `passwd` and SSH take it whatever the methods are. `sudo --passkey` uses the PIN or a key only when the methods have it, and takes the password whenever neither signs in. | The PIN and the key are conveniences for the person at the machine, and the password is the way back in when they are lost. |
 | An application never gets a key's PIN. The compositor shows its own dialog. | A program cannot cover that dialog or type into it. |
 | The relying party of account sign-in is `zedbsd.login`. | It cannot collide with a web site's. |
@@ -64,10 +64,9 @@ First decide what the program wants to prove, and to whom.
 | Work on a key itself (information, its PIN, stored credentials) | `fidoctl`; from the desktop, the `kl_system_account_key_*` calls | |
 | Be a new base program that speaks CTAP to a key for some other purpose | The source files of [`libpasskey`](#libpasskey) | Its own CTAP code |
 
-A change of the PIN is to move to `kl_system_account_change`, which takes no
+A change of the PIN goes through `kl_system_account_change`, which takes no
 secret from the application: the compositor asks for them in a card of its own
-([Changing the PIN from the desktop](security.md#changing-the-pin-from-the-desktop-not-implemented-yet),
-not implemented yet).
+([Changing the PIN from the desktop](security.md#changing-the-pin-from-the-desktop)).
 
 The console login, `su`, `sudo` and SSH are checks of the first row too.
 `sudo` asks `passkey` for the PIN or a security key of the account when it is
@@ -99,7 +98,9 @@ What it has to know:
   asked about, from something it controls, and compares the user ID in the
   answer with that account's.
 - The PIN and the keys sign in people's accounts only: user ID 1000 and up, the
-  password not locked and the account not expired. For any other account, root
+  password not locked (`*passkey`, no password, is not locked:
+  [security.md](security.md#what-each-operation-changes)) and the account not
+  expired. For any other account, root
   included, the answer is `fail locked-account`.
 - It counts no failures and adds no delay, and sets no time limit on a
   password or a PIN. `sessiond` does this for the screens; another caller has
@@ -149,7 +150,7 @@ application:
 
   | Question | Decided by |
   | --- | --- |
-  | Does the account have a sign-in PIN (the Software Security Key)? | A `pin` line in `/etc/passkey`: four to six digits, checked by `passkey`. |
+  | Does the account have a sign-in PIN? | A `pin` line in `/etc/passkey`: four to six digits, checked by `passkey`. |
   | Does the security key have a PIN? | The key itself. It is set from Settings or `fidoctl`, has at least four characters, and the key counts wrong tries. |
   | Does a sign-in with the key ask for the key's PIN? | The account's `options` line (`key-pin`), chosen in Settings. |
 
@@ -371,7 +372,7 @@ account that Settings adds and the removal of an account's lines. The format is 
 ## Tests
 
 - Scenarios run on a system:
-  [the Security Keys page](../../tests/scenarios/apps/settings/security-keys.md),
+  [the Sign-in page](../../tests/scenarios/apps/settings/security-keys.md),
   [sign-in methods](../../tests/scenarios/apps/settings/sign-in-methods.md) and
   [the lock screen's keypad](../../tests/scenarios/desktop/lock/key-keypad.md).
   The steps with a key need real hardware.

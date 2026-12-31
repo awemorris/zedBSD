@@ -14,8 +14,9 @@
  * run as another user; and for account-admin, the lock of the
  * account files and their whole-file read and atomic replacement.
  *
- * The pure parts (account_password_check, account_shadow_replace,
- * account_environment) touch no file, so the host tests run them alone.
+ * The pure parts (account_password_check, account_password_kind,
+ * account_shadow_replace, account_environment) touch no file, so the host
+ * tests run them alone.
  */
 
 #ifndef USERLAND_BASE_COMMON_ACCOUNT_H
@@ -75,6 +76,17 @@
 #define ACCOUNT_PASSWORD_CHARACTER	3
 #define ACCOUNT_PASSWORD_SAME		4
 
+/* The password field of an account that signs in with a PIN or a security key and has no password. */
+#define ACCOUNT_SHADOW_PASSKEY		"*passkey"
+
+/* What the password field of a shadow line stands for (account_password_kind). */
+enum account_kind {
+	ACCOUNT_KIND_HASH,		/* a password's hash */
+	ACCOUNT_KIND_PASSKEY,		/* no password: ACCOUNT_SHADOW_PASSKEY alone */
+	ACCOUNT_KIND_LOCKED,		/* locked: any other field that begins with '!' or '*' */
+	ACCOUNT_KIND_EMPTY		/* empty: the empty password */
+};
+
 /* The secure PATH of a command run as another user, with the directories of the programs added by packages. */
 #define ACCOUNT_SECURE_PATH		"/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin"
 
@@ -84,6 +96,7 @@
 int account_password_check(const char *password, const char *previous, int by_root);
 const char *account_password_reason(int reason);
 int account_password_hash(const char *password, char *hash, size_t size);
+enum account_kind account_password_kind(const char *field, size_t length);
 int account_shadow_replace(const char *text, size_t length, const char *name, const char *hash, long day, char *output, size_t capacity, size_t *written);
 int account_shadow_set(const char *name, const char *hash);
 int account_in_wheel(const char *name, gid_t primary);

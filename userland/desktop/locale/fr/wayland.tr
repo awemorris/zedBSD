@@ -108,7 +108,7 @@ msg	This key is already registered with this site.	Cette clé est déjà enregis
 # userland/desktop/locale/wayland.keys:60
 msg	This key is locked after too many wrong PINs. It must be reset, which erases its registrations.	Cette clé est verrouillée après trop de codes PIN erronés. Elle doit être réinitialisée, ce qui efface ses enregistrements.
 # userland/desktop/locale/wayland.keys:61
-msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Security Keys.	Ce site demande une clé avec un code PIN, et celle-ci n'en a pas. Définissez-en un dans Paramètres > Clés de sécurité.
+msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Sign-in.	Ce site demande une clé avec un code PIN, et celle-ci n'en a pas. Définissez-en un dans Paramètres > Connexion.
 # userland/desktop/locale/wayland.keys:62
 msg	This site needs a key with a PIN, and this key has none. Set one with "fidoctl set-pin".	Ce site demande une clé avec un code PIN, et celle-ci n'en a pas. Définissez-en un avec « fidoctl set-pin ».
 # userland/desktop/locale/wayland.keys:63
@@ -864,3 +864,31 @@ msg	Output	Sortie
 
 # Not asked for by the source any more (kept for a text that comes back):
 # msg	Record the Screen	Enregistrer l’écran
+# The dialog that confirms who the person is (confirm-form.c, confirm-draw.c, system.c).
+msg	Confirm it is you	Confirmez votre identité
+msg	To change the PIN	Le code PIN va être modifié.
+msg	To set the PIN	Le code PIN va être défini.
+msg	To change the Secure PIN	Le Secure PIN va être modifié.
+msg	To set up the Secure PIN	Le Secure PIN va être configuré.
+msg	Choose four to six digits.	Choisissez de quatre à six chiffres.
+msg	Choose four to six digits.\nThey take the place of the PIN you have now.	Choisissez de quatre à six chiffres.\nIls remplaceront le code PIN actuel.
+msg	New PIN	Nouveau code PIN
+msg	Type it once more.	Saisissez-le une nouvelle fois.
+msg	The same again	À nouveau
+msg	Choose a password. It is for SSH, the text screen, and when the PIN cannot be used.	Choisissez un mot de passe. Il sert pour SSH, l'écran texte et quand le code PIN est inutilisable.
+msg	New password	Nouveau mot de passe
+msg	Setting up the security chip. This can take a few seconds...	Configuration de la puce de sécurité. Cela peut prendre quelques secondes...
+msg	Setting the PIN...	Définition du code PIN...
+msg	Recovery code	Secours
+msg	Secure PIN	Secure PIN
+msg	Set up the PIN	Configurer le code PIN
+msg	Set up the Secure PIN	Configurer le Secure PIN
+msg	Too many wrong PINs. Use your password.	Trop de codes PIN incorrects. Utilisez votre mot de passe.
+msg	Too many wrong PINs. Try again in 5 minutes.	Trop de codes PIN incorrects. Réessayez dans 5 minutes.
+msg	That did not work. Try again.	Cela n'a pas fonctionné. Réessayez.
+msg	That recovery code is wrong. Try again.	Code de secours incorrect. Réessayez.
+msg	Use four to six digits.	Utilisez de quatre à six chiffres.
+msg	The two do not match. Choose again.	Les deux saisies diffèrent. Choisissez à nouveau.
+msg	Use at least 8 characters.	Utilisez au moins 8 caractères.
+msg	The PIN was set	Le code PIN a été défini
+msg	If this was not you, look at Sign-in in Settings.	Si ce n'est pas vous, vérifiez « Méthodes de connexion » dans les Paramètres.

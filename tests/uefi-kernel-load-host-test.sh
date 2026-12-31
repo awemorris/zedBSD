@@ -25,11 +25,14 @@ $CC $FLAGS "$ROOT/tests/uefi-kernel-load-host-test.c" \
     "$LOADER/runtime-map.c" "$LOADER/runtime-pages.c" "$LOADER/volume-discovery.c" \
     "$LOADER/zedbsd-config.c" "$LOADER/root-config.c" \
     "$LOADER/boot-settings.c" "$LOADER/menu-files.c" "$LOADER/menu-firmware.c" \
-    "$LOADER/menu-keys.c" "$LOADER/menu-wait.c" "$LOADER/screen.c" "$LOADER/partitions.c" "$LOADER/boot-entries.c" "$LOADER/menu-run.c" \
+    "$LOADER/menu-keys.c" "$LOADER/menu-wait.c" \
+    "$LOADER/text-view.c" "$LOADER/machine-facts.c" \
+    "$COMMON/gallant-font.c" "$COMMON/boot-mark.c" "$COMMON/text-screen.c" \
+    "$COMMON/smbios.c" "$COMMON/start-screen.c" "$LOADER/screen.c" "$LOADER/partitions.c" "$LOADER/boot-entries.c" "$LOADER/menu-run.c" \
     "$COMMON/boot-menu.c" "$COMMON/boot-menu-cli.c" "$COMMON/boot-menu-config.c" \
     "$COMMON/boot-menu-draw.c" "$COMMON/boot-menu-edits.c" "$COMMON/boot-menu-options.c" \
     "$COMMON/boot-menu-recovery.c" \
-    "$COMMON/canvas.c" "$COMMON/menu-font.c" "$COMMON/menu-font-data.c" "$COMMON/boot-menu-hint.c" \
+    "$COMMON/canvas.c" "$COMMON/menu-font.c" "$COMMON/menu-font-data.c" \
     "$COMMON/boot-choice.c" "$COMMON/boot-config-edit.c" "$COMMON/boot-list.c" \
     "$COMMON/logo-path.c" "$COMMON/boot-override.c" "$COMMON/memory-map.c" "$COMMON/ufs-read.c" \
     -o "$WORK/test" || { echo "BUILD FAILED"; exit 1; }

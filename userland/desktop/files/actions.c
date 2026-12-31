@@ -11,12 +11,14 @@
  * trash, new folder, rename, undo and redo.
  *
  * The keyboard, the menus and the buttons all call these.  The ones that
- * take time start a task (task.c), which the main loop moves on a slice at
- * a time (fm_actions_tick); when it finishes, its outcome is recorded for
+ * take time start a task (task.c), which runs on the thread of the
+ * operations (task-run.c), or without one a slice at a time in the main
+ * loop (fm_actions_tick); when it finishes, its outcome is recorded for
  * undo, the folder is read again and what the task made is selected.
  */
 
 #include "files.h"
+#include "work.h"
 
 #include "userland/desktop/typed-log.h"
 
@@ -34,6 +36,9 @@
 
 /* How often a running task's progress is drawn, in milliseconds. */
 #define ACTIONS_PROGRESS_MS	150U
+
+/* How long a task just started is waited for, so that a quick one shows its outcome in the same frame, in milliseconds. */
+#define ACTIONS_START_WAIT_MS	20U
 
 /* The name a new folder gets. */
 #define ACTIONS_NEW_FOLDER	"untitled folder"
@@ -728,8 +733,8 @@ fm_action_cancel_task(
 	if (index < 0 || index >= app->task_count)
 		return;
 
-	/* It stops; the next tick finishes it. */
-	fm_task_cancel(app->tasks[index]);
+	/* It stops, once the call it is in returns; a tick then finishes it. */
+	fm_task_stop(app->tasks[index]);
 	fm_log("TASK cancel id=%u", app->tasks[index]->id);
 	app->dirty = 1;
 }
@@ -745,6 +750,7 @@ fm_actions_tick(
 	struct fm_task *task;
 	int more;
 	int index;
+	int error;
 
 	/* No task, nothing to do. */
 	if (app->task_count == 0)
@@ -752,7 +758,16 @@ fm_actions_tick(
 
 	/* The oldest task runs (tasks run one after another, as a queue). */
 	task = app->tasks[0];
-	more = fm_task_step(task, ACTIONS_BUDGET_MS);
+
+	/* A task not started yet goes to the thread of the operations; without the thread it runs here. */
+	if (app->operations != NULL && task->work == NULL && task->state == FM_TASK_PLANNING) {
+		error = fm_task_begin(task, app->operations);
+		if (error == 0)
+			(void)fm_work_wait(task->work, ACTIONS_START_WAIT_MS);
+	}
+
+	/* Its job's end is taken, or without a job a slice of it is done. */
+	more = fm_task_go_on(task, ACTIONS_BUDGET_MS);
 
 	/* A finished one is finished off and leaves the queue. */
 	if (more == 0) {
@@ -784,9 +799,15 @@ fm_actions_release(
 {
 	int index;
 
-	/* The tasks, stopped first so that what they were replacing goes back, and the one held for a question. */
+	/*
+	 * Every task is told to stop first, so that what they were replacing
+	 * goes back; then each is waited for and let go, and the one held for a
+	 * question.
+	 */
+	for (index = 0; index < app->task_count; index++)
+		fm_task_stop(app->tasks[index]);
 	for (index = 0; index < app->task_count; index++) {
-		fm_task_cancel(app->tasks[index]);
+		fm_task_wait(app->tasks[index]);
 		fm_task_free(app->tasks[index]);
 	}
 
@@ -1110,7 +1131,6 @@ actions_record(
 	struct fm_app *app,
 	struct fm_task *task)
 {
-	char trash[FM_PATH_MAX];
 	char **from;
 	char **to;
 	char **replaced;
@@ -1174,9 +1194,9 @@ actions_record(
 		if (task->results[index] == NULL)
 			continue;
 
-		/* A copy onto a disk with no usable trash cannot be undone by moving the copy to the Trash. */
+		/* A copy onto a disk with no usable trash (or not known to have one) cannot be undone by moving the copy to the Trash. */
 		if ((task->kind == FM_TASK_COPY || task->kind == FM_TASK_DUPLICATE) &&
-		    fm_trash_for(task->results[index], trash, sizeof(trash)) != 0)
+		    (task->trashless == NULL || task->trashless[index] != 0U))
 			continue;
 
 		/* An item already where it was asked to go changed nothing. */

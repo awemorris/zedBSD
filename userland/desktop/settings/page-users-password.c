@@ -73,8 +73,8 @@ static const struct {
 	const char *missing;
 } password_methods[PASSWORD_METHODS] = {
 	{ KL_SYSTEM_METHOD_PASSWORD, "Password", NULL },
-	{ KL_SYSTEM_METHOD_PIN, "PIN (Software Security Key)", "Not set up: set a PIN on the Security Keys page." },
-	{ KL_SYSTEM_METHOD_KEY, "Security Key", "No key registered: add one on the Security Keys page." },
+	{ KL_SYSTEM_METHOD_PIN, "PIN", "Not set up: set a PIN on the Sign-in page." },
+	{ KL_SYSTEM_METHOD_KEY, "Security Key", "No key registered: add one on the Sign-in page." },
 };
 
 static int password_available(const struct se_app *app);

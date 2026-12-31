@@ -108,7 +108,7 @@ msg	This key is already registered with this site.	此密钥已在此网站注�
 # userland/desktop/locale/wayland.keys:60
 msg	This key is locked after too many wrong PINs. It must be reset, which erases its registrations.	此密钥因 PIN 错误次数过多已被锁定。必须重置，重置会清除其中的注册信息。
 # userland/desktop/locale/wayland.keys:61
-msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Security Keys.	此网站需要带 PIN 的密钥，而此密钥没有 PIN。请在“设置 > 安全密钥”中设置。
+msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Sign-in.	此网站需要带 PIN 的密钥，而此密钥没有 PIN。请在“设置 > 登录”中设置。
 # userland/desktop/locale/wayland.keys:62
 msg	This site needs a key with a PIN, and this key has none. Set one with "fidoctl set-pin".	此网站需要带 PIN 的密钥，而此密钥没有 PIN。请使用“fidoctl set-pin”设置。
 # userland/desktop/locale/wayland.keys:63
@@ -864,3 +864,31 @@ msg	Output	输出
 
 # Not asked for by the source any more (kept for a text that comes back):
 # msg	Record the Screen	录制屏幕
+# The dialog that confirms who the person is (confirm-form.c, confirm-draw.c, system.c).
+msg	Confirm it is you	确认是您本人
+msg	To change the PIN	将更改 PIN 码。
+msg	To set the PIN	将设置 PIN 码。
+msg	To change the Secure PIN	将更改 Secure PIN。
+msg	To set up the Secure PIN	将设置 Secure PIN。
+msg	Choose four to six digits.	请设置 4 到 6 位数字。
+msg	Choose four to six digits.\nThey take the place of the PIN you have now.	请设置 4 到 6 位数字。\n它将代替您现在的 PIN 码。
+msg	New PIN	新 PIN 码
+msg	Type it once more.	请再输入一次。
+msg	The same again	再次输入
+msg	Choose a password. It is for SSH, the text screen, and when the PIN cannot be used.	请设置密码。它用于 SSH、文本界面以及无法使用 PIN 码时。
+msg	New password	新密码
+msg	Setting up the security chip. This can take a few seconds...	正在设置安全芯片，可能需要几秒钟...
+msg	Setting the PIN...	正在设置 PIN 码...
+msg	Recovery code	恢复代码
+msg	Secure PIN	Secure PIN
+msg	Set up the PIN	设置 PIN 码
+msg	Set up the Secure PIN	设置 Secure PIN
+msg	Too many wrong PINs. Use your password.	PIN 码错误次数过多，请使用密码。
+msg	Too many wrong PINs. Try again in 5 minutes.	PIN 码错误次数过多，请在 5 分钟后重试。
+msg	That did not work. Try again.	未能确认，请重试。
+msg	That recovery code is wrong. Try again.	恢复代码错误，请重试。
+msg	Use four to six digits.	请使用 4 到 6 位数字。
+msg	The two do not match. Choose again.	两次输入不一致，请重新设置。
+msg	Use at least 8 characters.	请至少使用 8 个字符。
+msg	The PIN was set	已设置 PIN 码
+msg	If this was not you, look at Sign-in in Settings.	如果不是您本人操作，请在“设置”的“登录方式”中查看。

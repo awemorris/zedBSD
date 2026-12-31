@@ -16,6 +16,28 @@ the selected FAT UUID and normalizes relative overlay/data/swap files.  It
 does not consume UEFI LoadOptions and has no fixed-kernel or embedded-parameter
 fallback.
 
+Before it reads the kernel, the loader shows its first screen: white, with the
+mark and lines on the machine (its maker and product from SMBIOS, the
+processor, the loader's version, the memory and the first Ethernet address,
+each only when it can be read), then what it starts (`Boot device: disk0:N
+File and args: /PATH PARAMETERS`, or the partition's `PARTUUID=` when the root
+cannot be opened), the keys, and a row of dots that grows by one every 0.2 s.
+It waits `menu.wait=` seconds (0 to 30, 1 without the line; the line is not
+passed to the kernel), then blacks the screen, draws the logo and reads the
+kernel.  Return opens the boot menu's command line and any other key the menu;
+a modifier, or a key with one, changes the boot (below) and opens nothing.  A
+key typed before the screen is up opens the menu without it, except Return,
+which is dropped as it may be left from the firmware's own menu.  With
+`menu.wait=0` there is no first screen.  A notice, that `zedbsd.bak` is booted
+or that `zedonce.cfg` is rejected, is shown on the screen, which then waits at
+least 10 s even with `menu.wait=0`; settings saved that did not reach the login
+are told without a longer wait.  In the menu, Escape on the main screen opens
+the command line; the first screen is shown once a start.  When no key at all
+is typed there for 60 s, the settings that would have started are booted.
+Where the screen cannot be drawn (no GOP, a GOP smaller than 640x400 or without
+`Blt`, no `Stall`), nothing is shown and no key is waited for, but a notice with
+a time of its own holds the console's text for it.
+
 A boot that cannot go on for want of usable settings or a kernel (no usable
 configuration, a missing `video=` mode, a missing or unusable kernel or zedBSD
 partition) shows the failure screen: the boot menu with the reason at its top,
@@ -44,14 +66,15 @@ logo to turn its ring of dots over.
 `logo=firmware` is a reserved word, not a file name.  The loader reads no
 file: the picture the firmware left on the screen (the maker's logo) is the
 logo.  It asks for no splash size, so the picture stays unless `video=` or the
-monitor's own size changes the GOP mode, which clears the screen.  Once text
-was written to the screen (a warning held on it) or the boot menu was opened,
-the screen under the boot is black instead.  The BIOS loader takes the word as
-a file name; with no such file it draws nothing.
+monitor's own size changes the GOP mode, which clears the screen.  Once the
+first screen or the boot menu was shown, or text was held on the screen, the
+screen under the boot is black instead.  The BIOS loader takes the word as a
+file name; with no such file it draws nothing.
 
 An image built with `CONFIG_BOOT_SPLASH=y` that starts by UEFI has
-`kmsg=quiet` and `logo=firmware`; other images name no logo, and a person adds
-`logo=` with a picture of their own.
+`kmsg=quiet`, `logo=firmware` and `menu.wait=0`, so no first screen draws over
+the picture (a key typed by then still opens the menu); other images name no
+logo, and a person adds `logo=` with a picture of their own.
 
 A one-time configuration changes the next boot only.  When the volume that
 holds `zedbsd.cfg` also holds `/zedonce.cfg` (a short 8.3 name, so every FAT
@@ -74,7 +97,7 @@ panic.wait=0
 ```
 
 A rejected file shows `zedonce.cfg rejected: invalid-character (line N)` on
-the console and the screen is held for 10 s (`BootServices->Stall`) before
+the console and on the first screen, which then waits at least 10 s before
 `zedbsd.cfg` is booted, so the reason can be read.  A rejected `zedbsd.cfg`
 is not booted; when no confirmed `zedtry.cfg` and no `zedbsd.bak` can take its
 place, the failure screen shows `zedbsd.cfg cannot be used: REASON, line N.`
@@ -84,16 +107,17 @@ the machine is left by switching it off and on.  The loader prints
 on its console.  When the boot menu is opened at such a start, "Start zedBSD"
 and the end of its 60 seconds start the one-time configuration, and the menu
 says so; what is chosen in the menu is made from `zedbsd.cfg`.  Once the
-one-time configuration has failed, "Start zedBSD" and leaving the menu start `zedbsd.cfg`.  From zedBSD,
-the volume with `zedbsd.cfg` is mounted at
-`/boot/boot0`: `cp test.cfg /boot/boot0/zedonce.cfg; sync; reboot`.
+one-time configuration has failed, "Start zedBSD" and the command line opened
+by leaving the menu start `zedbsd.cfg`.  From zedBSD, the volume with
+`zedbsd.cfg` is mounted at `/boot/boot0`:
+`cp test.cfg /boot/boot0/zedonce.cfg; sync; reboot`.
 
 Two keys change one boot without editing the file.  The loader reads
 the firmware's extended console input (`EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL`)
-when it starts, asking for exposed modifier keys, and again right after it
-parses the configuration: each time it drains the key queue and takes the
-modifier keys held at that moment from the key state the input reports with
-an empty queue.  It never waits for a key.  Ctrl held removes every
+when it starts, asking for exposed modifier keys, again right after it parses
+the configuration and while the first screen waits: each time it drains the key
+queue and takes the modifier keys held at that moment from the key state the
+input reports with an empty queue.  Ctrl held removes every
 `kmsg=` and `logo=` token from the record and appends `panic.action=halt`
 (unless the record has a `panic.action=`, which is kept, so that a panic leaves
 its report on the screen instead of resetting the machine) and `kmsg=console`,
