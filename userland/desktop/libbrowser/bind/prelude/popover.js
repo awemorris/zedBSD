@@ -67,9 +67,11 @@
     var listed = [];     // the auto and hint popovers shown, in the order they were (one that left the document may be in it still)
     var CLOSE_OF = new SAFE_WEAK_MAP();   // the close watcher of an auto or hint popover shown
     var PREV_FOCUS = new SAFE_WEAK_MAP(); // what had the focus before an auto or hint popover was shown, which gets it back
-    var SHOWN_KIND = new SAFE_WEAK_MAP(); // the kind a popover was shown as
+    var SHOWN_KIND = new SAFE_WEAK_MAP(); // the kind a popover was shown as (an auto one shown in a hint is a hint)
+    var ATTRIBUTE_KIND = new SAFE_WEAK_MAP(); // the kind its attribute said then
     var HIDING = new SAFE_WEAK_MAP();     // the popovers whose beforetoggle for being hidden is under way, and how many
     var hiding = 0;
+    var hintParent = null;                // the auto popover the first of the hints shown is in: hiding it hides them (null: none)
     var pressedPopover = null;            // what the pointerdown under way was on, for light dismiss
     var TARGET_ELEM = new SAFE_WEAK_MAP(), COMMAND_ELEM = new SAFE_WEAK_MAP();
     var NODE_CONNECTED = UNCURRY(Object.getOwnPropertyDescriptor(g.Node.prototype, 'isConnected').get);
@@ -169,7 +171,7 @@
       if (!listed.length) return;
       ancestor = pressedOn(target);
       if (ancestor !== pressed) return;
-      closeAbove(function (popover) { return popover === ancestor; }, function () { return true; }, false);
+      closeUntil(ancestor);
     };
     // The host of a shadow root, or null for what is none (a document, or the top of a tree taken out of one).  Only the browser's
     // own getter is asked: a page may give any of those a host of its own.
@@ -188,13 +190,29 @@
         if (wanted(listed[index])) closing[closing.length] = listed[index];
       for (index = 0; index < closing.length; index++) close(closing[index], null, restore);
     }
-    closePopovers = function (element) { closeAbove(function (popover) { return within(popover, element); }, function () { return true; }, false); };
+    function always() { return true; }
+    function isHint(popover) { return WEAK_MAP_GET(SHOWN_KIND, popover) === 'hint'; }
+    // Closes the popovers shown but endpoint and what it is in: over a hint, the auto popovers the hints are not in too.  The hints
+    // are listed after every auto popover, as showing an auto one hides them.
+    function closeUntil(endpoint) {
+      closeAbove(function (popover) { return popover === endpoint; }, always, false);
+      if (endpoint && isHint(endpoint))
+        closeAbove(function (popover) { return popover === hintParent; }, function (popover) { return !isHint(popover); }, false);
+    }
+    // The last popover shown that element is in, or source is, or null.
+    function topmostAround(element, source) {
+      var index, stop = around(element, source);
+      for (index = listed.length - 1; index >= 0; index--)
+        if (open(listed[index]) && stop(listed[index])) return listed[index];
+      return null;
+    }
+    closePopovers = function (element) { closeUntil(topmostAround(element, null)); };
     // The test of the popovers that stay when element is shown from source: those that either of them is in.
     function around(element, source) {
       return function (popover) { return within(popover, element) || (source && within(popover, source)); };
     }
     function showWithSource(element, source) {
-      var type = kind(element), doc = OWNER_DOCUMENT(element), focused, first;
+      var type = kind(element), doc = OWNER_DOCUMENT(element), focused, first, shown;
       need(element);
       if (open(element)) return;
       needShowable(element, null);
@@ -203,8 +221,8 @@
       // The listener of that event may have opened it, or taken it away; so may those of what is hidden for it.
       if (open(element)) return;
       if (kind(element) === type) needShowable(element, doc);
-      if (type === 'auto') closeAbove(around(element, source), function () { return true; }, false);
-      if (type === 'hint') closeAbove(around(element, source), function (popover) { return kind(popover) === 'hint'; }, false);
+      if (type === 'auto') closeAbove(around(element, source), always, false);
+      if (type === 'hint') closeAbove(around(element, source), isHint, false);
       if (open(element)) return;
       if (kind(element) !== type) throw new SAFE_DOM_EXCEPTION('The popover attribute changed while the element was being shown.', 'InvalidStateError');
       needShowable(element, doc);
@@ -212,7 +230,12 @@
       native.setPopover(element, true);
       unwatch(element);
       unlist(element);
-      WEAK_MAP_SET(SHOWN_KIND, element, type);
+      // An auto popover shown in a hint is one of the hints, and the first hint is of the auto popover it is in.
+      shown = listed.length && isHint(listed[listed.length - 1]) ? 'hint' : type;
+      if (type === 'hint' && (!listed.length || !isHint(listed[listed.length - 1]))) hintParent = topmostAround(element, source);
+      if (type === 'manual') shown = type;
+      WEAK_MAP_SET(SHOWN_KIND, element, shown);
+      WEAK_MAP_SET(ATTRIBUTE_KIND, element, type);
       first = listed.length === 0;
       if (type !== 'manual') {
         listed[listed.length] = element;
@@ -228,18 +251,20 @@
     }
     function hideWithSource(element, source) {
       need(element);
-      if (open(element)) hideAs(element, kind(element), source);
+      if (open(element)) hideAs(element, source);
     }
-    // Hides a shown popover of a kind.
-    function hideAs(element, type, source) {
-      // The auto popovers shown after it, and the hints in it, close first.
-      if (type === 'auto' && ARRAY_INDEX_OF(listed, element) >= 0)
-        closeAbove(function (popover) { return popover === element; }, function (popover) { return kind(popover) === 'auto' || within(element, popover); }, true);
+    // Hides a shown popover: first those shown after it, but the hints only with a hint or with the auto popover they are in.
+    function hideAs(element, source) {
+      var place = ARRAY_INDEX_OF(listed, element), all;
+      if (place >= 0) {
+        all = isHint(element) || (hintParent !== null && ARRAY_INDEX_OF(listed, hintParent) >= place);
+        closeAbove(function (popover) { return popover === element; }, function (popover) { return all || !isHint(popover); }, true);
+      }
       close(element, source || null, true);
     }
     popoverChanged = function (element) {
-      var type = WEAK_MAP_GET(SHOWN_KIND, element);
-      if (type !== undefined && open(element) && kind(element) !== type) hideAs(element, type, null);
+      var type = WEAK_MAP_GET(ATTRIBUTE_KIND, element);
+      if (type !== undefined && open(element) && kind(element) !== type) hideAs(element, null);
       // Without the attribute it is no popover: a toggle event under way is its last, and not joined with the next.
       if (kind(element) === null) WEAK_MAP_DELETE(PENDING_TOGGLE, element);
     };
