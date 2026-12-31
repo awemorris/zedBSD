@@ -1,0 +1,152 @@
+TT grid vertical-rl lines x=22 4:7 4:7 4:7 4:7 4:7 4:7 4:7
+TT grid vertical-rl lines x=41 4:7 4:7 4:7 4:7 4:7 4:7 4:7
+TT grid vertical-rl lines x=50 4:7 4:7 4:7 4:7 4:7 4:7 4:7
+TT grid vertical-rl lines x=70 4:0 4:1 4:2 4:3 4:5 4:7 4:7
+TT grid vertical-rl lines x=90 4:0 4:1 4:2 4:3 4:5 4:7 4:7
+TT grid vertical-rl lines x=100 2:0 2:1 2:2 2:3 2:5 2:8 2:10
+TT grid vertical-rl lines x=117 0:0 0:1 0:2 0:3 0:5 0:8 0:9
+TT grid vertical-rl lines x=133 0:0 0:1 0:2 0:3 0:5 0:8 0:9
+TT grid vertical-rl lines x=139 0:0 0:1 0:2 0:3 0:5 0:8 0:9
+TT rect vertical-rl lines 91,56,26,0
+TT grid vertical-rl paras x=22 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2
+TT grid vertical-rl paras x=41 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2
+TT grid vertical-rl paras x=50 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2
+TT grid vertical-rl paras x=70 d1:0 d1:1 d1:2 d1:2 d1:2 d1:2 d1:2
+TT grid vertical-rl paras x=90 d1:0 d1:1 d1:2 d1:2 d1:2 d1:2 d1:2
+TT grid vertical-rl paras x=100 d0:12 d0:13 d0:14 d0:15 d0:17 d0:19 d0:19
+TT grid vertical-rl paras x=117 d0:0 d0:1 d0:2 d0:3 d0:5 d0:8 d0:11
+TT grid vertical-rl paras x=133 d0:0 d0:1 d0:2 d0:3 d0:5 d0:8 d0:11
+TT grid vertical-rl paras x=139 d0:0 d0:1 d0:2 d0:3 d0:5 d0:8 d0:11
+TT rect vertical-rl paras 91,56,26,0
+TT grid vertical-lr lines x=22 0:0 0:1 0:2 0:3 0:5 0:8 0:9
+TT grid vertical-lr lines x=41 0:0 0:1 0:2 0:3 0:5 0:8 0:9
+TT grid vertical-lr lines x=50 2:0 2:1 2:2 2:3 2:5 2:8 2:10
+TT grid vertical-lr lines x=70 4:0 4:1 4:2 4:3 4:5 4:7 4:7
+TT grid vertical-lr lines x=90 4:0 4:1 4:2 4:3 4:5 4:7 4:7
+TT grid vertical-lr lines x=100 4:7 4:7 4:7 4:7 4:7 4:7 4:7
+TT grid vertical-lr lines x=117 4:7 4:7 4:7 4:7 4:7 4:7 4:7
+TT grid vertical-lr lines x=133 4:7 4:7 4:7 4:7 4:7 4:7 4:7
+TT grid vertical-lr lines x=139 4:7 4:7 4:7 4:7 4:7 4:7 4:7
+TT rect vertical-lr lines 67,104,26,0
+TT grid vertical-lr paras x=22 d0:0 d0:1 d0:2 d0:3 d0:5 d0:8 d0:11
+TT grid vertical-lr paras x=41 d0:0 d0:1 d0:2 d0:3 d0:5 d0:8 d0:11
+TT grid vertical-lr paras x=50 d0:12 d0:13 d0:14 d0:15 d0:17 d0:19 d0:19
+TT grid vertical-lr paras x=70 d1:0 d1:1 d1:2 d1:2 d1:2 d1:2 d1:2
+TT grid vertical-lr paras x=90 d1:0 d1:1 d1:2 d1:2 d1:2 d1:2 d1:2
+TT grid vertical-lr paras x=100 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2
+TT grid vertical-lr paras x=117 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2
+TT grid vertical-lr paras x=133 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2
+TT grid vertical-lr paras x=139 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2
+TT rect vertical-lr paras 67,44,26,0
+TT grid sideways-lr lines x=22 0:9 0:9 0:9 0:9 0:6 0:3 0:1
+TT grid sideways-lr lines x=41 0:9 0:9 0:9 0:9 0:6 0:3 0:1
+TT grid sideways-lr lines x=50 2:10 2:10 2:10 2:9 2:6 2:3 2:1
+TT grid sideways-lr lines x=70 4:7 4:7 4:7 4:7 4:6 4:3 4:1
+TT grid sideways-lr lines x=90 4:7 4:7 4:7 4:7 4:6 4:3 4:1
+TT grid sideways-lr lines x=100 4:7 4:7 4:7 4:7 4:7 4:7 4:7
+TT grid sideways-lr lines x=117 4:7 4:7 4:7 4:7 4:7 4:7 4:7
+TT grid sideways-lr lines x=133 4:7 4:7 4:7 4:7 4:7 4:7 4:7
+TT grid sideways-lr lines x=139 4:7 4:7 4:7 4:7 4:7 4:7 4:7
+TT rect sideways-lr lines 67,76,26,0
+TT grid sideways-lr paras x=22 d0:11 d0:11 d0:10 d0:9 d0:6 d0:3 d0:1
+TT grid sideways-lr paras x=41 d0:11 d0:11 d0:10 d0:9 d0:6 d0:3 d0:1
+TT grid sideways-lr paras x=50 d0:19 d0:19 d0:19 d0:19 d0:18 d0:15 d0:13
+TT grid sideways-lr paras x=70 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2 d1:1
+TT grid sideways-lr paras x=90 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2 d1:1
+TT grid sideways-lr paras x=100 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2
+TT grid sideways-lr paras x=117 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2
+TT grid sideways-lr paras x=133 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2
+TT grid sideways-lr paras x=139 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2
+TT rect sideways-lr paras 67,136,26,0
+TT grid sideways-rl lines x=22 4:7 4:7 4:7 4:7 4:7 4:7 4:7
+TT grid sideways-rl lines x=41 4:7 4:7 4:7 4:7 4:7 4:7 4:7
+TT grid sideways-rl lines x=50 4:7 4:7 4:7 4:7 4:7 4:7 4:7
+TT grid sideways-rl lines x=70 4:0 4:1 4:2 4:3 4:5 4:7 4:7
+TT grid sideways-rl lines x=90 4:0 4:1 4:2 4:3 4:5 4:7 4:7
+TT grid sideways-rl lines x=100 2:0 2:1 2:2 2:3 2:5 2:8 2:10
+TT grid sideways-rl lines x=117 0:0 0:1 0:2 0:3 0:5 0:8 0:9
+TT grid sideways-rl lines x=133 0:0 0:1 0:2 0:3 0:5 0:8 0:9
+TT grid sideways-rl lines x=139 0:0 0:1 0:2 0:3 0:5 0:8 0:9
+TT rect sideways-rl lines 91,56,26,0
+TT grid sideways-rl paras x=22 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2
+TT grid sideways-rl paras x=41 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2
+TT grid sideways-rl paras x=50 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2 d1:2
+TT grid sideways-rl paras x=70 d1:0 d1:1 d1:2 d1:2 d1:2 d1:2 d1:2
+TT grid sideways-rl paras x=90 d1:0 d1:1 d1:2 d1:2 d1:2 d1:2 d1:2
+TT grid sideways-rl paras x=100 d0:12 d0:13 d0:14 d0:15 d0:17 d0:19 d0:19
+TT grid sideways-rl paras x=117 d0:0 d0:1 d0:2 d0:3 d0:5 d0:8 d0:11
+TT grid sideways-rl paras x=133 d0:0 d0:1 d0:2 d0:3 d0:5 d0:8 d0:11
+TT grid sideways-rl paras x=139 d0:0 d0:1 d0:2 d0:3 d0:5 d0:8 d0:11
+TT rect sideways-rl paras 91,56,26,0
+TT case vertical-rl lines
+TT click 130,57 0:3 0:3
+TT click 100,27 2:1 2:1
+TT click 70,121 4:7 4:7
+TT click 41,57 4:7 4:7
+TT click 25,148 4:7 4:7
+TT click 139,22 0:0 0:0
+TT click 100,83 0:1 2:5
+TT click 45,100 4:3 4:7
+TT case vertical-rl paras
+TT click 130,57 d0:3 d0:3
+TT click 100,27 d0:13 d0:13
+TT click 70,121 d1:2 d1:2
+TT click 41,57 d1:2 d1:2
+TT click 25,148 d1:2 d1:2
+TT click 139,22 d0:0 d0:0
+TT click 100,83 d0:1 d0:17
+TT click 45,100 d1:2 d1:2
+TT case vertical-lr lines
+TT click 130,57 4:7 4:7
+TT click 100,27 4:7 4:7
+TT click 70,121 4:7 4:7
+TT click 41,57 0:3 0:3
+TT click 25,148 0:9 0:9
+TT click 139,22 4:7 4:7
+TT click 100,83 4:7 4:7
+TT click 45,100 4:3 2:7
+TT case vertical-lr paras
+TT click 130,57 d1:2 d1:2
+TT click 100,27 d1:2 d1:2
+TT click 70,121 d1:2 d1:2
+TT click 41,57 d0:3 d0:3
+TT click 25,148 d0:11 d0:11
+TT click 139,22 d1:2 d1:2
+TT click 100,83 d1:2 d1:2
+TT click 45,100 d1:2 d0:19
+TT case sideways-lr lines
+TT click 130,57 4:7 4:7
+TT click 100,27 4:7 4:7
+TT click 70,121 4:3 4:3
+TT click 41,57 0:9 0:9
+TT click 25,148 0:1 0:1
+TT click 139,22 4:7 4:7
+TT click 100,83 4:7 4:7
+TT click 45,100 4:7 2:5
+TT case sideways-lr paras
+TT click 130,57 d1:2 d1:2
+TT click 100,27 d1:2 d1:2
+TT click 70,121 d1:2 d1:2
+TT click 41,57 d0:9 d0:9
+TT click 25,148 d0:1 d0:1
+TT click 139,22 d1:2 d1:2
+TT click 100,83 d1:2 d1:2
+TT click 45,100 d1:2 d0:17
+TT case sideways-rl lines
+TT click 130,57 0:3 0:3
+TT click 100,27 2:1 2:1
+TT click 70,121 4:7 4:7
+TT click 41,57 4:7 4:7
+TT click 25,148 4:7 4:7
+TT click 139,22 0:0 0:0
+TT click 100,83 0:1 2:5
+TT click 45,100 4:3 4:7
+TT case sideways-rl paras
+TT click 130,57 d0:3 d0:3
+TT click 100,27 d0:13 d0:13
+TT click 70,121 d1:2 d1:2
+TT click 41,57 d1:2 d1:2
+TT click 25,148 d1:2 d1:2
+TT click 139,22 d0:0 d0:0
+TT click 100,83 d0:1 d0:17
+TT click 45,100 d1:2 d1:2

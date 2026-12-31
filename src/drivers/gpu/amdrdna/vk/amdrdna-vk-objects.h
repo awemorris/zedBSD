@@ -293,8 +293,12 @@ struct amdrdna_vk_video_query {
 
 /*
  * A VkSampler: the filters and the address modes a texture read uses,
- * whether coordinates are in pixels, and the depth compare a compare read
- * makes (VkCompareOp, when compare_enable is set).
+ * whether coordinates are in pixels, the depth compare a compare read
+ * makes (VkCompareOp, when compare_enable is set), the most samples an
+ * anisotropic filter takes (max_anisotropy, a float's bits, read only when
+ * anisotropy_enable is set), and the range and the bias of the levels of
+ * detail (minLod, maxLod and mipLodBias, a float's bits each; a sampler of
+ * the executor's own leaves them 0, level 0 alone).
  */
 struct amdrdna_vk_sampler {
 	uint32_t mag_filter;
@@ -307,6 +311,11 @@ struct amdrdna_vk_sampler {
 	uint32_t unnormalized;
 	uint32_t compare_enable;
 	uint32_t compare_op;
+	uint32_t anisotropy_enable;
+	uint32_t max_anisotropy;
+	uint32_t min_lod;
+	uint32_t max_lod;
+	uint32_t lod_bias;
 };
 
 /*

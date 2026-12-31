@@ -7,8 +7,9 @@
 
 /*
  * The cases of what the stage of a WGSL entry point may use, of the call of an
- * entry point, of what an entry point uses (its interface) and of two
- * resources of one entry point at one group and binding.
+ * entry point, of what an entry point uses (its interface), of two resources of
+ * one entry point at one group and binding and of the most bytes the variables
+ * of a function and the private variables of a shader may take.
  *
  * Every expected place, text and list is worked out by hand from the
  * language's rules.
@@ -36,6 +37,8 @@
 #define TEXTURE_VERTEX	"a storage texture that can be written cannot be used by a vertex shader"
 #define SHARED_BINDING	"two resources of a shader have the same group and binding"
 #define TOO_LARGE	"the module is too large to check"
+#define FUNCTION_BYTES	"the variables of a function take more than 8192 bytes"
+#define PRIVATE_BYTES	"the private variables of a shader take more than 8192 bytes"
 
 /* The stages that are refused, as bits. */
 #define V	(1U << WGSL_SHADER_VERTEX)
@@ -179,6 +182,7 @@ static uint32_t variable_named(const struct wgsl_module *module, const char *nam
 static void bindings_refused(const char *label, const char *before, const char *at, const char *after, const struct placed *placed, size_t count);
 static void bindings_accepted(const char *label, const char *source, const struct placed *placed, size_t count);
 static void check_bindings(void);
+static void check_variable_bytes(void);
 static void add(char *bytes, size_t *length, const char *text);
 static void check_large_calls(void);
 static void check_large_bindings(uint32_t entries, uint32_t pairs, int expected);
@@ -193,6 +197,7 @@ validate_uses_cases(void)
 	check_reach();
 	check_interfaces();
 	check_bindings();
+	check_variable_bytes();
 	check_large_calls();
 	check_large_bindings(5000U, 2500U, 0);
 	check_large_bindings(14000U, 5000U, EINVAL);
@@ -607,6 +612,52 @@ check_bindings(void)
 			  "var<uniform> a: i32; var<uniform> b: i32; @fragment fn e() { _ = a; _ = b; }", apart, 2U);
 	bindings_accepted("no entry point",
 			  "var<uniform> c: i32; var<uniform> d: i32; fn g() { _ = c; _ = d; }", pairs, 2U);
+}
+
+/*
+ * A function's variables, and the private variables one shader uses, may take
+ * 8192 bytes: 2048 words of 4 bytes and not one more.
+ */
+static void
+check_variable_bytes(void)
+{
+	validate_good("a function variable of 8192 bytes",
+		      "@compute @workgroup_size(1) fn e() { var a: array<u32, 2048>; a[0] = 1u; }");
+	validate_bad("a function variable of 8196 bytes", "@compute @workgroup_size(1) fn e() { var ", "a",
+		     ": array<u32, 2049>; a[0] = 1u; }", FUNCTION_BYTES);
+	validate_bad("a function variable of 2000000000 bytes", "@compute @workgroup_size(1) fn e() { var ", "a",
+		     ": array<u32, 500000000>; a[0] = 1u; }", FUNCTION_BYTES);
+	validate_bad("two variables of a function",
+		     "@compute @workgroup_size(1) fn e() { var a: array<u32, 2000>; if a[0] == 0u { var ", "b",
+		     ": array<u32, 49>; b[0] = 1u; } }", FUNCTION_BYTES);
+	validate_bad("a function no entry point reaches", "fn helper() { var ", "a", ": array<vec4f, 513>; }",
+		     FUNCTION_BYTES);
+	validate_good("two functions of 8192 bytes each",
+		      "fn helper() { var b: array<u32, 2048>; } fn other() { var c: array<u32, 2048>; }"
+		      " @compute @workgroup_size(1) fn e() { var a: array<u32, 2048>; helper(); other(); }");
+
+	validate_good("a private variable of 8192 bytes",
+		      "var<private> a: array<u32, 2048>; @compute @workgroup_size(1) fn e() { a[0] = 1u; }");
+	validate_bad("a private variable of 8196 bytes", "var<private> ", "a",
+		     ": array<u32, 2049>; @compute @workgroup_size(1) fn e() { a[0] = 1u; }", PRIVATE_BYTES);
+	validate_bad("two private variables of one shader", "var<private> a: array<u32, 1025>; var<private> ", "b",
+		     ": array<u32, 1024>; fn helper() { b[0] = 1u; }"
+		     " @compute @workgroup_size(1) fn e() { a[0] = 1u; helper(); }", PRIVATE_BYTES);
+	validate_bad("the second shader's private variables",
+		     "var<private> a: array<u32, 1025>; var<private> ", "b",
+		     ": array<u32, 1024>; @fragment fn f() { a[0] = 1u; }"
+		     " @compute @workgroup_size(1) fn e() { a[0] = 1u; b[0] = 1u; }", PRIVATE_BYTES);
+	validate_good("private variables of two shaders",
+		      "var<private> a: array<u32, 1025>; var<private> b: array<u32, 1024>;"
+		      " @fragment fn f() { a[0] = 1u; } @compute @workgroup_size(1) fn e() { b[0] = 1u; }");
+	validate_good("a private variable no shader uses",
+		      "var<private> a: array<u32, 500000000>; @compute @workgroup_size(1) fn e() { }");
+	validate_good("workgroup memory is not of this limit",
+		      "var<workgroup> a: array<u32, 4096>; @compute @workgroup_size(1) fn e() { a[0] = 1u; }");
+
+	validate_allocations("private variables of two shaders",
+			     "var<private> a: array<u32, 1025>; var<private> b: array<u32, 1024>;"
+			     " @fragment fn f() { a[0] = 1u; } @compute @workgroup_size(1) fn e() { b[0] = 1u; }");
 }
 
 /* Adds text to a large source, when it fits. */

@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!-- The page tests/browser-webaudio/kept.html goes to: it goes back once the time its fragment names (ms) is over. -->
+<html><body>
+<p>Away.</p>
+<script>
+addEventListener('load', function () {
+  setTimeout(function () { history.back(); }, Number(location.hash.slice(1)));
+});
+</script>
+</body></html>

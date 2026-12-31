@@ -1405,6 +1405,8 @@ inode_rename(
 	return 0;
 }
 
+int inode_rename_respells(const struct inode *fd, const struct componentname *fn, const struct inode *td, const struct componentname *tn, const struct inode *s, const struct inode *t)
+{ (void)fd; (void)fn; (void)td; (void)tn; (void)s; (void)t; return 0; }
 int vfs_access(const struct inode *i, const struct ucred *c, int m) { (void)i; (void)c; (void)m; return 0; }
 int vfs_may_remove(const struct inode *d, const struct inode *v, const struct ucred *c) { (void)d; (void)v; (void)c; return 0; }
 int vfs_may_rename(const struct inode *fd, const struct inode *s, const struct inode *td, const struct inode *t, const struct ucred *c)

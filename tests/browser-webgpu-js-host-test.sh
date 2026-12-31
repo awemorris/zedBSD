@@ -6,12 +6,13 @@
 # moves every young cell.  tests/browser-webgpu-js/insecure.html is rendered from a data: URL, which is not a secure
 # context; tests/browser-webgpu-js/frame.html has frames that go or navigate while a request waits and more origins
 # than a process has sessions; tests/browser-webgpu-js/churn.html asks for ten thousand adapters, and its most memory
-# is compared with a short run's.  A page prints WEBGPU PASS group name or WEBGPU FAIL group name why on the console
+# is compared with a short run's.  tests/browser-webgpu-js/device.html asks for devices and looks at what adapters and
+# devices say and do, also as the collector moves.  A page prints WEBGPU PASS group name or WEBGPU FAIL group name why on the console
 # and WEBGPU DONE when it ran to the end.  The Khronos validation layer is turned on when the host has it, and a
 # validation message fails the test.  The files in WORK_DIR are written over, and none is removed.
 # Last line: browser-webgpu-js-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-webgpu-js-host-test.sh [--only GROUP]... [WORK_DIR]
-# GROUP is base (every page of this list); --only keeps only the groups named.
+# GROUP is base (every page of this list but device.html) or device; --only keeps only the groups named.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 cd "$(dirname -- "$0")/.."
@@ -158,6 +159,19 @@ if wanted base; then
 	else
 		echo "ok: churn: ${long} KiB against ${short} KiB"
 	fi
+fi
+
+if wanted device; then
+	# The adapter and the device, as usual and as the collector moves.
+	(BROWSER_WEBGPU=1; settle=60000; export BROWSER_WEBGPU; render device "$pages/device.html" --render --gpu-first)
+	judge device $? device
+	(BROWSER_WEBGPU=1 VM_GC_MOVE=64 VM_GC_BODIES=1
+		settle=60000
+		export BROWSER_WEBGPU VM_GC_MOVE VM_GC_BODIES
+		render device-moving "$pages/device.html" --render --gpu-first)
+	judge device-moving $? device
+	(BROWSER_WEBGPU=1; settle=60000; export BROWSER_WEBGPU; render device-threads "$pages/device.html" --render --async --gpu-first --threads)
+	judge device-threads $? device
 fi
 
 if [ "$failures" -ne 0 ]; then

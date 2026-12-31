@@ -23,10 +23,17 @@
 #ifndef KEILAND_BROWSER_WASM_API_H
 #define KEILAND_BROWSER_WASM_API_H
 
+#include "wasm/compile-job.h"
 #include "wasm/instance.h"
 
-/* The most bytes a module of a script's may have: its reading and checking stop the page for that long. */
+/* The most bytes a module of a script's may have: what is compiled where it is asked for stops the page for that long. */
 #define WASM_API_MAX_BYTES	(64U * 1024U * 1024U)
+
+/*
+ * The fewest bytes that are compiled away from the page's thread: fewer take
+ * less than the way there and back.
+ */
+#define WASM_API_LATER_BYTES	(16U * 1024U)
 
 /* Tells whether the environment asks for the WebAssembly object (BROWSER_WASM=1); read once, any thread (api.c). */
 int wasm_api_wanted(void);
@@ -84,6 +91,18 @@ int wasm_api_allowed(struct vm_realm *realm, const char *who);
  * module, VM_THROWN, or an errno value.  It runs no script (api-module.c).
  */
 int wasm_api_compile(struct vm_realm *realm, const char *who, vm_value source, struct wasm_shared_module **shared);
+
+/* Throws the CompileError of what is wrong with a module's bytes: VM_THROWN, or an errno value (api-module.c). */
+int wasm_api_compile_error(struct vm_realm *realm, const char *who, const struct wasm_error *error);
+
+/*
+ * Ends what a compiling the host took (realm->compile_wasm_later) was for,
+ * once it is done: makes the Module, and the instance, and settles the
+ * promise.  request is the body the host was given, a slot the collector
+ * knows.  The host drops compiling after.  Returns 0, VM_TERMINATED or an
+ * errno value (api-async.c).
+ */
+int wasm_api_compiled(struct vm_realm *realm, struct wasm_compiling *compiling, const vm_value *request);
 
 /* Makes a Module object of a prototype, which takes the use of shared on success: 0, or an errno value (api-module.c). */
 int wasm_api_module_new(struct vm_realm *realm, struct wasm_shared_module *shared, struct vm_object *prototype, vm_value *result);

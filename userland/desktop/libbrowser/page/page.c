@@ -1035,6 +1035,9 @@ page_destroy(
 	bind_webgl_leave(page);
 	bind_webgpu_leave(page);
 
+	/* Modules that compile for its scripts would wake a page that is going: they are let go. */
+	bind_wasm_leave(page);
+
 	/* The input a request for files waits for is no root either, and the program hears that the request is over. */
 	page_files_abandon(page);
 
@@ -9357,6 +9360,39 @@ page_script_animation(
 	else
 		page->motions_none = page->motions_told = 0;
 	return window != NULL ? bind_rendering_request(window) : 0;
+}
+
+/*
+ * Holds an element's animation a script gave it at another time (seconds) of its progress timeline; 1 when it shows another value
+ * (the element's style is computed again at the next layout).
+ */
+int
+page_script_animation_time(
+	void *context,
+	struct dom_element *element,
+	uint32_t id,
+	double current,
+	int edge)
+{
+	struct css_motions *motions;
+	struct bind_window *frames;
+	struct page *page;
+
+	/* A frame's document keeps it in its window's table (none made: it has no animation). */
+	page = page_of_document(context, element->node.document);
+	motions = page->motions;
+	frames = page_frame_window(element->node.document);
+	if (frames != NULL)
+		motions = frames->motions_state != NULL ? frames->motions_state->motions : NULL;
+	if (motions == NULL)
+		return 0;
+	if (!css_motions_scripted_time(motions, element, id, current, edge))
+		return 0;
+
+	/* The next frame of a frame's document lays it out again. */
+	if (frames != NULL && frames->motions_state != NULL)
+		frames->motions_state->wake = 1;
+	return 1;
 }
 
 /*

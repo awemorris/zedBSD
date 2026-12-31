@@ -3241,12 +3241,15 @@ execute_texture(
 		words.mipmap_mode = sampler->mipmap_mode;
 		words.min_lod = sampler->min_lod;
 		words.max_lod = sampler->max_lod;
+		words.lod_bias = sampler->lod_bias;
 		words.address_u = sampler->address_u;
 		words.address_v = sampler->address_v;
 		words.address_w = sampler->address_w;
 		words.unnormalized = sampler->unnormalized;
 		words.compare_enable = sampler->compare_enable;
 		words.compare_op = sampler->compare_op;
+		words.anisotropy_enable = sampler->anisotropy_enable;
+		words.max_anisotropy = sampler->max_anisotropy;
 		nvrtx_exec_sampler_words(sampler->words, &words);
 		sampler->words_made = true;
 	}

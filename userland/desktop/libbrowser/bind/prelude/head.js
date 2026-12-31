@@ -28,7 +28,8 @@
     nameAccessor(d.get, 'get ', key);
     nameAccessor(d.set, 'set ', key);
   }
-  // Object.defineProperty with that naming (natively, since it is what nearly every member of the prelude is defined with).
+  // Object.defineProperty with that naming (natively, since it is what nearly every member of the prelude is defined with).  It makes a
+  // function that is a member's value a method too, unless the name starts with a capital letter or _ or is constructor.
   var OBJECT_DEFINE_PROPERTY = native.define;
   function REFLECT_DEFINE_PROPERTY(o, key, d) { nameAccessors(key, d); return REFLECT_DEFINE_PROPERTY_AS_IS(o, key, d); }
   // A member of the web platform: enumerable as Web IDL makes it, but for an interface object or a namespace on the global object (a name
@@ -42,12 +43,14 @@
   }
   // Makes the members of the kept interfaces enumerable (a class's methods and accessors are not): the own string keys of the interface
   // object and of its prototype, but not a function's length, name and prototype, the prototype's constructor, or the prelude's own
-  // state (a name that starts with _).  An interface published once is not kept: net.js publishes only what it added itself.
+  // state (a name that starts with _).  The interface object's prototype is made read-only (an ordinary function's is not).
+  // An interface published once is not kept: net.js publishes only what it added itself.
   function publishMembers() {
     var i;
     for (i = 0; i < INTERFACES.length; i++) {
       native.publish(INTERFACES[i], true);
       native.publish(INTERFACES[i].prototype, false);
+      OBJECT_DEFINE_PROPERTY(INTERFACES[i], 'prototype', { __proto__: null, writable: false });
     }
     INTERFACES.length = 0;
   }

@@ -68,6 +68,7 @@ static void test_evict(void);
 static void test_reuse(void);
 static void test_refused(void);
 static void test_close_alive(void);
+static void test_extended_format(void);
 static struct webgpu_buffer *make_buffer(uint64_t size, uint32_t usage);
 static struct webgpu_group_layout *make_group_layout(const struct webgpu_layout_entry *entries, uint32_t count);
 static struct webgpu_group *make_group(struct webgpu_group_layout *layout, struct webgpu_buffer **buffers, uint32_t count, uint64_t size);
@@ -92,6 +93,7 @@ run_sets_checks(void)
 	test_evict();
 	test_reuse();
 	test_refused();
+	test_extended_format();
 	test_close_alive();
 }
 
@@ -610,6 +612,42 @@ test_refused(void)
 
 	webgpu_object_release(&first->object);
 	webgpu_object_release(&second->object);
+	settle();
+}
+
+/*
+ * On a GPU without the extended storage formats, a shape of a two-channel
+ * format is refused also when a shape like it of a core format was made
+ * first.
+ */
+static void
+test_extended_format(void)
+{
+	static const char *const core =
+		"@group(0) @binding(0) var t: texture_storage_2d<r32float, write>;\n"
+		"@compute @workgroup_size(1) fn main() { textureStore(t, vec2u(), vec4f()); }\n";
+	static const char *const extended =
+		"@group(0) @binding(0) var t: texture_storage_2d<rg32float, write>;\n"
+		"@compute @workgroup_size(1) fn main() { textureStore(t, vec2u(), vec4f()); }\n";
+	struct webgpu_compute_pipeline *first;
+	struct webgpu_compute_pipeline *second;
+	struct webgpu_compute_pipeline *third;
+	uint8_t kept;
+
+	kept = run.extended_formats;
+	run.extended_formats = 0U;
+	first = make_pipeline(NULL, core);
+	run_check(first->object.invalid == 0, "a storage texture of a core format");
+	second = make_pipeline(NULL, extended);
+	run_check(second->object.invalid != 0, "a format the GPU cannot store is refused after a core one of its shape");
+	run.extended_formats = 1U;
+	third = make_pipeline(NULL, extended);
+	run_check(third->object.invalid == 0, "the same shader on a GPU that stores the format");
+	run.extended_formats = kept;
+
+	webgpu_object_release(&first->object);
+	webgpu_object_release(&second->object);
+	webgpu_object_release(&third->object);
 	settle();
 }
 

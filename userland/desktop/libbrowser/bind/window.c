@@ -491,6 +491,10 @@ bind_window_create(
 	/* A string made into code, and bytes compiled as a WebAssembly module, are checked against the document's Content-Security-Policies. */
 	realm->compile_strings = bind_csp_compile_strings;
 	realm->compile_wasm = bind_csp_compile_wasm;
+#if VM_HEAP_NEW
+	/* A large module is compiled away from the realm's thread, and the page's rounds end it. */
+	realm->compile_wasm_later = bind_wasm_later;
+#endif
 	realm->code_like = bind_trusted_code;
 	realm->host_clock = window_date_clock;
 	made->next_timer_id = 1;
@@ -740,6 +744,9 @@ bind_window_detach(
 	bind_web_audio_forget(window);
 	bind_webgl_forget(window);
 	bind_webgpu_forget(window);
+
+	/* The modules that compile for it are waited for no more. */
+	bind_wasm_forget(window);
 
 	/* Its locks are let go while its ports still reach, then its ends and the workers it owns are ended. */
 	bind_locks_leave(window);

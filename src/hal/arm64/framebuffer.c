@@ -340,50 +340,6 @@ arm64_framebuffer_given_up(
 }
 
 /*
- * Shows a test pattern for three seconds: the left third red, the middle
- * green and the right blue, with a white frame 16 pixels wide.  Seen on a
- * board, it tells whether the display shows what the CPU writes, where, and
- * in which colour order.
- */
-void
-arm64_framebuffer_test_pattern(
-	void)
-{
-	uint32_t value;
-	unsigned x;
-	unsigned y;
-
-	/* Nothing to show without a framebuffer. */
-	if (pixels == 0)
-		return;
-
-	/* Each pixel: the frame, or the colour of its third. */
-	for (y = 0; y < height; y++) {
-		for (x = 0; x < width; x++) {
-			value = colour(12);
-			if (x >= width / 3U)
-				value = colour(10);
-			if (x >= width / 3U * 2U)
-				value = colour(9);
-			if (x < 16U ||
-			    y < 16U ||
-			    x >= width - 16U ||
-			    y >= height - 16U)
-				value = colour(15);
-			put_pixel(pixels, x, y, value);
-		}
-	}
-
-	/* Out to memory, then time to look at it. */
-	flush_screen();
-	arm64_delay_ms(3000U);
-
-	/* Black again for the console. */
-	fill_screen(colour(0));
-	flush_screen();
-}
-
-/*
  * Reports what the firmware gave for the framebuffer.
  */
 void

@@ -380,6 +380,8 @@ static void home_erase_bytes(struct kwl_server *server, uint32_t bytes);
 static int home_launch(struct kwl_server *server, unsigned app);
 static void home_launched(struct kwl_server *server, pid_t pid, int error, void *context);
 static struct kwl_object *home_running_window(struct kwl_server *server, unsigned app);
+static int home_window_is_other(unsigned app, const char *app_id);
+static void home_program(unsigned app, char *program, size_t size);
 static void home_search_changed(struct kwl_server *server);
 static void home_log_icons(void);
 static float home_ease(float t);
@@ -3038,9 +3040,10 @@ home_tell_missing(
 /*
  * Finds the latest window (the highest map order, on any desktop) of an
  * application of the list that runs already: a window whose application ID
- * has the application's picture (icons.c), or for an application without
- * a picture the name of its program (the command's first word's last part,
- * not a shell).  Returns NULL when it does not run.
+ * has the application's picture (icons.c) and is not the name of another
+ * application's program, or for an application without a picture the name of
+ * its program (the command's first word's last part, not a shell).  Returns
+ * NULL when it does not run.
  */
 static struct kwl_object *
 home_running_window(
@@ -3051,18 +3054,12 @@ home_running_window(
 	struct kwl_object *surface;
 	struct kwl_object *found;
 	char program[64];
-	const char *start;
-	size_t length;
 	int picture;
+	int other;
 	int same;
 
-	/* The program's name: the command's first word, after its last slash. */
-	length = strcspn(home_apps[app].command, " ");
-	start = home_apps[app].command;
-	(void)snprintf(program, sizeof(program), "%.*s", (int)length, start);
-	start = strrchr(program, '/');
-	if (start != NULL)
-		memmove(program, start + 1, strlen(start + 1) + 1U);
+	/* The program's name, which an application without a picture is found by. */
+	home_program(app, program, sizeof(program));
 
 	/* Every shown toplevel window of every client: the latest one of the application. */
 	found = NULL;
@@ -3083,6 +3080,11 @@ home_running_window(
 				picture = kwl_icon_for_app_id(surface->app_id);
 				if (picture != home_apps[app].picture)
 					continue;
+
+				/* Two applications may share a picture (Files and Remote Files). */
+				other = home_window_is_other(app, surface->app_id);
+				if (other)
+					continue;
 			} else {
 				same = strcmp(surface->app_id, program);
 				if (same != 0)
@@ -3100,6 +3102,57 @@ home_running_window(
 
 	/* Succeeded: the window, or NULL. */
 	return found;
+}
+
+/*
+ * Reports whether an application ID is the program's name of another
+ * application of the list, and not of this one.
+ */
+static int
+home_window_is_other(
+	unsigned app,
+	const char *app_id)
+{
+	char program[64];
+	unsigned index;
+	int differs;
+
+	/* The application's own window. */
+	home_program(app, program, sizeof(program));
+	differs = strcmp(app_id, program);
+	if (differs == 0)
+		return 0;
+
+	/* A window of another application of the list. */
+	for (index = 0U; index < home_app_count; index++) {
+		home_program(index, program, sizeof(program));
+		differs = strcmp(app_id, program);
+		if (differs == 0)
+			return 1;
+	}
+
+	/* No application's name: the picture alone says whose it is. */
+	return 0;
+}
+
+/* Copies the name of an application's program: the command's first word, after its last slash. */
+static void
+home_program(
+	unsigned app,
+	char *program,
+	size_t size)
+{
+	const char *start;
+	size_t length;
+
+	/* The command's first word. */
+	length = strcspn(home_apps[app].command, " ");
+	(void)snprintf(program, size, "%.*s", (int)length, home_apps[app].command);
+
+	/* What follows its last slash. */
+	start = strrchr(program, '/');
+	if (start != NULL)
+		memmove(program, start + 1, strlen(start + 1) + 1U);
 }
 
 /* Lays the icons out again for a changed search, selects the first result and says what was found. */

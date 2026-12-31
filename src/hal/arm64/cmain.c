@@ -95,8 +95,6 @@ arm64_cmain(
 		hal_puts("hal: framebuffer is ready\n");
 		arm64_framebuffer_describe();
 		arm64_led_stage(3);
-		arm64_framebuffer_test_pattern();
-		arm64_framebuffer_describe();
 	} else {
 		hal_puts("hal: framebuffer is unavailable; using the UART-only console\n");
 		arm64_led_stage(6);

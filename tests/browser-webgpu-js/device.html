@@ -1,0 +1,324 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>webgpu device</title>
+<body>
+<script>
+// Each line is "WEBGPU PASS group name" or "WEBGPU FAIL group name why"; the last one is "WEBGPU DONE".
+//
+// What an adapter and a device say and do: their features, limits and information, the request of a device and what it
+// refuses, a device's queue, label and loss, and devices the page lets go of.  The loss of the GPU itself cannot be
+// made from a page; tests/browser-webgpu-device-host-test checks it below the bindings.
+
+function check(group, name, value, why) {
+	console.log(value ? 'WEBGPU PASS ' + group + ' ' + name : 'WEBGPU FAIL ' + group + ' ' + name + ' ' + (why || ''));
+}
+
+function thrown(run) {
+	try {
+		run();
+	} catch (error) {
+		return error;
+	}
+	return null;
+}
+
+async function rejected(promise) {
+	try {
+		await promise;
+	} catch (error) {
+		return error;
+	}
+	return null;
+}
+
+function wait(milliseconds) {
+	return new Promise(resolve => setTimeout(resolve, milliseconds));
+}
+
+// Keeps a timer pending while a promise waits, so the page is not taken as settled: a lost promise is no work to wait
+// for.  Gives 'pending' when it does not resolve.
+async function held(promise) {
+	let done = false;
+	promise.then(() => { done = true; });
+	for (let tries = 0; !done && tries < 100; tries++)
+		await wait(20);
+	return done ? promise : 'pending';
+}
+
+// Allocates and drops enough for the collector to run over what was let go.
+function churn() {
+	let kept = [];
+	for (let index = 0; index < 20000; index++)
+		kept.push({ index: index, text: 'x' + index, list: [index, index + 1] });
+	kept = null;
+}
+
+// The error a rejection is, as text for the report.
+function said(error) {
+	return error === null ? 'resolved' : error.name + ': ' + error.message;
+}
+
+function operationError(error) {
+	return error instanceof DOMException && error.name === 'OperationError';
+}
+
+const limitNames = ['maxTextureDimension1D', 'maxTextureDimension2D', 'maxTextureDimension3D', 'maxTextureArrayLayers',
+	'maxBindGroups', 'maxBindGroupsPlusVertexBuffers', 'maxBindingsPerBindGroup', 'maxDynamicUniformBuffersPerPipelineLayout',
+	'maxDynamicStorageBuffersPerPipelineLayout', 'maxSampledTexturesPerShaderStage', 'maxSamplersPerShaderStage',
+	'maxStorageBuffersPerShaderStage', 'maxStorageTexturesPerShaderStage', 'maxUniformBuffersPerShaderStage',
+	'maxUniformBufferBindingSize', 'maxStorageBufferBindingSize', 'minUniformBufferOffsetAlignment',
+	'minStorageBufferOffsetAlignment', 'maxVertexBuffers', 'maxBufferSize', 'maxVertexAttributes',
+	'maxVertexBufferArrayStride', 'maxInterStageShaderVariables', 'maxColorAttachments',
+	'maxColorAttachmentBytesPerSample', 'maxComputeWorkgroupStorageSize', 'maxComputeInvocationsPerWorkgroup',
+	'maxComputeWorkgroupSizeX', 'maxComputeWorkgroupSizeY', 'maxComputeWorkgroupSizeZ', 'maxComputeWorkgroupsPerDimension'];
+
+// The defaults of WebGPU for some limits of a core device.
+const defaults = { maxTextureDimension1D: 8192, maxTextureDimension2D: 8192, maxTextureDimension3D: 2048,
+	maxTextureArrayLayers: 256, maxBindGroups: 4, maxBindGroupsPlusVertexBuffers: 24, maxBindingsPerBindGroup: 1000,
+	maxUniformBufferBindingSize: 65536, maxStorageBufferBindingSize: 134217728, minUniformBufferOffsetAlignment: 256,
+	minStorageBufferOffsetAlignment: 256, maxBufferSize: 268435456, maxVertexBuffers: 8, maxColorAttachments: 8,
+	maxComputeWorkgroupSizeX: 256, maxComputeWorkgroupSizeZ: 64, maxComputeWorkgroupsPerDimension: 65535 };
+
+async function adapterMade() {
+	return navigator.gpu.requestAdapter();
+}
+
+// The adapter's features, limits and information.
+async function attributes() {
+	const adapter = await adapterMade();
+	const features = adapter.features;
+	check('device', 'features-kind', features instanceof GPUSupportedFeatures && features === adapter.features);
+	check('device', 'features-core', features.has('core-features-and-limits') && !features.has('nope') &&
+		!features.has('shader-f16'));
+	const listed = [...features];
+	check('device', 'features-iterate', features.size === listed.length && listed.length >= 1 &&
+		listed.every(name => features.has(name)), listed.join(' '));
+	const pairs = [...features.entries()];
+	check('device', 'features-entries', pairs.length === listed.length && pairs.every((pair, index) =>
+		pair[0] === listed[index] && pair[1] === listed[index]));
+	const walked = [];
+	features.forEach((value, key, set) => walked.push(value === key && set === features ? value : 'bad'));
+	check('device', 'features-for-each', walked.join(' ') === listed.join(' '), walked.join(' '));
+	check('device', 'features-keys', [...features.keys()].join(' ') === listed.join(' ') &&
+		GPUSupportedFeatures.prototype.values === GPUSupportedFeatures.prototype[Symbol.iterator]);
+
+	const limits = adapter.limits;
+	check('device', 'limits-kind', limits instanceof GPUSupportedLimits && limits === adapter.limits);
+	const bad = limitNames.filter(name => !(typeof limits[name] === 'number' && limits[name] > 0));
+	check('device', 'limits-all', bad.length === 0, bad.join(' '));
+	const shown = Object.getOwnPropertyNames(GPUSupportedLimits.prototype).filter(name => name !== 'constructor');
+	check('device', 'limits-count', shown.length === 36, shown.length);
+	check('device', 'limits-at-least', Object.keys(defaults).every(name => name.startsWith('min') ?
+		limits[name] <= defaults[name] : limits[name] >= defaults[name]));
+
+	const info = adapter.info;
+	check('device', 'info-kind', info instanceof GPUAdapterInfo && info === adapter.info);
+	check('device', 'info-values', info.vendor === '' && info.architecture === '' && info.device === '' &&
+		info.description === '' && info.subgroupMinSize === 4 && info.subgroupMaxSize === 128 &&
+		info.isFallbackAdapter === false);
+	check('device', 'getter-this', thrown(() => GPUAdapter.prototype.requestDevice) === null &&
+		thrown(() => Object.getOwnPropertyDescriptor(GPUAdapter.prototype, 'limits').get.call({})) instanceof TypeError);
+}
+
+// A device of the defaults: what it says, and its queue.
+async function made() {
+	const adapter = await adapterMade();
+	const device = await adapter.requestDevice();
+	check('device', 'made', device instanceof GPUDevice && device instanceof EventTarget);
+	check('device', 'features', device.features instanceof GPUSupportedFeatures && device.features === device.features &&
+		device.features !== adapter.features && device.features.has('core-features-and-limits') && device.features.size === 1,
+		[...device.features].join(' '));
+	const limits = device.limits;
+	const off = Object.keys(defaults).filter(name => limits[name] !== defaults[name]);
+	check('device', 'defaults', limits instanceof GPUSupportedLimits && limits === device.limits && off.length === 0,
+		off.map(name => name + '=' + limits[name]).join(' '));
+	check('device', 'adapter-info', device.adapterInfo instanceof GPUAdapterInfo && device.adapterInfo === device.adapterInfo &&
+		device.adapterInfo !== adapter.info && device.adapterInfo.subgroupMinSize === 4);
+	check('device', 'queue', device.queue instanceof GPUQueue && device.queue === device.queue);
+	check('device', 'lost-same', device.lost instanceof Promise && device.lost === device.lost);
+	check('device', 'label-empty', device.label === '' && device.queue.label === '');
+	let heard = 0;
+	device.addEventListener('x', () => heard++);
+	device.dispatchEvent(new Event('x'));
+	check('device', 'events', heard === 1);
+	const lost = Object.getOwnPropertyDescriptor(GPUDevice.prototype, 'lost').get;
+	check('device', 'lost-this', (await rejected(lost.call(adapter))) instanceof TypeError);
+	const features = Object.getOwnPropertyDescriptor(GPUDevice.prototype, 'features').get;
+	check('device', 'features-this', thrown(() => features.call(adapter)) instanceof TypeError);
+	check('device', 'request-this', (await rejected(GPUAdapter.prototype.requestDevice.call(device))) instanceof TypeError);
+	check('device', 'destroy-this', thrown(() => GPUDevice.prototype.destroy.call(adapter)) instanceof TypeError);
+	device.destroy();
+}
+
+// What a request refuses, the adapter staying free until a device is made.
+async function refused() {
+	const adapter = await adapterMade();
+	let error = await rejected(adapter.requestDevice({ requiredFeatures: ['nope'] }));
+	check('device', 'feature-unknown', error instanceof TypeError, said(error));
+	error = await rejected(adapter.requestDevice({ requiredFeatures: ['shader-f16'] }));
+	check('device', 'feature-missing', error instanceof TypeError, said(error));
+	error = await rejected(adapter.requestDevice(5));
+	check('device', 'descriptor-number', error instanceof TypeError, said(error));
+	error = await rejected(adapter.requestDevice({ requiredFeatures: 'x' }));
+	check('device', 'features-not-sequence', error instanceof TypeError, said(error));
+	error = await rejected(adapter.requestDevice({ requiredLimits: 5 }));
+	check('device', 'limits-not-record', error instanceof TypeError, said(error));
+	error = await rejected(adapter.requestDevice({ requiredLimits: { maxBindGroups: -1 } }));
+	check('device', 'limit-range', error instanceof TypeError, said(error));
+	error = await rejected(adapter.requestDevice({ requiredLimits: { nope: 1 } }));
+	check('device', 'limit-unknown', operationError(error), said(error));
+	const better = adapter.limits.maxTextureDimension2D + 1;
+	error = await rejected(adapter.requestDevice({ requiredLimits: { maxTextureDimension2D: better } }));
+	check('device', 'limit-better', operationError(error), said(error));
+	error = await rejected(adapter.requestDevice({ requiredLimits: { minUniformBufferOffsetAlignment: 3 } }));
+	check('device', 'limit-alignment', operationError(error), said(error));
+	const best = adapter.limits.maxTextureDimension2D;
+	const device = await adapter.requestDevice({ requiredLimits: { nope: undefined, maxTextureDimension2D: best,
+		maxBindGroups: 1, maxBufferSize: undefined } });
+	check('device', 'limits-asked', device.limits.maxTextureDimension2D === best && device.limits.maxBindGroups === 4 &&
+		device.limits.maxBufferSize === 268435456);
+	error = await rejected(adapter.requestDevice());
+	check('device', 'consumed', operationError(error), said(error));
+	error = await rejected(adapter.requestDevice({ requiredFeatures: ['shader-f16'] }));
+	check('device', 'consumed-feature', error instanceof TypeError, said(error));
+	device.destroy();
+
+	// Two requests before either answer: one device.
+	const second = await adapterMade();
+	const first = second.requestDevice();
+	const later = second.requestDevice();
+	const one = await first;
+	error = await rejected(later);
+	check('device', 'two', one instanceof GPUDevice && operationError(error), said(error));
+	one.destroy();
+
+	// A feature the adapter has, when it has one beyond the core.
+	const third = await adapterMade();
+	const extra = [...third.features].find(name => name !== 'core-features-and-limits');
+	if (extra !== undefined) {
+		const featured = await third.requestDevice({ requiredFeatures: [extra] });
+		check('device', 'feature-asked', featured.features.has(extra) && featured.features.size === 2, extra);
+		featured.destroy();
+	}
+}
+
+// The descriptor is read in WebIDL's order, and the labels are what the page gave.
+async function labels() {
+	const read = [];
+	const descriptor = {};
+	for (const name of ['requiredLimits', 'requiredFeatures', 'label', 'defaultQueue'])
+		Object.defineProperty(descriptor, name, { enumerable: true, get() { read.push(name); return undefined; } });
+	let device = await (await adapterMade()).requestDevice(descriptor);
+	check('device', 'order', read.join(' ') === 'label defaultQueue requiredFeatures requiredLimits', read.join(' '));
+	device.destroy();
+
+	device = await (await adapterMade()).requestDevice({ label: 'my device', defaultQueue: { label: 'my queue' } });
+	check('device', 'label-given', device.label === 'my device' && device.queue.label === 'my queue');
+	device.label = 'a\ud800b';
+	check('device', 'label-usv', device.label === 'a\ufffdb');
+	device.label = undefined;
+	check('device', 'label-undefined', device.label === 'undefined');
+	device.label = 5;
+	check('device', 'label-number', device.label === '5');
+	device.queue.label = 'q';
+	check('device', 'queue-label', device.queue.label === 'q');
+	const setter = Object.getOwnPropertyDescriptor(GPUQueue.prototype, 'label').set;
+	check('device', 'label-this', thrown(() => setter.call(device, 'x')) instanceof TypeError);
+	device.destroy();
+}
+
+// destroy() loses the device as destroyed, once.
+async function destroyed() {
+	let device = await (await adapterMade()).requestDevice();
+	const lost = device.lost;
+	let order = [];
+	lost.then(() => order.push('lost'));
+	check('device', 'destroy-value', device.destroy() === undefined);
+	const info = await held(lost);
+	check('device', 'destroyed', info instanceof GPUDeviceLostInfo && info.reason === 'destroyed' &&
+		typeof info.message === 'string' && info.message.length > 0, info.reason + ' ' + info.message);
+	check('device', 'destroy-again', thrown(() => device.destroy()) === null && device.lost === lost);
+	check('device', 'destroy-kept', device.limits.maxBindGroups === 4 && device.queue instanceof GPUQueue);
+
+	// Read only after the loss came.
+	device = await (await adapterMade()).requestDevice();
+	device.destroy();
+	await wait(300);
+	const late = await held(device.lost);
+	check('device', 'lost-late', late.reason === 'destroyed' && device.lost === device.lost, late.reason);
+}
+
+// Only the lost promise is kept: the loss still resolves it.
+async function promiseAlone() {
+	let device = await (await adapterMade()).requestDevice();
+	const lost = device.lost;
+	device.destroy();
+	device = null;
+	churn();
+	await wait(100);
+	churn();
+	const info = await held(lost);
+	check('device', 'promise-alone', info.reason === 'destroyed', info.reason);
+}
+
+// Devices the page lets go of without reading lost are given back to the session, which holds 16.
+async function many() {
+	let count = 0;
+	let why = '';
+	for (let index = 0; index < 40; index++) {
+		const adapter = await adapterMade();
+		try {
+			const device = await adapter.requestDevice();
+			if (device.queue instanceof GPUQueue)
+				count++;
+		} catch (error) {
+			why = said(error);
+			break;
+		}
+		churn();
+	}
+	check('device', 'let-go', count === 40, count + ' ' + why);
+}
+
+// A frame that went: its adapter gives no device, and keeps what it can do.
+async function detached() {
+	const frame = document.createElement('iframe');
+	const loaded = new Promise(resolve => { frame.onload = resolve; });
+	frame.srcdoc = '<p>frame</p>';
+	document.body.appendChild(frame);
+	await loaded;
+	const adapter = await frame.contentWindow.navigator.gpu.requestAdapter();
+	const device = await (await frame.contentWindow.navigator.gpu.requestAdapter()).requestDevice();
+	const lost = device.lost;
+	let answered = false;
+	lost.then(() => { answered = true; });
+	const request = adapter.requestDevice;
+	frame.remove();
+	const error = await rejected(request.call(adapter));
+	check('device', 'detached-request', error !== null && error.name === 'OperationError', said(error));
+	check('device', 'detached-values', adapter.features.has('core-features-and-limits') && adapter.limits.maxBindGroups >= 4);
+	check('device', 'detached-device', device.limits.maxBindGroups === 4 && device.queue instanceof device.queue.constructor);
+	check('device', 'detached-destroy', thrown(() => device.destroy()) === null);
+	await wait(200);
+	check('device', 'detached-lost', !answered);
+}
+
+async function run() {
+	try {
+		await attributes();
+		await made();
+		await refused();
+		await labels();
+		await destroyed();
+		await promiseAlone();
+		await many();
+		await detached();
+	} catch (error) {
+		check('device', 'run', false, error && (error.name + ': ' + error.message));
+	}
+	console.log('WEBGPU DONE');
+}
+
+run();
+</script>
+</html>

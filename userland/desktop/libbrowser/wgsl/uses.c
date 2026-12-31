@@ -7,8 +7,10 @@
 
 /*
  * Which declarations of a WGSL module name which (the static access of the
- * language, 13.3), what an entry point reaches through them, and the two
- * resources of one entry point that share a group and a binding (13.3.2).
+ * language, 13.3), what an entry point reaches through them, the two
+ * resources of one entry point that share a group and a binding (13.3.2), and
+ * the most bytes the variables of a function, and the private variables one
+ * shader uses, may take (the language's limits).
  *
  * Each declaration of names.order gets the list of the module's declarations
  * that the NAMEs of its own nodes denote, once each.  What an entry point uses
@@ -23,8 +25,13 @@
 #include <errno.h>
 #include <stdlib.h>
 
-/* The text of the refusal. */
+/* The texts of the refusals. */
 #define USES_SHARED_BINDING	"two resources of a shader have the same group and binding"
+#define USES_FUNCTION_BYTES	"the variables of a function take more than 8192 bytes"
+#define USES_PRIVATE_BYTES	"the private variables of a shader take more than 8192 bytes"
+
+/* The most bytes of the variables of one function, and of the private variables of one shader. */
+#define USES_MOST_BYTES		8192U
 
 /* A search of what a declaration reaches through the declarations it names. */
 struct uses_search {
@@ -51,11 +58,16 @@ static int uses_shared(const struct wgsl_validated *validated);
 static int uses_bindings_run(struct wgsl_validator *validator, uint32_t *address_of, struct uses_address *addresses, struct uses_search *search);
 static uint32_t uses_collision(const struct wgsl_validator *validator, const uint32_t *address_of, struct uses_address *addresses, const struct uses_search *search);
 static int uses_same_place(const struct wgsl_resource *first, const struct wgsl_resource *second);
+static int uses_sizes(struct wgsl_validator *validator);
+static int uses_function_sizes(struct wgsl_validator *validator);
+static int uses_private_sizes(struct wgsl_validator *validator);
+static int uses_private_run(struct wgsl_validator *validator, struct uses_search *search);
+static uint32_t uses_variable_bytes(const struct wgsl_checked *checked, uint32_t node, uint32_t space);
 
 /*
  * Lists what each declaration names, refuses what an entry point's stage may
- * not use (shader-stage.c) and two resources of one entry point that share a
- * group and a binding.
+ * not use (shader-stage.c), two resources of one entry point that share a
+ * group and a binding, and variables that take too many bytes.
  */
 int
 wgsl_uses_validate(
@@ -75,6 +87,11 @@ wgsl_uses_validate(
 
 	/* The groups and bindings of each entry point's resources. */
 	status = uses_bindings(validator);
+	if (status != 0)
+		return status;
+
+	/* The bytes of the variables of each function and of each shader. */
+	status = uses_sizes(validator);
 	if (status != 0)
 		return status;
 
@@ -511,4 +528,175 @@ uses_same_place(
 
 	/* Succeeded: the two are at one place. */
 	return 1;
+}
+
+/* Refuses variables of a function, or private variables of a shader, of more than the most bytes. */
+static int
+uses_sizes(
+	struct wgsl_validator *validator)
+{
+	int status;
+
+	/* The variables each function declares. */
+	status = uses_function_sizes(validator);
+	if (status != 0)
+		return status;
+
+	/* The private variables each shader uses. */
+	status = uses_private_sizes(validator);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: no variables take too many bytes. */
+	return 0;
+}
+
+/* Adds up the variables of each function, whether an entry point reaches it or not. */
+static int
+uses_function_sizes(
+	struct wgsl_validator *validator)
+{
+	const struct wgsl_declared *declared;
+	const struct wgsl_node *nodes;
+	uint64_t bytes;
+	uint32_t place;
+	uint32_t node;
+	int status;
+
+	/* Every declaration that is a function. */
+	nodes = validator->module->nodes;
+	for (place = 0; place < validator->checked->names.order_count; place++) {
+		declared = &validator->checked->names.order[place];
+		if (nodes[declared->node].kind != WGSL_NODE_FUNCTION)
+			continue;
+
+		/* The variables of its body, in the order of the source. */
+		bytes = 0;
+		for (node = declared->start; node <= declared->node; node++) {
+			if (nodes[node].kind != WGSL_NODE_VAR)
+				continue;
+			bytes += uses_variable_bytes(validator->checked, node, WGSL_SPACE_FUNCTION);
+			if (bytes > USES_MOST_BYTES) {
+				status = wgsl_validate_refuse_token(validator, nodes[node].token, USES_FUNCTION_BYTES);
+				return status;
+			}
+		}
+	}
+
+	/* Succeeded: every function's variables are within the limit. */
+	return 0;
+}
+
+/* Adds up the private variables each shader uses, when all of the module's together are over the limit. */
+static int
+uses_private_sizes(
+	struct wgsl_validator *validator)
+{
+	const struct wgsl_node *nodes;
+	struct uses_search search;
+	uint64_t bytes;
+	uint32_t node;
+	int status;
+
+	/* Almost always all of the module's private variables fit, and there is nothing to search. */
+	nodes = validator->module->nodes;
+	bytes = 0;
+	for (node = nodes[validator->module->root].b; node != 0U; node = nodes[node].next) {
+		if (nodes[node].kind != WGSL_NODE_VAR)
+			continue;
+		bytes += uses_variable_bytes(validator->checked, node, WGSL_SPACE_PRIVATE);
+	}
+	if (bytes <= USES_MOST_BYTES)
+		return 0;
+
+	/* The search of each entry point. */
+	status = uses_search_make(&search, validator->checked->names.order_count);
+	if (status != 0)
+		return status;
+
+	/* Looks for a shader that uses too much, then frees what the looking needed. */
+	status = uses_private_run(validator, &search);
+	uses_search_release(&search);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: each shader's private variables are within the limit. */
+	return 0;
+}
+
+/* Adds up the private variables each entry point reaches. */
+static int
+uses_private_run(
+	struct wgsl_validator *validator,
+	struct uses_search *search)
+{
+	const struct wgsl_validated *validated;
+	const struct wgsl_entry *entry;
+	const struct wgsl_node *nodes;
+	uint64_t bytes;
+	uint32_t edges;
+	uint32_t count;
+	uint32_t place;
+	uint32_t node;
+	size_t index;
+	int status;
+
+	/* Each entry point, in the order of the source. */
+	validated = validator->validated;
+	nodes = validator->module->nodes;
+	count = validator->checked->names.order_count;
+	for (index = 0; index < validated->entries.count; index++) {
+		entry = wb_vector_at(&validated->entries, index);
+		edges = uses_search_run(validated, search, validated->positions[entry->function] - 1U);
+
+		/* The search and the walk over the declarations below are counted work. */
+		status = wgsl_validate_steps(validator, edges);
+		if (status != 0)
+			return status;
+		status = wgsl_validate_steps(validator, count);
+		if (status != 0)
+			return status;
+
+		/* The declarations of the module stand in the order of the source. */
+		bytes = 0;
+		for (node = nodes[validator->module->root].b; node != 0U; node = nodes[node].next) {
+			if (nodes[node].kind != WGSL_NODE_VAR)
+				continue;
+			place = validated->positions[node] - 1U;
+			if (search->seen[place] != search->number)
+				continue;
+
+			/* Refuses the variable that takes the shader over the limit. */
+			bytes += uses_variable_bytes(validator->checked, node, WGSL_SPACE_PRIVATE);
+			if (bytes > USES_MOST_BYTES) {
+				status = wgsl_validate_refuse_token(validator, nodes[node].token, USES_PRIVATE_BYTES);
+				return status;
+			}
+		}
+	}
+
+	/* Succeeded: no shader's private variables are over the limit. */
+	return 0;
+}
+
+/* The bytes of what a variable holds, or 0 when it is not in the address space. */
+static uint32_t
+uses_variable_bytes(
+	const struct wgsl_checked *checked,
+	uint32_t node,
+	uint32_t space)
+{
+	const struct wgsl_type *view;
+	const struct wgsl_type *store;
+
+	/* A variable's type is a reference to what it holds, in an address space. */
+	view = wgsl_type_at(&checked->types, checked->node_types[node]);
+	if (view->kind != WGSL_TYPE_REFERENCE || view->count != space)
+		return 0;
+
+	/* What it holds. */
+	store = wgsl_type_at(&checked->types, view->element);
+
+	/* Succeeded: the bytes are the size of what it holds. */
+	return store->size;
 }

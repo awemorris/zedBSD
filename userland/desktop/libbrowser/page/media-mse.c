@@ -100,6 +100,12 @@ void
 media_mse_detach(
 	struct page_media *media)
 {
+	/* The log tells where the element stood when its page let the MediaSource go. */
+	if (media->mse != NULL) {
+		fprintf(stderr, "BROWSER MEDIA MSE closed position_ms=%lld ready=%d error=%d buffers=%u\n",
+			(long long)(media->current_time * 1000.0), media->ready_state, media->error, media->mse->count);
+	}
+
 	/* The stores and the engine. */
 	media_mse_release(media);
 
@@ -489,8 +495,17 @@ mse_append(
 
 	/* Room for the bytes, where the element stands; none leaves everything as it is. */
 	error = mse_buffer_evict(entry->buffer, length, media->current_time);
-	if (error != 0)
+	if (error != 0) {
+		/* The first refusal of a run goes to the log (a page may ask again and again). */
+		if (!entry->full) {
+			fprintf(stderr, "BROWSER MEDIA MSE full buffer=%u video=%d held=%lu incoming=%lu position_ms=%lld ready=%d\n",
+				(unsigned)buffer, (entry->kinds & MEDIA_TYPE_VIDEO) != 0U, (unsigned long)mse_buffer_bytes(entry->buffer),
+				(unsigned long)length, (long long)(media->current_time * 1000.0), media->ready_state);
+		}
+		entry->full = 1;
 		return ENOSPC;
+	}
+	entry->full = 0;
 
 	/* The bytes are parsed into the store. */
 	memset(&stored, 0, sizeof(stored));
@@ -507,6 +522,9 @@ mse_append(
 			      (long long)began_us, (long long)wb_stats_now_us(), (unsigned long)length, (stored.flags & MSE_APPEND_INIT) != 0U, stored.width, error);
 	}
 	if (error != 0) {
+		fprintf(stderr, "BROWSER MEDIA MSE append error=%d buffer=%u video=%d incoming=%lu position_ms=%lld\n",
+			error, (unsigned)buffer, (entry->kinds & MEDIA_TYPE_VIDEO) != 0U, (unsigned long)length, (long long)(media->current_time * 1000.0));
+
 		/* The parser may be left in its error state, also after a failure of memory. */
 		mse_buffer_reset(entry->buffer);
 		if (error == ENOMEM)
