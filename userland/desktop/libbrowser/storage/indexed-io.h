@@ -99,6 +99,7 @@ struct wb_idb_io_calls {
 
 /* What a note of the console says (wb_idb_io_calls.note). */
 #define WB_IDB_NOTE_SET_ASIDE	1	/* a database of a storage key was set aside */
+#define WB_IDB_NOTE_EVICTED	2	/* a storage key's databases were removed to make room; name is NULL */
 
 struct wb_idb_io;
 struct wb_idb_batch;

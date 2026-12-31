@@ -102,6 +102,26 @@ struct wb_idb_store {
 	int limits_ready;			/* the ledger was read and the limits decided */
 };
 
+/* A database set aside that making room may remove; site is NULL for one of a site not read, at row of the ledger. */
+struct site_room_aside {
+	struct wb_idb_site *site;
+	size_t row;
+	uint64_t h;
+	uint64_t k;
+	uint64_t number;
+	uint64_t used;
+	uint32_t day;
+	int used_known;
+	int done;
+};
+
+/* A site not read that making room may remove, by its row of the ledger. */
+struct site_room_row {
+	size_t row;
+	uint32_t day;
+	int done;
+};
+
 /* A catalogue read from the disk that is of the site's storage key. */
 struct site_found {
 	struct wb_idb_catalogue catalogue;
@@ -117,6 +137,19 @@ static struct wb_idb_site *site_find(struct wb_idb_store *store, const unsigned 
 static void site_free(struct wb_idb_site *site);
 static enum wb_idb_result site_sweep(struct wb_idb_store *store, uint64_t h);
 static enum wb_idb_result site_load(struct wb_idb_site *site);
+static void site_room_refresh(struct wb_idb_store *store);
+static void site_room_row_set(struct wb_idb_store *store, struct wb_idb_ledger_site *row, uint64_t used);
+static int site_room_enough(const struct wb_idb_store *store, uint64_t before, uint64_t bytes);
+static enum wb_idb_result site_room_asides(struct wb_idb_store *store, uint64_t before, uint64_t bytes, int used_known);
+static enum wb_idb_result site_room_gather(struct wb_idb_store *store, struct wb_vector *asides, int used_known);
+static enum wb_idb_result site_room_gather_one(struct wb_idb_store *store, struct wb_vector *asides, struct wb_idb_site *site, size_t row, uint64_t h, const struct wb_idb_catalogue *catalogue, int used_known);
+static enum wb_idb_result site_room_drop_aside(struct wb_idb_store *store, const struct site_room_aside *aside);
+static enum wb_idb_result site_room_leave_memory(struct wb_idb_store *store, const struct wb_idb_site *keep);
+static enum wb_idb_result site_room_sites(struct wb_idb_store *store, const struct wb_idb_site *keep, uint64_t before, uint64_t bytes);
+static enum wb_idb_result site_room_evict(struct wb_idb_store *store, size_t index);
+static enum wb_idb_result site_room_names(struct wb_idb_store *store, uint64_t h, const struct wb_idb_catalogue *catalogue, struct wb_vector *names);
+static void site_room_remove(struct wb_idb_io *io, const struct wb_vector *names, int later);
+static int site_in_memory_database(const struct wb_idb_site *site, uint64_t number);
 static void site_forget_aside(struct wb_idb_site *site);
 static void site_expire(struct wb_idb_site *site);
 static enum wb_idb_result site_read_catalogues(struct wb_idb_site *site, struct wb_vector *found, int *stopped);
@@ -772,6 +805,674 @@ wb_idb_site_at(
 		return NULL;
 	database = wb_vector_at(&site->catalogue.databases, index);
 	return database;
+}
+
+/*
+ * Makes room in a store on disk.
+ */
+uint64_t
+wb_idb_store_make_room(
+	struct wb_idb_store *store,
+	const struct wb_idb_site *keep,
+	uint64_t bytes,
+	int sites)
+{
+	enum wb_idb_result result;
+	uint64_t before;
+	int ready;
+	int enough;
+
+	/* Only a store on disk that has read its ledger, and only when something is asked. */
+	if (store == NULL || store->io == NULL || store->limits_ready == 0 || bytes == 0)
+		return 0;
+	ready = wb_idb_io_ready(store->io);
+	if (ready != WB_IDB_OK)
+		return 0;
+	store->budget.short_by = 0;
+
+	/*
+	 * What the counts still hold of records that are gone already (those the
+	 * 30 days removed) is taken out first: it is free without removing
+	 * anything.  A count that went up is not ours to free.
+	 */
+	before = store->budget.used;
+	site_room_refresh(store);
+	if (store->budget.used > before)
+		before = store->budget.used;
+
+	/*
+	 * A full disk first loses what no count holds: set-asides of unknown
+	 * bytes, whatever their number.
+	 */
+	result = WB_IDB_OK;
+	if (bytes == WB_IDB_SITE_ALL_ROOM)
+		result = site_room_asides(store, before, bytes, 0);
+
+	/* The set-asides of known bytes, the oldest first. */
+	if (result == WB_IDB_OK)
+		result = site_room_asides(store, before, bytes, 1);
+
+	/* Whole sites, when asked and the limit was not held up to what they have. */
+	enough = site_room_enough(store, before, bytes);
+	if (result == WB_IDB_OK && sites != 0 && store->budget.held_down == 0 && enough == 0)
+		(void)site_room_sites(store, keep, before, bytes);
+
+	/* Succeeded: what was freed, also when memory ran out on the way. */
+	return wb_idb_room_less(before, store->budget.used);
+}
+
+/*
+ * Gives what the last refusal for the whole limit lacked.
+ */
+uint64_t
+wb_idb_store_short_by(
+	const struct wb_idb_store *store)
+{
+	/* A missing store lacks nothing. */
+	if (store == NULL)
+		return 0;
+	return store->budget.short_by;
+}
+
+/*
+ * Counts again the sites in memory and the rows of the ledger that set
+ * something aside, from what is on the disk now.  A row whose C may not be
+ * trusted keeps its count.
+ */
+static void
+site_room_refresh(
+	struct wb_idb_store *store)
+{
+	struct wb_idb_site *site;
+	struct wb_idb_ledger_site *row;
+	struct wb_idb_catalogue catalogue;
+	enum wb_idb_result result;
+	uint64_t number;
+	uint64_t checksum;
+	uint64_t used;
+	size_t i;
+	int found;
+
+	/* The sites in memory count their set-asides that still have a record. */
+	for (site = store->sites; site != NULL; site = site->next)
+		site_recount(site);
+
+	/* The rows that set something aside. */
+	for (i = 0; i < store->ledger.sites.count; i++) {
+		row = wb_vector_at(&store->ledger.sites, i);
+		if (row->asides == 0)
+			continue;
+		wb_idb_catalogue_init(&catalogue);
+		found = 0;
+		number = 0;
+		checksum = 0;
+		result = wb_idb_repair_sole_catalogue(store->io, row->h, &row->key, &catalogue, &number, &checksum, &found);
+		if (result == WB_IDB_OK && found != 0) {
+			used = wb_idb_ledger_catalogue_used(store->io, row->h, &catalogue);
+			row->asides = catalogue.aside.count;
+			site_room_row_set(store, row, used);
+		}
+		wb_idb_catalogue_release(&catalogue);
+	}
+}
+
+/* Gives a row of the ledger a new count, in the ledger's sum and in the budget. */
+static void
+site_room_row_set(
+	struct wb_idb_store *store,
+	struct wb_idb_ledger_site *row,
+	uint64_t used)
+{
+	uint64_t sum;
+
+	/* The old count out, the new one in. */
+	sum = wb_idb_room_add(wb_idb_room_less(store->ledger.used, row->used), used);
+	store->ledger.used = sum;
+	sum = wb_idb_room_add(wb_idb_room_less(store->budget.used, row->used), used);
+	store->budget.used = sum;
+	row->used = used;
+}
+
+/* Tells whether making room has freed what was asked; a full disk is never enough. */
+static int
+site_room_enough(
+	const struct wb_idb_store *store,
+	uint64_t before,
+	uint64_t bytes)
+{
+	uint64_t freed;
+
+	/* A full disk asks for all there is. */
+	if (bytes == WB_IDB_SITE_ALL_ROOM)
+		return 0;
+	freed = wb_idb_room_less(before, store->budget.used);
+	return freed >= bytes;
+}
+
+/*
+ * Removes the databases set aside whose bytes are known (used_known) or not,
+ * the oldest day first: with bytes known until enough is free, else all of
+ * them.  Returns WB_IDB_OK or WB_IDB_NO_MEMORY.
+ */
+static enum wb_idb_result
+site_room_asides(
+	struct wb_idb_store *store,
+	uint64_t before,
+	uint64_t bytes,
+	int used_known)
+{
+	struct wb_vector asides;
+	struct site_room_aside *aside;
+	struct site_room_aside *oldest;
+	enum wb_idb_result result;
+	size_t i;
+	int enough;
+
+	/* Every one is gathered before anything is removed. */
+	wb_vector_init(&asides, sizeof(struct site_room_aside));
+	result = site_room_gather(store, &asides, used_known);
+
+	/* The oldest left, one at a time. */
+	while (result == WB_IDB_OK) {
+		enough = 0;
+		if (used_known != 0)
+			enough = site_room_enough(store, before, bytes);
+		if (enough != 0)
+			break;
+		oldest = NULL;
+		for (i = 0; i < asides.count; i++) {
+			aside = wb_vector_at(&asides, i);
+			if (aside->done != 0)
+				continue;
+			if (oldest == NULL || aside->day < oldest->day)
+				oldest = aside;
+		}
+		if (oldest == NULL)
+			break;
+		oldest->done = 1;
+		result = site_room_drop_aside(store, oldest);
+	}
+	wb_vector_release(&asides);
+
+	/* Succeeded, or without memory. */
+	return result;
+}
+
+/*
+ * Gathers the databases set aside that making room may remove: of the sites
+ * in memory whose C on the disk says they are aside, and of the sites not
+ * read whose C may be trusted.
+ */
+static enum wb_idb_result
+site_room_gather(
+	struct wb_idb_store *store,
+	struct wb_vector *asides,
+	int used_known)
+{
+	struct wb_idb_site *site;
+	struct wb_idb_ledger_site *row;
+	struct wb_idb_catalogue catalogue;
+	enum wb_idb_result result;
+	uint64_t number;
+	uint64_t checksum;
+	size_t i;
+	int found;
+
+	/*
+	 * A site in memory: its C must be on the disk and hold every set-aside
+	 * memory holds, or a cut could bring back a database listed with its
+	 * records gone.
+	 */
+	result = WB_IDB_OK;
+	for (site = store->sites; result == WB_IDB_OK && site != NULL; site = site->next) {
+		if (site->written == 0 || site->aside_pending != 0)
+			continue;
+		result = site_room_gather_one(store, asides, site, 0, site->h, &site->catalogue, used_known);
+	}
+
+	/* A site not read: the C on the disk, when it may be trusted. */
+	for (i = 0; result == WB_IDB_OK && i < store->ledger.sites.count; i++) {
+		row = wb_vector_at(&store->ledger.sites, i);
+		if (row->asides == 0)
+			continue;
+		wb_idb_catalogue_init(&catalogue);
+		found = 0;
+		number = 0;
+		checksum = 0;
+		result = wb_idb_repair_sole_catalogue(store->io, row->h, &row->key, &catalogue, &number, &checksum, &found);
+		if (result == WB_IDB_STOPPED)
+			result = WB_IDB_OK;
+		if (result == WB_IDB_OK && found != 0)
+			result = site_room_gather_one(store, asides, NULL, i, row->h, &catalogue, used_known);
+		wb_idb_catalogue_release(&catalogue);
+	}
+
+	/* Succeeded, or without memory. */
+	return result;
+}
+
+/*
+ * Adds the databases one catalogue sets aside, of the asked kind, that still
+ * have a record and are in no memory: one a connection still holds is not
+ * touched.
+ */
+static enum wb_idb_result
+site_room_gather_one(
+	struct wb_idb_store *store,
+	struct wb_vector *asides,
+	struct wb_idb_site *site,
+	size_t row,
+	uint64_t h,
+	const struct wb_idb_catalogue *catalogue,
+	int used_known)
+{
+	const struct wb_idb_catalogue_aside *one;
+	struct site_room_aside aside;
+	size_t i;
+	int present;
+	int held;
+	int error;
+
+	/* Each pair set aside. */
+	for (i = 0; i < catalogue->aside.count; i++) {
+		one = wb_vector_at(&catalogue->aside, i);
+		if ((one->used_known != 0) != (used_known != 0))
+			continue;
+		present = wb_idb_ledger_has_record(store->io, h, one->k, one->number);
+		if (present == 0)
+			continue;
+		held = 0;
+		if (site != NULL && one->k == catalogue->k)
+			held = site_in_memory_database(site, one->number);
+		if (held != 0)
+			continue;
+		memset(&aside, 0, sizeof(aside));
+		aside.site = site;
+		aside.row = row;
+		aside.h = h;
+		aside.k = one->k;
+		aside.number = one->number;
+		aside.used = one->used;
+		aside.day = one->day;
+		aside.used_known = one->used_known;
+		error = wb_vector_push(asides, &aside);
+		if (error != 0)
+			return WB_IDB_NO_MEMORY;
+	}
+
+	/* Succeeded: they are gathered. */
+	return WB_IDB_OK;
+}
+
+/*
+ * Removes one database set aside: its M first, then its leaves, log records
+ * and values, waiting for the removes.  Its pair stays in C until a read of
+ * the site finds no record of it.  What is gone is taken out of the count.
+ */
+static enum wb_idb_result
+site_room_drop_aside(
+	struct wb_idb_store *store,
+	const struct site_room_aside *aside)
+{
+	struct wb_idb_ledger_site *row;
+	struct wb_vector names;
+	uint64_t taken;
+	int present;
+	int error;
+
+	/* The names of its records, all gathered before the first goes. */
+	wb_vector_init(&names, sizeof(struct wb_idb_repair_name));
+	error = wb_idb_repair_record_names(store->io, aside->h, aside->k, aside->number, "bdae", &names);
+	if (error != 0) {
+		wb_vector_release(&names);
+		return WB_IDB_NO_MEMORY;
+	}
+	site_room_remove(store->io, &names, 0);
+	wb_vector_release(&names);
+
+	/* A record that could not be removed keeps the database counted. */
+	present = wb_idb_ledger_has_record(store->io, aside->h, aside->k, aside->number);
+	if (present != 0)
+		return WB_IDB_OK;
+
+	/* The count of its site, or of its row. */
+	if (aside->site != NULL) {
+		site_recount(aside->site);
+		return WB_IDB_OK;
+	}
+	if (aside->used_known == 0)
+		return WB_IDB_OK;
+	row = wb_vector_at(&store->ledger.sites, aside->row);
+	taken = aside->used;
+	if (taken > row->used)
+		taken = row->used;
+	site_room_row_set(store, row, row->used - taken);
+
+	/* Succeeded: it is gone. */
+	return WB_IDB_OK;
+}
+
+/*
+ * Takes out of memory every site with no database in it, but keep, and puts a
+ * row of its C into the ledger.  A site whose C is still to be written, or that
+ * has a set-aside to write, stays.
+ */
+static enum wb_idb_result
+site_room_leave_memory(
+	struct wb_idb_store *store,
+	const struct wb_idb_site *keep)
+{
+	struct wb_idb_site **place;
+	struct wb_idb_site *site;
+	struct wb_idb_site *other;
+	struct wb_idb_ledger_site row;
+	int error;
+
+	/* Each site with nothing of it in memory. */
+	place = &store->sites;
+	while ((site = *place) != NULL) {
+		if (site == keep || site->databases != NULL || site->dirty != 0 || site->aside_pending != 0) {
+			place = &site->next;
+			continue;
+		}
+
+		/* Its row, made whole before anything changes; a site with no C has nothing to count. */
+		memset(&row, 0, sizeof(row));
+		if (site->written != 0) {
+			error = wb_buffer_append(&row.key, site->catalogue.site.data, site->catalogue.site.length);
+			if (error == 0) {
+				row.h = site->h;
+				row.number = (uint64_t)site->number;
+				row.day = site->catalogue.day;
+				row.used = wb_idb_ledger_catalogue_used(store->io, site->h, &site->catalogue);
+				row.asides = site->catalogue.aside.count;
+				error = wb_vector_push(&store->ledger.sites, &row);
+			}
+			if (error != 0) {
+				wb_buffer_release(&row.key);
+				return WB_IDB_NO_MEMORY;
+			}
+		}
+
+		/* The count of the site moves to its row. */
+		wb_idb_room_settle(&site->room, 0);
+		store->ledger.used = wb_idb_room_add(store->ledger.used, row.used);
+		store->budget.used = wb_idb_room_add(store->budget.used, row.used);
+
+		/* A site of the same hash must not write over its C any more. */
+		for (other = store->sites; other != NULL; other = other->next) {
+			if (other != site && other->h == site->h && site->written != 0 && other->over == site->number)
+				other->over = -1;
+		}
+		*place = site->next;
+		site_free(site);
+	}
+
+	/* Succeeded: every idle site left memory. */
+	return WB_IDB_OK;
+}
+
+/*
+ * Removes whole sites not in memory, the one used longest ago first, until
+ * enough is free; keep is never taken.  Returns WB_IDB_OK or
+ * WB_IDB_NO_MEMORY.
+ */
+static enum wb_idb_result
+site_room_sites(
+	struct wb_idb_store *store,
+	const struct wb_idb_site *keep,
+	uint64_t before,
+	uint64_t bytes)
+{
+	struct wb_vector rows;
+	struct site_room_row candidate;
+	struct site_room_row *one;
+	struct site_room_row *oldest;
+	const struct wb_idb_ledger_site *row;
+	enum wb_idb_result result;
+	uint64_t used;
+	size_t i;
+	int same;
+	int enough;
+	int error;
+
+	/* Sites with no database open leave memory first, which frees nothing by itself. */
+	used = store->budget.used;
+	result = site_room_leave_memory(store, keep);
+	before = wb_idb_room_less(wb_idb_room_add(before, store->budget.used), used);
+	if (result != WB_IDB_OK)
+		return result;
+
+	/* The rows that keep bytes, but keep's. */
+	wb_vector_init(&rows, sizeof(struct site_room_row));
+	for (i = 0; result == WB_IDB_OK && i < store->ledger.sites.count; i++) {
+		row = wb_vector_at(&store->ledger.sites, i);
+		if (row->used == 0)
+			continue;
+		same = 0;
+		if (keep != NULL && keep->catalogue.site.length == row->key.length)
+			same = memcmp(keep->catalogue.site.data, row->key.data, row->key.length) == 0;
+		if (same != 0)
+			continue;
+		candidate.row = i;
+		candidate.day = row->day;
+		candidate.done = 0;
+		error = wb_vector_push(&rows, &candidate);
+		if (error != 0)
+			result = WB_IDB_NO_MEMORY;
+	}
+
+	/* The oldest left, one at a time. */
+	while (result == WB_IDB_OK) {
+		enough = site_room_enough(store, before, bytes);
+		if (enough != 0)
+			break;
+		oldest = NULL;
+		for (i = 0; i < rows.count; i++) {
+			one = wb_vector_at(&rows, i);
+			if (one->done != 0)
+				continue;
+			if (oldest == NULL || one->day < oldest->day)
+				oldest = one;
+		}
+		if (oldest == NULL)
+			break;
+		oldest->done = 1;
+		result = site_room_evict(store, oldest->row);
+	}
+	wb_vector_release(&rows);
+
+	/* Succeeded, or without memory. */
+	return result;
+}
+
+/*
+ * Removes one site not in memory, whole.  The order is what keeps a site whole
+ * or empty through a cut:
+ *
+ *  1. Its C is read again and must be the only one of its storage key, with
+ *     every C of its hash reading right; otherwise the site is left.
+ *  2. The names of its records are gathered: those of its K, and of every pair
+ *     C sets aside.
+ *  3. C is written with no database and nothing set aside (K, the next number
+ *     and the day as they were): the switch.  Should the write fail, C is read
+ *     back, and only the new record there goes on, the removes then waiting
+ *     for a later write; else nothing is removed.
+ *  4. The M records first, then the leaves, log records and values.
+ *  5. The empty C stays: removed, a rebuild from records left behind would
+ *     bring back half of the site.
+ *
+ * Returns WB_IDB_OK (also when the site is left) or WB_IDB_NO_MEMORY.
+ */
+static enum wb_idb_result
+site_room_evict(
+	struct wb_idb_store *store,
+	size_t index)
+{
+	struct wb_idb_ledger_site *row;
+	struct wb_idb_catalogue catalogue;
+	struct wb_idb_catalogue again;
+	const struct wb_idb_catalogue_database *first;
+	struct wb_idb_name record;
+	struct wb_vector names;
+	struct wb_buffer bytes;
+	char name[WB_IDB_NAME_MAX];
+	enum wb_idb_result result;
+	enum wb_idb_result written;
+	enum wb_idb_repair_read read;
+	uint64_t number;
+	uint64_t checksum;
+	uint64_t fresh;
+	uint64_t read_checksum;
+	int found;
+	int later;
+	int error;
+
+	/* The C as it is on the disk now. */
+	row = wb_vector_at(&store->ledger.sites, index);
+	wb_idb_catalogue_init(&catalogue);
+	wb_vector_init(&names, sizeof(struct wb_idb_repair_name));
+	wb_buffer_init(&bytes);
+	found = 0;
+	number = 0;
+	checksum = 0;
+	result = wb_idb_repair_sole_catalogue(store->io, row->h, &row->key, &catalogue, &number, &checksum, &found);
+	if (result == WB_IDB_STOPPED)
+		result = WB_IDB_OK;
+	if (result != WB_IDB_OK || found == 0)
+		goto out;
+
+	/* Every name, before anything is written. */
+	result = site_room_names(store, row->h, &catalogue, &names);
+	if (result != WB_IDB_OK)
+		goto out;
+
+	/* The empty C: no database and nothing set aside. */
+	while (catalogue.databases.count > 0) {
+		first = wb_vector_at(&catalogue.databases, 0);
+		wb_idb_catalogue_remove(&catalogue, first->number);
+	}
+	catalogue.aside.count = 0;
+	error = wb_idb_catalogue_write(&catalogue, &bytes);
+	if (error == 0)
+		error = wb_idb_record_checksum(bytes.data, bytes.length, &fresh);
+	if (error != 0) {
+		result = error == ENOMEM ? WB_IDB_NO_MEMORY : WB_IDB_OK;
+		goto out;
+	}
+	memset(&record, 0, sizeof(record));
+	record.kind = 'c';
+	record.h = row->h;
+	record.number = number;
+	wb_idb_name_write(&record, name);
+
+	/* The switch.  Not surely there, nothing of the site may go. */
+	later = 0;
+	written = wb_idb_io_write_now(store->io, name, bytes.data, bytes.length);
+	if (written == WB_IDB_NO_MEMORY) {
+		result = WB_IDB_NO_MEMORY;
+		goto out;
+	}
+	if (written != WB_IDB_OK) {
+		wb_idb_catalogue_init(&again);
+		read_checksum = 0;
+		read = wb_idb_repair_read_catalogue(store->io, name, &again, &read_checksum);
+		wb_idb_catalogue_release(&again);
+		if (read != WB_IDB_REPAIR_GOOD || read_checksum != fresh)
+			goto out;
+		later = 1;
+	}
+
+	/* The records go, the M first, and the site keeps nothing. */
+	site_room_remove(store->io, &names, later);
+	row->asides = 0;
+	site_room_row_set(store, row, 0);
+	wb_idb_io_note(store->io, WB_IDB_NOTE_EVICTED, &row->key, NULL);
+
+out:
+	wb_buffer_release(&bytes);
+	wb_vector_release(&names);
+	wb_idb_catalogue_release(&catalogue);
+
+	/* Succeeded or without memory. */
+	return result;
+}
+
+/* Names every record a site keeps: the M of its K and of its set-asides first, then all the rest. */
+static enum wb_idb_result
+site_room_names(
+	struct wb_idb_store *store,
+	uint64_t h,
+	const struct wb_idb_catalogue *catalogue,
+	struct wb_vector *names)
+{
+	static const char *const passes[] = { "b", "dae" };
+	const struct wb_idb_catalogue_aside *aside;
+	size_t pass;
+	size_t i;
+	int error;
+
+	/* Its own K (every database of it), then the pairs set aside of other K's. */
+	for (pass = 0; pass < sizeof(passes) / sizeof(passes[0]); pass++) {
+		error = 0;
+		if (catalogue->k != 0)
+			error = wb_idb_repair_record_names(store->io, h, catalogue->k, 0, passes[pass], names);
+		for (i = 0; error == 0 && i < catalogue->aside.count; i++) {
+			aside = wb_vector_at(&catalogue->aside, i);
+			if (aside->k == catalogue->k)
+				continue;
+			error = wb_idb_repair_record_names(store->io, h, aside->k, aside->number, passes[pass], names);
+		}
+		if (error != 0)
+			return WB_IDB_NO_MEMORY;
+	}
+
+	/* Succeeded: all of them are named. */
+	return WB_IDB_OK;
+}
+
+/*
+ * Removes the records of the names in their order: now, the last one waited for
+ * (which shows in the table of names what is gone), or once a later write
+ * succeeded.
+ */
+static void
+site_room_remove(
+	struct wb_idb_io *io,
+	const struct wb_vector *names,
+	int later)
+{
+	const struct wb_idb_repair_name *entry;
+	size_t i;
+
+	/* Each in turn: the operations reach the disk in this order. */
+	for (i = 0; i < names->count; i++) {
+		entry = wb_vector_at(names, i);
+		if (later != 0)
+			wb_idb_io_remove_later(io, entry->text);
+		else if (i + 1U < names->count)
+			wb_idb_io_remove(io, entry->text);
+		else
+			(void)wb_idb_io_remove_now(io, entry->text);
+	}
+}
+
+/* Tells whether a site holds the database of a number of its K in memory. */
+static int
+site_in_memory_database(
+	const struct wb_idb_site *site,
+	uint64_t number)
+{
+	const struct site_database *entry;
+
+	/* Any entry that still has one. */
+	for (entry = site->databases; entry != NULL; entry = entry->next) {
+		if (entry->number == number && entry->database != NULL)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
 }
 
 /*
