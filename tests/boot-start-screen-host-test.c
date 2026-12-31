@@ -206,7 +206,7 @@ test_full_screen(void)
 		"",
 		"Boot device: disk0:3  File and args: /boot/vmunix login=graphical",
 		"",
-		"Return: command line    Any other key: menu",
+		"Return: start now    Control-C: command line",
 		""
 	};
 	struct zbl_start_screen screen;
@@ -240,7 +240,7 @@ test_banner_lines(void)
 		"",
 		"Boot device: disk0:3  File and args: /boot/vmunix login=graphical",
 		"",
-		"Return: command line    Any other key: menu",
+		"Return: start now    Control-C: command line",
 		""
 	};
 	static const uint8_t other[6] = { 0xaa, 0x01, 0x10, 0x0f, 0xff, 0x00 };
@@ -331,7 +331,7 @@ test_narrow_screen(void)
 		"Boot device: disk0:3  File and args: /boot/vmunix log",
 		"in=graphical",
 		"",
-		"Return: command line    Any other key: menu",
+		"Return: start now    Control-C: command line",
 		""
 	};
 	struct zbl_start_screen screen;
@@ -354,7 +354,7 @@ test_narrow_screen(void)
 	facts.args = "aaaaaaaaaa=1 bbbbbbbbbb=2 cccccccccc=3 dddddddddd=4567890";
 	zbl_start_screen_make(&screen, &facts, 53U);
 	check_text("too long second", screen.lines[8], "aaaaaaa=1 bbbbbbbbbb=2 cccccccccc=3 dddddddddd=456...");
-	check_text("too long hint", screen.lines[10], "Return: command line    Any other key: menu");
+	check_text("too long hint", screen.lines[10], "Return: start now    Control-C: command line");
 }
 
 /* One and two notices, each wrapped at spaces into at most two rows. */
@@ -373,7 +373,7 @@ test_notices(void)
 		"",
 		"Boot device: disk0:3  File and args: /boot/vmunix login=graphical",
 		"",
-		"Return: command line    Any other key: menu",
+		"Return: start now    Control-C: command line",
 		""
 	};
 	static const char *const two[] = {
@@ -392,7 +392,7 @@ test_notices(void)
 		"Boot device: disk0:3  File and args: /boot/vmunix log",
 		"in=graphical aaaaaaaaaa=1 bbbbbbbbbb=2 cccccccccc=...",
 		"",
-		"Return: command line    Any other key: menu",
+		"Return: start now    Control-C: command line",
 		""
 	};
 	struct zbl_start_screen screen;

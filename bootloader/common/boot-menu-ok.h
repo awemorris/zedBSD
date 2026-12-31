@@ -55,6 +55,7 @@ enum zbl_ok_job {
  * after is the action that is given back once all of the output is shown.
  * columns and rows are the size the loader gave, and 0 before it gave one.
  * holding is 1 while a command runs, whose output is shown after it.
+ * hint is 1 while the line that tells of menu and help waits for the screen.
  * The kept fields are the settings as they were before a boot command.
  *
  * request is the list of disks being shown.  disks_known says that the
@@ -71,6 +72,7 @@ struct zbl_ok {
 	unsigned columns;
 	unsigned rows;
 	int holding;
+	int hint;
 	enum zbl_ok_mode mode;
 	enum zbl_ok_job job;
 	unsigned job_row;

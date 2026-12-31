@@ -187,6 +187,7 @@ static const char *bottom_row(void);
 static void test_recovery(void);
 static void test_failed(void);
 static void test_cli(void);
+static void test_cli_hint(void);
 static void test_cli_commands(void);
 static void test_cli_names(void);
 static void test_cli_pages(void);
@@ -227,6 +228,7 @@ main(void)
 	test_recovery();
 	test_failed();
 	test_cli();
+	test_cli_hint();
 	test_cli_commands();
 	test_cli_names();
 	test_cli_pages();
@@ -3406,6 +3408,45 @@ test_cli(void)
 	open_cli();
 	for (index = 0; index < 100; index++)
 		expect(zbl_menu_second(&menu) == ZBL_MENU_NONE, "nor back again");
+}
+
+/* The line about menu and help above the first prompt: once, and folded on a narrow screen. */
+static void
+test_cli_hint(void)
+{
+	static const char one_row[] = "zedBSD starts in 60 seconds unless a key is pressed.\n"
+				      "Type \"menu\" for the boot menu, \"help\" for the commands.\nok \n";
+	static const char two_rows[] = "Type \"menu\" for the boot menu,\n\"help\" for the commands.\nok \n";
+
+	machine_reset(PARTITION_CFG);
+	add_example();
+	start();
+	expect(zbl_menu_open_cli(&menu) == ZBL_MENU_LIST, "the disk is read first");
+	zbl_menu_console_hint(&menu);
+	zbl_menu_listed(&menu, 1);
+	zbl_menu_console_size(&menu, 80, 34);
+	expect(strstr(view_text(), one_row) != NULL, "under the seconds, above the prompt");
+
+	/* Leaving the command line and coming back does not say it again. */
+	press(ZBL_MENU_KEY_ESCAPE);
+	open_cli();
+	zbl_menu_console_size(&menu, 80, 34);
+	expect(strstr(view_text(), one_row) != NULL, "kept as it was");
+	zbl_menu_console_size(&menu, 80, 30);
+	expect(strstr(view_text(), "for the boot menu") == NULL, "not said on a new screen");
+
+	/* A screen of 53 columns folds it. */
+	start();
+	(void)zbl_menu_open_cli(&menu);
+	zbl_menu_console_hint(&menu);
+	zbl_menu_listed(&menu, 1);
+	zbl_menu_console_size(&menu, 53, 21);
+	expect(strstr(view_text(), two_rows) != NULL, "two rows");
+
+	/* Without asking for it the command line says nothing of it. */
+	start();
+	open_prompt();
+	expect(strstr(view_text(), "for the boot menu") == NULL, "not asked");
 }
 
 /* help, words, printenv, setenv, unsetenv, set-default, set-defaults, before, save and banner. */

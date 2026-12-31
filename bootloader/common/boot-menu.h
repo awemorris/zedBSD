@@ -386,6 +386,9 @@ int zbl_menu_console(const struct zbl_menu *menu);
 /* Takes the size of the text screen; another size than before starts the output again. */
 void zbl_menu_console_size(struct zbl_menu *menu, unsigned columns, unsigned rows);
 
+/* Asks for the line that tells of menu and help above the first prompt. */
+void zbl_menu_console_hint(struct zbl_menu *menu);
+
 /* Gives one row of the command line, from 0 at the top. */
 void zbl_menu_console_row(const struct zbl_menu *menu, unsigned index, struct zbl_ok_view *view);
 
