@@ -422,8 +422,8 @@ struct bind_mse_calls {
 	int (*end)(void *context, uint32_t source, int error);	/* 0, 1 network, 2 decode; -1: an ended stream goes on (the script opened it again) */
 	int (*erase)(void *context, uint32_t source, uint32_t buffer, double start, double end);
 	/* erase: remove() (the coded frame removal; start >= 0, end > start); an ended stream goes on; 0, EINVAL */
-	int (*reset)(void *context, uint32_t source, uint32_t buffer, int change_type);
-	/* reset: abort() (0) or changeType() (1, which also takes an ended stream on): the parser's reset; 0, EINVAL */
+	int (*reset)(void *context, uint32_t source, uint32_t buffer, int change_type, unsigned kinds);
+	/* reset: abort() (0) or changeType() (1, which also takes an ended stream on, with the new type's kinds; kinds is 0 with 0): the parser's reset; 0, EINVAL, ENOMEM */
 	int (*live)(void *context, uint32_t source, int set, double start, double end);
 	/* live: setLiveSeekableRange (set 1, 0 <= start <= end) or clearLiveSeekableRange (set 0); 0, EINVAL */
 };
