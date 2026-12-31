@@ -23,6 +23,9 @@
 /* The most arguments an operation takes. */
 #define WEBGL_ARGUMENTS		9U
 
+/* The extensions a context has (webgl-extension.c's table). */
+#define WEBGL_EXTENSIONS	1U
+
 /* What a member does to the drawing buffer (struct webgl_method's draws); 0 is neither. */
 #define WEBGL_DRAWS		1	/* writes it: it is sized first and shown after */
 #define WEBGL_READS		2	/* reads it: it is sized first */
@@ -63,6 +66,8 @@ struct webgl_record {
 	uint32_t height;
 	uint64_t lineage;		/* of the pictures the page is given */
 	struct wb_buffer said;		/* the refused calls to be written on the console */
+	int loss_due;			/* webglcontextlost is to be fired by the task of its window */
+	int loss_told;			/* the loss was taken for that task, which tells it once */
 };
 
 /* The state of a WebGL context: a body that never moves, which keeps its canvas. */
@@ -83,6 +88,9 @@ struct bind_webgl {
 	int fail_if_major_performance_caveat;
 	enum webgl_power power_preference;
 	int xr_compatible;
+	vm_value extensions[WEBGL_EXTENSIONS];	/* each extension's object, undefined until the page asks for it */
+	vm_value loss_task;		/* the function that fires webglcontextlost, made with the context */
+	int lost_operation;		/* a loseContext or restoreContext refused: the next getError tells it */
 };
 
 /*
@@ -237,6 +245,41 @@ void bind_webgl_weigh(struct vm_heap *heap, struct webgl_object *object, size_t 
 
 /* The answer of a query as the page's value. */
 int bind_webgl_value(struct vm_realm *realm, const struct webgl_value *value, vm_value *result);
+
+/*
+ * Runs one method on a context for the arguments a script gave: converts
+ * them as its signature says and runs it.  Used by the context's operations
+ * and by its extensions' (webgl-call.c).
+ */
+int bind_webgl_method_run(struct vm_realm *realm, struct bind_webgl *webgl, const struct webgl_method *method, const vm_value *args, unsigned count, vm_value *result);
+
+/* The body of an extension's object: which one it is, and its context's body (webgl-extension.c). */
+struct bind_webgl_extension;
+
+/* getExtension(name): the context's one object of the extension named, or null. */
+int bind_webgl_extension_get(struct webgl_call *call, vm_value *result);
+
+/* getSupportedExtensions(): a new array of the extensions' names, or null once lost. */
+int bind_webgl_extension_names(struct webgl_call *call, vm_value *result);
+
+/* Makes the context's function that fires webglcontextlost, kept in loss_task (webgl-loss.c). */
+int bind_webgl_loss_task_make(struct vm_realm *realm, struct bind_webgl *webgl);
+
+/* Starts the task of every record of the window's heap whose context went and that was not told of. */
+void bind_webgl_loss_look(struct bind_window *window);
+
+/* Looks for losses when the context's is one not told of yet. */
+void bind_webgl_loss_notice(struct bind_webgl *webgl);
+
+/*
+ * The next record of a heap whose context went and whose loss no task was
+ * given, marked due and told; *queued says that its window has a task queued
+ * already.  NULL when there is none (webgl.c).
+ */
+struct webgl_record *webgl_record_lost_take(const struct vm_heap *heap, int *queued);
+
+/* The next context of a window whose loss is due, no longer due; NULL when there is none (webgl.c). */
+struct bind_webgl *webgl_record_due_take(const struct bind_window *window);
 
 /* Makes the drawing buffer the canvas's size, when its attributes changed it since (webgl.c). */
 void webgl_size_fit(struct bind_webgl *webgl);

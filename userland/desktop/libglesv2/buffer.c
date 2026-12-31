@@ -667,6 +667,7 @@ gles_upload_end(
 {
 	VkSubmitInfo submit;
 	VkResult result;
+	int again;
 
 	/* The recording ends; a copy that cannot be submitted is lost work, and the device counts as lost. */
 	result = vkEndCommandBuffer(state->upload);
@@ -677,6 +678,9 @@ gles_upload_end(
 
 	/* Submitted on the display's queue. */
 	result = vkResetFences(state->device, 1U, &state->upload_fence);
+	again = zegl_submit_again(state->display, result);
+	if (again)
+		result = vkResetFences(state->device, 1U, &state->upload_fence);
 	if (result != VK_SUCCESS) {
 		state->display->lost = 1;
 		return -1;
@@ -686,6 +690,9 @@ gles_upload_end(
 	submit.commandBufferCount = 1U;
 	submit.pCommandBuffers = &state->upload;
 	result = vkQueueSubmit(state->display->queue, 1U, &submit, state->upload_fence);
+	again = zegl_submit_again(state->display, result);
+	if (again)
+		result = vkQueueSubmit(state->display->queue, 1U, &submit, state->upload_fence);
 	if (result != VK_SUCCESS) {
 		state->display->lost = 1;
 		return -1;
