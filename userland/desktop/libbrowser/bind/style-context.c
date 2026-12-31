@@ -1269,6 +1269,8 @@ style_context_compute_once(
 	struct dom_element *ancestor;
 	struct css_style *inherited;
 	uint32_t doc_generation;
+	const uint16_t *rules;
+	size_t rules_length;
 	int error;
 
 	/* A retired or differently owned element has no resolved declaration. */
@@ -1318,6 +1320,16 @@ style_context_compute_once(
 		if (window->motions_state->doc_generation != doc_generation) {
 			window->motions_state->doc_generation = doc_generation;
 			css_motions_generation_advance(window->motions_state->motions);
+		}
+	}
+
+	/* A view transition's pseudo-element is matched by the user agent's rules of the names the document's transition shows. */
+	if (pseudo >= CSS_PSEUDO_ELEMENT_VT_ROOT && pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW && window->host.view_transition_rules != NULL) {
+		window->host.view_transition_rules(window->host.context, window->document, &rules, &rules_length);
+		error = css_engine_set_transition_rules(engine, rules, rules_length);
+		if (error != 0) {
+			wb_vector_release(&ancestors);
+			return error;
 		}
 	}
 

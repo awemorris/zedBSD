@@ -86,6 +86,11 @@ console.log(g.animationName + " " + g.effect.getKeyframes().map(k => k.offset + 
     ('follows', NAMED + 'html::view-transition-group(a) { animation-duration: 1s; animation-timing-function: linear; animation-play-state: paused; }',
      '<div id=a></div>', 'a.style.width = "200px";', 'document.getAnimations().forEach(x => { x.currentTime = 500; }); a.style.width = "300px";',
      [(180, 50, '0000ff'), (220, 50, 'ffffff')], ''),
+    # A transition of a frame's document: its names' rules are on its own pseudo-elements' styles.
+    ('framed', '', '''<iframe srcdoc="<style>div { width: 50px; view-transition-name: a; }</style><div></div><script>setTimeout(() => {
+document.startViewTransition(() => { document.querySelector('div').style.width = '80px'; }).ready.then(() =>
+console.log('framed ' + getComputedStyle(document.documentElement, '::view-transition-group(a)').width)); }, 50);</script>"></iframe>''',
+     None, '', [], 'framed 80px'),
     # The finished promise's reactions run after the tree is gone and before the next frame.
     ('finished', 'html::view-transition-group(*) { animation-duration: 0s; }', '<p>x</p>', '',
      '''requestAnimationFrame(() => setTimeout(() => { let same = true; requestAnimationFrame(() => { same = false; });

@@ -480,6 +480,36 @@ page_view_transition_rules(
 }
 
 /*
+ * Gives the user agent's rules of the view transition shown in a document of the page, its own or a frame's (length 0: none)
+ * (bind_host.view_transition_rules).
+ */
+void
+page_view_transition_rules_shown(
+	void *context,
+	const struct dom_document *document,
+	const uint16_t **units,
+	size_t *length)
+{
+	const struct layout_transition *transition;
+	struct page *page;
+
+	page = context;
+	transition = NULL;
+	if (document != page->document)
+		transition = page_frame_transition(page, document);
+	else if (page->transition_on)
+		transition = &page->transition;
+
+	/* Only a tree that is shown has rules. */
+	*units = NULL;
+	*length = 0;
+	if (transition != NULL && transition->show) {
+		*units = transition->rules;
+		*length = transition->rules_length;
+	}
+}
+
+/*
  * Appends the two keyframes of an @keyframes rule of the user agent for a view transition pseudo-element of an element's document
  * (bind_host.view_transition_keyframes): the fade, the blending, or the animation of a name's group.  ENOENT for any other name.
  */

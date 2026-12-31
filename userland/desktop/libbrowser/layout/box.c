@@ -514,6 +514,16 @@ box_build_tree(
 	layout_profile_build_begin();
 	box_tree_open(tree, previous, slack, cached, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, unskip);
 
+	/*
+	 * The rules of a shown view transition's names, given while no style is being computed (on this thread or ahead of it): the
+	 * styles of its pseudo-elements and the look-up of their @keyframes read them.
+	 */
+	if (tree->transition != NULL && tree->transition->show) {
+		error = css_engine_set_transition_rules(css, tree->transition->rules, tree->transition->rules_length);
+		if (error != 0)
+			return error;
+	}
+
 	/* The styles may be computed ahead of the walk that builds the boxes; without memory for it the walk computes them itself. */
 	error = layout_ahead_open(css, document, LAYOUT_AHEAD_BUILD, image_lookup != NULL, unskip, &tree->ahead);
 	if (error != 0)
@@ -7688,10 +7698,6 @@ box_build_transition(
 
 	transition = tree->transition;
 
-	/* The rules of the names' pseudo-elements, which the styles below are computed with. */
-	error = css_engine_set_transition_rules(css, transition->rules, transition->rules_length);
-	if (error != 0)
-		return error;
 	first_group = transition->count;
 	last_group = 0;
 	for (index = 0; index < transition->count; index++) {

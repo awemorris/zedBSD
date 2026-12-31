@@ -69,9 +69,6 @@
 #define CASCADE_DEFAULT_VIEWPORT_WIDTH	1024.0f
 #define CASCADE_DEFAULT_VIEWPORT_HEIGHT	768.0f
 
-/* How many of a view transition's earlier rules are kept while styles computed with them may still be in a tree. */
-#define CASCADE_TRANSITION_RETIRED	8U
-
 /*
  * How deep var(), attr() and if() are followed into one another (one deeper is invalid), and the most tokens one value is replaced
  * by (more is invalid: a value that doubles itself would not end).
@@ -957,14 +954,10 @@ struct css_engine {
 	css_base_url_resolver base_url_resolve;
 	void *base_url_context;
 	struct wb_vector sheets;
-	/*
-	 * The user agent's rules for the view transition that is shown (css_engine_set_transition_rules), the text they were read from,
-	 * and the ones read before them, which styles computed with them may still point into until the next transition shows.
-	 */
+	/* The user agent's rules for the view transition that is shown (css_engine_set_transition_rules) and the text they were read from. */
 	struct css_sheet *transition_sheet;
 	uint16_t *transition_text;
 	size_t transition_length;
-	struct wb_vector transition_retired;
 	/* The sheets the engine holds, a table of open addressing by their addresses (held_capacity places, a power of two; held_count taken). */
 	struct cascade_held *held;
 	size_t held_capacity;
@@ -2684,8 +2677,6 @@ css_engine_create(
 		free(created);
 		return ENOMEM;
 	}
-
-	wb_vector_init(&created->transition_retired, sizeof(struct css_sheet *));
 
 	/* Makes the table of the shared values the computed styles point at. */
 	error = css_intern_create(&created->intern);
@@ -8309,8 +8300,9 @@ css_engine_set_view_transition(
 
 /*
  * Gives the engine the user agent's rules for the pseudo-elements of the view transition that is shown, as text (length 0: none),
- * read as they are only when they change.  Only the styles of those pseudo-elements and the look-up of their @keyframes read them, so
- * no element's style is computed again.
+ * read again only when it changes.  Only the styles of those pseudo-elements and the look-up of @keyframes read them, so no
+ * element's style is computed again.  Called while no style is being computed: the rules that stood are freed, as a computed style
+ * holds nothing of a sheet (its lists are the engine's shared values, its strings the heap's).
  */
 int
 css_engine_set_transition_rules(
@@ -8319,9 +8311,7 @@ css_engine_set_transition_rules(
 	size_t length)
 {
 	struct css_sheet *made;
-	struct css_sheet **retired;
 	uint16_t *text;
-	size_t index;
 	int error;
 
 	/* The same text as before: the rules stand. */
@@ -8330,16 +8320,7 @@ css_engine_set_transition_rules(
 	    (length == 0U || memcmp(units, engine->transition_text, length * sizeof(*units)) == 0))
 		return 0;
 
-	/* The rules of an earlier transition are let go as a new one's come: its tree and what was styled with it are long gone. */
-	if (engine->transition_sheet == NULL) {
-		for (index = 0; index < engine->transition_retired.count; index++) {
-			retired = wb_vector_at(&engine->transition_retired, index);
-			css_sheet_destroy(*retired);
-		}
-		wb_vector_clear(&engine->transition_retired);
-	}
-
-	/* The new rules are read before the old are set aside, so that a failure keeps what stands. */
+	/* The new rules are read before the old are let go, so that a failure keeps what stands. */
 	made = NULL;
 	text = NULL;
 	if (length != 0U) {
@@ -8360,18 +8341,7 @@ css_engine_set_transition_rules(
 		}
 	}
 
-	/*
-	 * The ones that stood are kept aside (with no memory for that they stay in memory for good, as styles may point into them).  A
-	 * moving element can change the rules at each frame, and a tree is laid out again from the new ones at once, so only a few are kept.
-	 */
-	if (engine->transition_sheet != NULL)
-		(void)wb_vector_push(&engine->transition_retired, &engine->transition_sheet);
-	if (engine->transition_retired.count > CASCADE_TRANSITION_RETIRED) {
-		retired = wb_vector_at(&engine->transition_retired, 0);
-		css_sheet_destroy(*retired);
-		memmove(retired, retired + 1, (engine->transition_retired.count - 1U) * sizeof(*retired));
-		engine->transition_retired.count--;
-	}
+	css_sheet_destroy(engine->transition_sheet);
 	free(engine->transition_text);
 	engine->transition_sheet = made;
 	engine->transition_text = text;
@@ -8379,19 +8349,11 @@ css_engine_set_transition_rules(
 	return 0;
 }
 
-/* Lets the view transition's rules go, the ones set aside too. */
+/* Lets the view transition's rules go. */
 static void
 cascade_transition_release(
 	struct css_engine *engine)
 {
-	struct css_sheet **retired;
-	size_t index;
-
-	for (index = 0; index < engine->transition_retired.count; index++) {
-		retired = wb_vector_at(&engine->transition_retired, index);
-		css_sheet_destroy(*retired);
-	}
-	wb_vector_release(&engine->transition_retired);
 	css_sheet_destroy(engine->transition_sheet);
 	free(engine->transition_text);
 	engine->transition_sheet = NULL;

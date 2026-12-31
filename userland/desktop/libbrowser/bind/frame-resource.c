@@ -605,6 +605,7 @@ bind_frame_install(
 		host.css_animations = parent->host.css_animations;
 		host.view_transition_pseudo_name = parent->host.view_transition_pseudo_name;
 		host.view_transition_keyframes = parent->host.view_transition_keyframes;
+		host.view_transition_rules = parent->host.view_transition_rules;
 		host.css_animation_sync = parent->host.css_animation_sync;
 		host.css_animation_control = parent->host.css_animation_control;
 		host.css_transition_endpoints = parent->host.css_transition_endpoints;

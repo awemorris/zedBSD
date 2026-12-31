@@ -2248,6 +2248,7 @@ page_start_scripts(
 	host.textarea_wrapped_value = page_textarea_wrapped_value;
 	host.view_transition_pseudo_name = page_view_transition_pseudo_name;
 	host.view_transition_keyframes = page_view_transition_keyframes;
+	host.view_transition_rules = page_view_transition_rules_shown;
 	host.link_sheet = page_sheets_link;
 	host.link_sheet_state = page_sheets_link_state;
 	host.import_sheet_state = page_sheets_import_state;

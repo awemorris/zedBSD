@@ -1435,6 +1435,8 @@ struct bind_host {
 	 * user agent has no rule of the name.
 	 */
 	int (*view_transition_keyframes)(void *context, const struct dom_element *element, const struct vm_string *name, struct wb_units *units);
+	/* Gives the user agent's rules for the pseudo-elements of the view transition shown in a document (length 0: none), which stay the host's. */
+	void (*view_transition_rules)(void *context, const struct dom_document *document, const uint16_t **units, size_t *length);
 	/* What a script's animation of a view transition pseudo-element (CSS_PSEUDO_ELEMENT_VT_*) of a name gives now, as declarations (empty: nothing). */
 	void (*view_transition_style)(void *context, int pseudo, const struct vm_string *name, const char *text);
 	/* Tells where the web faces of a document that a font names for a text's code points are (enum bind_fonts_state), fetching those not asked for when start.  0 or ENOMEM. */

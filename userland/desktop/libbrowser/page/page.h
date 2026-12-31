@@ -3187,6 +3187,7 @@ int page_view_transition_pseudo_name(void *context, const struct dom_element *el
 int page_view_transition_keyframes(void *context, const struct dom_element *element, const struct vm_string *name, struct wb_units *units);
 int page_view_transition_look(struct dom_document *document, struct layout_transition *transition, const struct layout_box *root, int old_state, int *changed);
 int page_view_transition_rules(struct layout_transition *transition, int *changed);
+void page_view_transition_rules_shown(void *context, const struct dom_document *document, const uint16_t **units, size_t *length);
 /* Notes the change of the elements that have a transition running (the script's frame callback); gives how many transitions still run. */
 int page_animation_tick(void *context, int *rest);
 void page_animation_catch_up(void *context);
