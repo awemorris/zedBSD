@@ -101,7 +101,9 @@ static const uint8_t ps2_base_to_hid[0x59] = {
 	0x45U
 };
 
-/* Builds the composite HID report descriptor (keyboard + absolute mouse). */
+/*
+ * Builds the composite HID report descriptor (keyboard + absolute mouse).
+ */
 size_t
 rdpd_hid_descriptor(
 	uint8_t *out,
@@ -121,7 +123,9 @@ rdpd_hid_descriptor(
 	return sz;
 }
 
-/* Maps a PS/2 Set 1 scancode + RDP_KEY_* flags to a USB HID Usage ID (0x07). */
+/*
+ * Maps a PS/2 Set 1 scancode + RDP_KEY_* flags to a USB HID Usage ID (0x07).
+ */
 uint8_t
 rdpd_ps2_to_hid_usage(
 	uint16_t scancode,
@@ -194,7 +198,9 @@ rdpd_ps2_to_hid_usage(
 	return 0x00U;
 }
 
-/* Maps a Unicode codepoint to a US-ASCII PS/2 Set 1 scancode and Shift flag. */
+/*
+ * Maps a Unicode codepoint to a US-ASCII PS/2 Set 1 scancode and Shift flag.
+ */
 int
 rdpd_unicode_to_ps2(
 	uint16_t codepoint,
@@ -267,7 +273,9 @@ rdpd_unicode_to_ps2(
 	return 0;
 }
 
-/* Formats a 9-byte keyboard HID report (Report ID 1) into report[9]. */
+/*
+ * Formats a 9-byte keyboard HID report (Report ID 1) into report[9].
+ */
 int
 rdpd_hid_format_key(
 	struct rdpd_hid *hid,
@@ -339,7 +347,9 @@ rdpd_hid_format_key(
 	return 0;
 }
 
-/* Formats a 7-byte absolute mouse HID report (Report ID 2) into report[7]. */
+/*
+ * Formats a 7-byte absolute mouse HID report (Report ID 2) into report[7].
+ */
 int
 rdpd_hid_format_mouse(
 	struct rdpd_hid *hid,
@@ -426,7 +436,9 @@ rdpd_hid_format_mouse(
 	return 0;
 }
 
-/* Opens /dev/input/bridge and registers the virtual HID device. */
+/*
+ * Opens /dev/input/bridge and registers the virtual HID device.
+ */
 int
 rdpd_hid_open(
 	struct rdpd_hid *hid,
@@ -495,7 +507,9 @@ rdpd_hid_open(
 	return 0;
 }
 
-/* Updates desktop dimensions used for mouse coordinate scaling. */
+/*
+ * Updates desktop dimensions used for mouse coordinate scaling.
+ */
 void
 rdpd_hid_set_size(
 	struct rdpd_hid *hid,
@@ -515,7 +529,9 @@ rdpd_hid_set_size(
 		hid->height = height;
 }
 
-/* Injects a keyboard event into /dev/input/bridge. */
+/*
+ * Injects a keyboard event into /dev/input/bridge.
+ */
 void
 rdpd_hid_key(
 	struct rdpd_hid *hid,
@@ -535,7 +551,9 @@ rdpd_hid_key(
 		(void)write(hid->fd, report, sizeof(report));
 }
 
-/* Injects a mouse event into /dev/input/bridge. */
+/*
+ * Injects a mouse event into /dev/input/bridge.
+ */
 void
 rdpd_hid_mouse(
 	struct rdpd_hid *hid,
@@ -556,7 +574,9 @@ rdpd_hid_mouse(
 		(void)write(hid->fd, report, sizeof(report));
 }
 
-/* Closes the /dev/input/bridge descriptor. */
+/*
+ * Closes the /dev/input/bridge descriptor.
+ */
 void
 rdpd_hid_close(
 	struct rdpd_hid *hid)

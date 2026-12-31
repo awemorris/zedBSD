@@ -734,7 +734,9 @@ rdp_app_session_frame_size(struct rdp_app_session *session, uint32_t *width, uin
 	return sw_frame_ready;
 }
 
-/* The clipboard of the desktop and of the session, which these cases do not use. */
+/*
+ * The clipboard of the desktop and of the session, which these cases do not use.
+ */
 int
 kl_window_post(struct kl_window *window, uint32_t code, void *data)
 {

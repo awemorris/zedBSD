@@ -211,7 +211,9 @@ rdp_session_window_open(
 	return 0;
 }
 
-/* Finds the connection window of a kl_window, or NULL. */
+/*
+ * Finds the connection window of a kl_window, or NULL.
+ */
 struct rdp_session_window *
 rdp_session_window_of(
 	struct rdp_app *app,
@@ -233,7 +235,9 @@ rdp_session_window_of(
 	return NULL;
 }
 
-/* Takes a post of a session: a new frame, its clipboard, or its end.  A post of no window's session is dropped. */
+/*
+ * Takes a post of a session: a new frame, its clipboard, or its end.  A post of no window's session is dropped.
+ */
 void
 rdp_session_window_post(
 	struct rdp_app *app,
@@ -293,7 +297,9 @@ rdp_session_window_post(
 	w->dirty = 1;
 }
 
-/* Takes one input of a connection window. */
+/*
+ * Takes one input of a connection window.
+ */
 void
 rdp_session_window_event(
 	struct rdp_session_window *w,
@@ -368,7 +374,9 @@ rdp_session_window_event(
 	w->dirty = 1;
 }
 
-/* Draws the windows that changed, and does what their cards were told. */
+/*
+ * Draws the windows that changed, and does what their cards were told.
+ */
 void
 rdp_session_windows_draw(
 	struct rdp_app *app)
@@ -397,7 +405,9 @@ rdp_session_windows_draw(
 	}
 }
 
-/* Marks every window to be drawn again (the theme or the language changed). */
+/*
+ * Marks every window to be drawn again (the theme or the language changed).
+ */
 void
 rdp_session_windows_mark(
 	struct rdp_app *app)
@@ -419,7 +429,9 @@ rdp_session_windows_mark(
 	}
 }
 
-/* Counts the records of connection windows, and among them the windows still open. */
+/*
+ * Counts the records of connection windows, and among them the windows still open.
+ */
 unsigned
 rdp_session_windows_count(
 	const struct rdp_app *app,
@@ -445,7 +457,9 @@ rdp_session_windows_count(
 	return count;
 }
 
-/* Erases every password before the program ends without waiting for its sessions. */
+/*
+ * Erases every password before the program ends without waiting for its sessions.
+ */
 void
 rdp_session_windows_abandon(
 	struct rdp_app *app)

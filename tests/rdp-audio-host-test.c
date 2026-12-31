@@ -67,7 +67,9 @@ static void test_start_and_underrun(void);
 static void test_held_and_table(void);
 static void test_streams(void);
 
-/* Opens the stand-in stream, or fails as the case asks. */
+/*
+ * Opens the stand-in stream, or fails as the case asks.
+ */
 int
 kl_audio_stream_open(
 	const struct kl_audio_format *format,
@@ -89,7 +91,9 @@ kl_audio_stream_open(
 	return 0;
 }
 
-/* Closes the stream and forgets it. */
+/*
+ * Closes the stream and forgets it.
+ */
 void
 kl_audio_stream_close(
 	struct kl_audio_stream *stream)
@@ -102,7 +106,9 @@ kl_audio_stream_close(
 	free(stream);
 }
 
-/* Counts the starts; a lost service refuses. */
+/*
+ * Counts the starts; a lost service refuses.
+ */
 int
 kl_audio_stream_start(
 	struct kl_audio_stream *stream)
@@ -116,7 +122,9 @@ kl_audio_stream_start(
 	return 0;
 }
 
-/* A stop finds underruns told before it, as the real stream does. */
+/*
+ * A stop finds underruns told before it, as the real stream does.
+ */
 int
 kl_audio_stream_stop(
 	struct kl_audio_stream *stream)
@@ -131,7 +139,9 @@ kl_audio_stream_stop(
 	return 0;
 }
 
-/* Counts the drains; a lost service refuses. */
+/*
+ * Counts the drains; a lost service refuses.
+ */
 int
 kl_audio_stream_drain(
 	struct kl_audio_stream *stream)
@@ -145,7 +155,9 @@ kl_audio_stream_drain(
 	return 0;
 }
 
-/* Takes what fits in the buffer. */
+/*
+ * Takes what fits in the buffer.
+ */
 size_t
 kl_audio_stream_write(
 	struct kl_audio_stream *stream,
@@ -165,7 +177,9 @@ kl_audio_stream_write(
 	return count;
 }
 
-/* The position written, as the case's stream keeps it. */
+/*
+ * The position written, as the case's stream keeps it.
+ */
 uint64_t
 kl_audio_stream_written(
 	const struct kl_audio_stream *stream)
@@ -173,7 +187,9 @@ kl_audio_stream_written(
 	return stream->written;
 }
 
-/* The position played, which the cases set. */
+/*
+ * The position played, which the cases set.
+ */
 uint64_t
 kl_audio_stream_consumed(
 	const struct kl_audio_stream *stream)
@@ -181,7 +197,9 @@ kl_audio_stream_consumed(
 	return stream->consumed;
 }
 
-/* Gives the events the case set, once. */
+/*
+ * Gives the events the case set, once.
+ */
 int
 kl_audio_stream_dispatch(
 	struct kl_audio_stream *stream,
@@ -197,7 +215,9 @@ kl_audio_stream_dispatch(
 	return 0;
 }
 
-/* Runs the cases. */
+/*
+ * Runs the cases.
+ */
 int
 main(
 	void)

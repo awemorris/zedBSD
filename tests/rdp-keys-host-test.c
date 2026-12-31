@@ -495,7 +495,9 @@ kl_clock_us(
 	return 0U;
 }
 
-/* Stands in for the end of a mutex. */
+/*
+ * Stands in for the end of a mutex.
+ */
 void
 kl_mutex_destroy(
 	struct kl_mutex *mutex)
@@ -503,7 +505,9 @@ kl_mutex_destroy(
 	(void)mutex;
 }
 
-/* Stands in for taking a mutex. */
+/*
+ * Stands in for taking a mutex.
+ */
 void
 kl_mutex_lock(
 	struct kl_mutex *mutex)
@@ -511,7 +515,9 @@ kl_mutex_lock(
 	(void)mutex;
 }
 
-/* Stands in for giving a mutex back. */
+/*
+ * Stands in for giving a mutex back.
+ */
 void
 kl_mutex_unlock(
 	struct kl_mutex *mutex)
@@ -519,7 +525,9 @@ kl_mutex_unlock(
 	(void)mutex;
 }
 
-/* Stands in for waking a worker. */
+/*
+ * Stands in for waking a worker.
+ */
 void
 kl_socket_waker_ring(
 	struct kl_socket_waker *waker)
@@ -527,7 +535,9 @@ kl_socket_waker_ring(
 	(void)waker;
 }
 
-/* Stands in for closing a worker's waker. */
+/*
+ * Stands in for closing a worker's waker.
+ */
 void
 kl_socket_waker_close(
 	struct kl_socket_waker *waker)
@@ -535,7 +545,9 @@ kl_socket_waker_close(
 	(void)waker;
 }
 
-/* Stands in for the terminal's log. */
+/*
+ * Stands in for the terminal's log.
+ */
 void
 mikuterm_log(
 	const char *format,
@@ -544,7 +556,9 @@ mikuterm_log(
 	(void)format;
 }
 
-/* Stands in for hiding the pointer over a tab. */
+/*
+ * Stands in for hiding the pointer over a tab.
+ */
 void
 terminal_window_set_cursor_hidden(
 	struct terminal_window *window,

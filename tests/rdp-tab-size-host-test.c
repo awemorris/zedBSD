@@ -24,7 +24,9 @@
 static void test_tab_dimensions(void);
 static void test_decoder_dimensions(void);
 
-/* Stubs for host-only execution without the full terminal display stack. */
+/*
+ * Stubs for host-only execution without the full terminal display stack.
+ */
 int
 kl_app_post(
 	struct kl_app *app,
@@ -37,14 +39,18 @@ kl_app_post(
 	return 0;
 }
 
-/* The clock stands still. */
+/*
+ * The clock stands still.
+ */
 uint64_t
 kl_clock_us(void)
 {
 	return 0U;
 }
 
-/* The terminal's log lines are not shown. */
+/*
+ * The terminal's log lines are not shown.
+ */
 void
 mikuterm_log(
 	const char *format,
@@ -58,7 +64,9 @@ mikuterm_log(
 	(void)format;
 }
 
-/* There is no cursor to hide. */
+/*
+ * There is no cursor to hide.
+ */
 void
 terminal_window_set_cursor_hidden(
 	struct terminal_window *window,

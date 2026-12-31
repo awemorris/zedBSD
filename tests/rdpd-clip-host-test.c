@@ -43,7 +43,9 @@ static void test_left_alone(void);
 
 /* The fake library and crypto. */
 
-/* Counts the offers of this side's text. */
+/*
+ * Counts the offers of this side's text.
+ */
 int
 rdp_server_clip_offer(
 	struct rdp_server *server,
@@ -57,7 +59,9 @@ rdp_server_clip_offer(
 	return RDP_OK;
 }
 
-/* Counts the requests for the client's text. */
+/*
+ * Counts the requests for the client's text.
+ */
 int
 rdp_server_clip_request(
 	struct rdp_server *server)
@@ -67,7 +71,9 @@ rdp_server_clip_request(
 	return RDP_OK;
 }
 
-/* Keeps the answer to a paste. */
+/*
+ * Keeps the answer to a paste.
+ */
 int
 rdp_server_clip_send(
 	struct rdp_server *server,
@@ -91,7 +97,9 @@ rdp_server_clip_send(
 	return RDP_OK;
 }
 
-/* Erases by writing zeros. */
+/*
+ * Erases by writing zeros.
+ */
 void
 OPENSSL_cleanse(
 	void *ptr,
@@ -251,7 +259,9 @@ test_left_alone(void)
 	teardown();
 }
 
-/* Runs the three groups of checks and reports. */
+/*
+ * Runs the three groups of checks and reports.
+ */
 int
 main(void)
 {

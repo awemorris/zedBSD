@@ -398,7 +398,9 @@ static void audio_reset(void);
 static void audio_wait_for(atomic_uint *count, unsigned least);
 static void test_audio(void);
 
-/* Runs the cases; with "stress" only the start and stop loop. */
+/*
+ * Runs the cases; with "stress" only the start and stop loop.
+ */
 int
 main(
 	int argc,
@@ -459,7 +461,9 @@ main(
 	return 0;
 }
 
-/* The client's frees pass here: a block still holding the password is counted. */
+/*
+ * The client's frees pass here: a block still holding the password is counted.
+ */
 void
 __wrap_free(
 	void *pointer)
@@ -469,7 +473,9 @@ __wrap_free(
 	__real_free(pointer);
 }
 
-/* A realloc that always moves, so that the block it gives back is searched too. */
+/*
+ * A realloc that always moves, so that the block it gives back is searched too.
+ */
 void *
 __wrap_realloc(
 	void *pointer,
@@ -678,7 +684,9 @@ media_frame_size(
 	*height = (int)frame->height;
 }
 
-/* A flat picture fills any size; a numbered one is never scaled. */
+/*
+ * A flat picture fills any size; a numbered one is never scaled.
+ */
 int
 media_frame_scale(
 	const struct media_frame *frame,
@@ -722,7 +730,9 @@ media_scaler_free(
 	free(scaler);
 }
 
-/* The display language of the session under test: the usual keyboard. */
+/*
+ * The display language of the session under test: the usual keyboard.
+ */
 const char *
 kl_tr_language(
 	void)
@@ -730,7 +740,9 @@ kl_tr_language(
 	return "en";
 }
 
-/* Records a post of a session thread. */
+/*
+ * Records a post of a session thread.
+ */
 int
 kl_app_post(
 	struct kl_app *app,
@@ -748,7 +760,9 @@ kl_app_post(
 	return 0;
 }
 
-/* The stand-in streams: they keep the bytes and play them once running. */
+/*
+ * The stand-in streams: they keep the bytes and play them once running.
+ */
 int
 kl_audio_stream_open(
 	const struct kl_audio_format *format,

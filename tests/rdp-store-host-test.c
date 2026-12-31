@@ -47,7 +47,9 @@ static void test_known(void);
 static void test_links(void);
 static void test_limits(void);
 
-/* Makes a home of this run's own and runs each group of tests. */
+/*
+ * Makes a home of this run's own and runs each group of tests.
+ */
 int
 main(
 	int argc,

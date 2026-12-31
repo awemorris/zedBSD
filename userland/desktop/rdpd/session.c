@@ -200,7 +200,9 @@ rdpd_extend_attach(
 	return 0;
 }
 
-/* Authenticates user/password via /usr/sbin/passkey and returns account info. */
+/*
+ * Authenticates user/password via /usr/sbin/passkey and returns account info.
+ */
 int
 rdpd_auth_user(
 	const char *user,
@@ -338,7 +340,9 @@ rdpd_auth_user(
 	return 0;
 }
 
-/* Launches headless wayland (--headless --rdp-fd=N --seat-fd=4) via sessiond seat isolation. */
+/*
+ * Launches headless wayland (--headless --rdp-fd=N --seat-fd=4) via sessiond seat isolation.
+ */
 int
 rdpd_session_start(
 	struct rdpd_session *sess,
@@ -582,7 +586,9 @@ rdpd_session_start(
 	return 0;
 }
 
-/* Sends a RESIZE control message to the headless compositor. */
+/*
+ * Sends a RESIZE control message to the headless compositor.
+ */
 void
 rdpd_session_resize(
 	struct rdpd_session *sess,
@@ -602,7 +608,9 @@ rdpd_session_resize(
 	(void)write(sess->rdp_fd, msg, sizeof(msg));
 }
 
-/* Sends a FORCE_KEY control message to the headless compositor. */
+/*
+ * Sends a FORCE_KEY control message to the headless compositor.
+ */
 void
 rdpd_session_force_key(
 	struct rdpd_session *sess)
@@ -618,7 +626,9 @@ rdpd_session_force_key(
 	(void)write(sess->rdp_fd, msg, sizeof(msg));
 }
 
-/* Sends the client's clipboard text to the headless compositor. */
+/*
+ * Sends the client's clipboard text to the headless compositor.
+ */
 void
 rdpd_session_clip(
 	struct rdpd_session *sess,
@@ -642,7 +652,9 @@ rdpd_session_clip(
 	(void)write_str_fd(sess->rdp_fd, text, len);
 }
 
-/* Terminates the headless compositor and session processes. */
+/*
+ * Terminates the headless compositor and session processes.
+ */
 void
 rdpd_session_stop(
 	struct rdpd_session *sess)
