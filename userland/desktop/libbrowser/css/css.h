@@ -4301,6 +4301,8 @@ void css_motions_animation_unfollowed(struct css_motions *motions, const struct 
 struct css_sheet;
 /* Sets an element's script animation of a number: its keyframes (a sheet whose first @keyframes rule they are, which the table owns from then on, also on a failure), its timing (no name, no timing function: the keyframes' own easing), the easing of its whole iteration, the time it is at (seconds), the playback rate the time runs at (negative backwards) and whether it runs. */
 int css_motions_scripted_set(struct css_motions *motions, struct dom_element *element, uint32_t id, struct css_sheet *sheet, const struct css_animation *timing, const char *easing, double current, double rate, int running);
+/* Holds an element's script animation of a number at another time (seconds), at its progress timeline's boundary or not; gives whether it shows another value. */
+int css_motions_scripted_time(struct css_motions *motions, struct dom_element *element, uint32_t id, double current, int edge);
 /* Ends an element's script animation of a number; gives whether it had one left. */
 int css_motions_scripted_remove(struct css_motions *motions, struct dom_element *element, uint32_t id);
 /* How many script animations an element has. */

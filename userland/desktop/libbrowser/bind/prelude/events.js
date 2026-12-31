@@ -17,7 +17,8 @@
     function ulong(x) { return x >>> 0; }
     function slong(x) { return x | 0; }
     function ushort(x) { return x & 0xffff; }
-    function time(x) { return x === undefined || x === null ? null : +x; }
+    // A CSSNumericValue is kept (a progress timeline's times are percentages).
+    function time(x) { return x === undefined || x === null ? null : typeof g.CSSNumericValue === 'function' && x instanceof g.CSSNumericValue ? x : +x; }
     function disposition(x) {
       x = `${x}`;
       if (x !== 'enforce' && x !== 'report') throw new SAFE_TYPE_ERROR("The provided value '" + x + "' is not a valid enum value of type SecurityPolicyViolationEventDisposition.");
