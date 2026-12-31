@@ -702,7 +702,8 @@ server has all of them or nobody wants them.
 
 - **MODIFY**: every unit of the open file is already there.  The units of the
   bytes are hashed in memory (64 KiB each, at most 10 seconds; an unknown one
-  is sent), the record is written and flushed, the copy's file moves into the
+  is sent; none is hashed when an earlier run left a change of the path with a
+  part on the server), the record is written and flushed, the copy's file moves into the
   changes' directory, and only then is the request answered.  Any failure
   answers `ENOSPC` or `EIO` and changes nothing.  A server that only reads, or
   that tells neither a time nor a count of changes, refuses with `EROFS`.  A
@@ -716,7 +717,9 @@ server has all of them or nobody wants them.
   be told from another's.  It is made and flushed before the record says that
   something is on the server, and made again for a round that begins with
   nothing there, so that no older content stays in it; its entries are written
-  before each write without a flush.  A header or entry that cannot be believed
+  before each write without a flush, up to 256 in one write.  A file that
+  cannot be made or kept true is taken away, and when that fails too nothing is
+  written yet and it is tried again.  A header or entry that cannot be believed
   says nothing is known.  It goes with its change, before the record; one of no
   record and no bytes is removed when the changes are opened.
 - **While a change is there**, the file is served from it: an open asks the
@@ -813,17 +816,23 @@ record, stops as well.
    (`RF_CAN_TIME`): on the open file, before the close, as nothing is written
    after it and a time set by name could land on another's file.
 
-Before the first write, cut or setting of the time of a round, the open file is
-asked once more and must be `seen`, so that nothing another wrote while the
-file was read is written over; where it cannot be asked, nothing is written.
+Before the first write, cut or setting of the time of a round, what the server
+has is kept in the marks on this disk, and then the open file is asked once
+more and must be `seen`, so that nothing another wrote while the file was read
+or the marks were kept is written over; only the saving of the record, with its
+flush, is between that check and the write.  Where the file cannot be asked,
+nothing is written.
 
-A flush that fails (but not one that is only late) or a close that fails may
-leave bytes on the server that it did not keep, though they can still be read.
-From then until a flush goes well nothing is read back, and everything is sent
-again; a change that a newer truncating open holds gives this on to it, and so
-does a change an earlier run left with a part on the server, to the path's
-changes of this run.  A failure the server could not tell (the flush's answer
-never came, or the connection was cut) is not found.
+A flush that fails (but not one that is only late), a close that fails, or a
+write the server answers with an error of its own may leave bytes on the server
+that it did not keep, though they can still be read.  From then until a flush
+goes well nothing is read back, and everything is sent again; a change that a
+newer truncating open holds gives this on to it, and so does a change an
+earlier run left with a part on the server, to the path's changes of this run.
+
+While something may not be flushed, what the server is known to have holds only
+on the connection it was learned on: on a new one it is read back, so a server
+that lost what it took (it lost its power) is found, and what differs is sent.
 
 A round gives way, between two calls, to who wants the change and, when no
 other sender is free, to another change's waiting fsync.
@@ -861,6 +870,8 @@ close, and the record saying that nothing is there.
 | the connection is cut | maybe partly new | kept | waits once, then `ENETUNREACH` | the version matches: what differs is sent (all after a failed close); else blocked `ESTALE` |
 | the flush is slow | the new contents | kept | `ETIMEDOUT`, or 0 while the sending goes on | only the flush is asked again |
 | a flush or a close fails | maybe not kept | kept | its errno | all of it sent again, nothing read back until a flush goes well |
+| the server refuses a write | maybe not kept | kept | its errno | as above |
+| the marks cannot be made and the old ones cannot be taken away | unchanged | kept | `ENOSPC` | tried again |
 | no room for what the file grew by | the former contents (a new time) | kept | `ENOSPC` | blocked, no part there |
 | an overwrite is refused | partly new | kept | its errno | blocked, a part there |
 | the flush of the disk here fails | what was sent before | kept, doubtful | `EIO` from then on | blocked, doubtful; saving from empty repairs |
@@ -908,7 +919,8 @@ SFTP and SMB have no locks over a change, so:
 2. A write by another that keeps the length, made while this one sends, is not
    seen; so is a cut in the middle that this writing fills again (the gap is
    zeros), and an append within the range being grown.
-3. Between the check of the version and the first write, and between the last
+3. Between the check of the version and the first write (the saving of the
+   record on this disk, with its flush, and one call), and between the last
    write and the close, another's write of the same size is mixed with the
    change and gets the time of this save.
 4. When a server has no room, what another appends within the part being sent,

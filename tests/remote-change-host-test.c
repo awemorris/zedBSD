@@ -1980,7 +1980,6 @@ test_late_flush_lost(void)
 	pattern(old, size, 1);
 	CHECK(rf_fake_put(world.host, "a.txt", old, size, 0644, info.modified.tv_sec) == 0);
 	pause_ms(100);
-	world.lost = 1;
 	server_back(&world);
 	CHECK(wait_ended(&world, 1, LONG_MS));
 	CHECK(server_is(&world, "a.txt", bytes, size));

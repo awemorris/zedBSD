@@ -26,6 +26,7 @@
 #define RF_HASH_SIZE		16U			/* the bytes kept of a SHA-256 */
 #define RF_UNIT_PIECES		(RF_UNIT / RF_PIECE)
 #define RF_HASH_UNKNOWN		UINT32_MAX		/* a length: it is not known what was there */
+#define RF_MARKS_BATCH		256U			/* the entries one write of the file takes */
 
 /* The hashes of the first length bytes of a unit, one for each RF_PIECE begun; the rest are zero. */
 struct rf_unit_hash {
@@ -45,6 +46,8 @@ void rf_unit_hash_take(const uint8_t *bytes, size_t size, struct rf_unit_hash *h
 int rf_marks_make(const char *directory, uint64_t number, uint64_t size, struct rf_marks **marks);	/* empty, for a server's file of size bytes; replaces an older one */
 int rf_marks_open(const char *directory, uint64_t number, struct rf_marks **marks);	/* ENOENT; EINVAL: it cannot be understood */
 void rf_marks_close(struct rf_marks *marks);	/* NULL: nothing is done */
+int rf_marks_discard(const char *directory, uint64_t number);	/* takes the file away, durably; 0 also when there is none */
+int rf_marks_drop(struct rf_marks *marks);	/* closes it and takes its file away, as rf_marks_discard */
 int rf_marks_base(struct rf_marks *marks, uint64_t size, uint64_t target);	/* the server's file is size bytes now, and the writes that follow leave it target bytes long; not durable */
 uint64_t rf_marks_size(const struct rf_marks *marks);	/* of the last rf_marks_base, or of rf_marks_make */
 uint64_t rf_marks_target(const struct rf_marks *marks);	/* the same as the size after rf_marks_make */
