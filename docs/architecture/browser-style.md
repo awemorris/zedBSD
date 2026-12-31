@@ -344,4 +344,9 @@ the CSS-wide keywords, and for a registered property its syntax, its lengths
 in the container's font and containers, and its colors in the container's
 color scheme), and `style(--x)` asks whether the value differs from the
 initial one. The `style()` of an `if()` is judged the same way for the element
-itself, before its font is known.
+itself, before its font is known.  A `style()` condition is made into a tree
+when the rule is read (`not`, `and`, `or` and parentheses over queries), so a
+query that cannot be read leaves the whole condition unknown.  A range query
+(`style(10px < --gap <= 2em)`) compares the numbers its sides compute to on the
+container, of one type on both sides of each comparison; `attr()` in a
+container condition reads the container's attribute.

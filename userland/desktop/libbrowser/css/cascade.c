@@ -1712,6 +1712,14 @@ struct cascade_style_value {
 	size_t count;
 };
 
+/* The number one side of a range in style() computes to, and its type (CSS_SYNTAX_*). */
+struct cascade_style_number {
+	int type;
+	double number;
+	/* Nonzero for a 0 written without a unit, which also reads as 0px against a length. */
+	int bare_zero;
+};
+
 /* What a draft of a custom property is: resolved (every node the engine keeps), still to be resolved, or being resolved. */
 enum cascade_custom_state {
 	CASCADE_CUSTOM_SETTLED,
@@ -1748,6 +1756,11 @@ static const struct css_custom *cascade_style_parent(struct css_engine *engine, 
 static int cascade_style_wanted(struct css_engine *engine, const struct css_property_rule *rule, const struct css_custom *list, const struct css_custom *shared, const struct css_token *name, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, struct cascade_subst_ctx *ctx, struct cascade_style_value *value, int *reverts);
 static int cascade_style_alike(const struct css_property_rule *rule, const struct cascade_style_value *left, const struct cascade_style_value *right);
 static int cascade_style_computed(struct css_engine *engine, const struct css_property_rule *rule, struct wb_arena *texts, const struct cascade_subst_ctx *ctx, struct cascade_style_value *value);
+static const struct css_style *cascade_style_metrics(struct css_engine *engine, const struct cascade_container_font *asked, struct css_custom_metrics *metrics);
+static int cascade_style_query_holds(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_style_query *query, int depth, struct wb_arena *texts, struct cascade_subst_ctx *ctx, int *error);
+static int cascade_style_range(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_style_query *query, int depth, struct wb_arena *texts, struct cascade_subst_ctx *ctx, int *error);
+static int cascade_style_side(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, struct cascade_subst_ctx *ctx, struct cascade_style_number *side);
+static int cascade_style_typed(struct css_engine *engine, const struct css_token *tokens, size_t count, struct wb_arena *texts, const struct cascade_subst_ctx *ctx, struct cascade_style_number *side);
 static int cascade_scheme_registered(const struct css_style *style, const struct css_property_rule *rule, struct wb_arena *texts, const struct css_token **tokens, size_t *count);
 static size_t cascade_function_end(const struct css_token *tokens, size_t count, size_t start);
 static const struct css_custom *cascade_custom_cached(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *name);
@@ -1822,7 +1835,7 @@ static int cascade_container_size(struct css_engine *engine, const struct cascad
 static int cascade_container_holds(struct css_engine *engine, const struct css_container *conditions);
 static int cascade_container_layer_holds(struct css_engine *engine, const struct css_container *layer);
 static float cascade_container_measure(void *context, int measure, int root);
-static int cascade_container_style(void *context, const struct css_token *tokens, size_t count);
+static int cascade_container_style(void *context, const struct css_style_query *query);
 static void cascade_pseudo_contain(struct css_engine *engine, struct cascade_cached *cached, struct dom_element *element);
 static void cascade_pseudo_retire(struct css_engine *engine, struct cascade_cached *cached);
 static uint64_t cascade_container_key(struct css_engine *engine, struct dom_node *node, uint32_t reach, css_container_lookup lookup, void *context);
@@ -2116,6 +2129,7 @@ static void cascade_animation_flush(struct css_engine *engine, struct css_style 
 static void cascade_try_styles(struct css_engine *engine, struct css_style *style, const struct css_style *parent);
 static void cascade_animation(struct css_engine *engine, struct dom_element *element, struct css_style *style, const struct css_style *parent, int pseudo);
 static int cascade_animation_group(int property);
+static int cascade_animation_table_channel(int group);
 static void cascade_offset_path_add(struct css_engine *engine, const struct css_offset_path *under, struct css_style *value);
 static int cascade_offset_path_mix(struct css_intern *intern, struct css_calc_holder *holder, const struct css_offset_path *from, const struct css_offset_path *to, float share, struct css_style *style);
 static int cascade_offset_shape_mix(struct css_engine *engine, const struct css_offset_path *from, const struct css_offset_path *to, float share, struct css_style *style);
@@ -7220,6 +7234,8 @@ cascade_text_target_own(
 	target->text_underline_offset = style->text_underline_offset;
 	target->tab_size = style->tab_size;
 	target->font_stretch = style->font_stretch;
+	target->font_adjust_metric = style->font_adjust_metric;
+	target->font_adjust = style->font_adjust;
 	target->border_spacing[0] = style->border_spacing[0];
 	target->border_spacing[1] = style->border_spacing[1];
 	target->caret_color = style->caret_color;
@@ -7256,6 +7272,10 @@ cascade_text_target(
 		break;
 	case CSS_PROP_FONT_STRETCH:
 		style->text_target.font_stretch = from->font_stretch;
+		break;
+	case CSS_PROP_FONT_SIZE_ADJUST:
+		style->text_target.font_adjust_metric = from->font_adjust_metric;
+		style->text_target.font_adjust = from->font_adjust;
 		break;
 	case CSS_PROP_BORDER_SPACING_X:
 	case CSS_PROP_BORDER_SPACING_Y:
@@ -17409,11 +17429,8 @@ cascade_if_media(
 }
 
 /*
- * Evaluates the argument of style(): a custom property's name (which holds
- * when the property has a value, or for a registered one with an initial value
- * when it differs from that), a name, a colon and a value (which holds when the
- * property's value and the query's, computed there, are the same), or a
- * condition of such queries in parentheses.
+ * Evaluates the argument of style(): one query (css_style_query_read), or a
+ * condition of queries in parentheses.
  */
 static int
 cascade_if_style(
@@ -17427,34 +17444,226 @@ cascade_if_style(
 	struct cascade_subst_ctx *ctx,
 	int *error)
 {
-	size_t name;
-	size_t at;
-	size_t last;
+	struct css_style_query query;
+	int status;
+	int holds;
 
+	/* Nested too far is unknown. */
 	if (depth > CASCADE_VAR_DEPTH)
 		return -1;
-	name = 0;
-	while (name < count && tokens[name].type == CSS_TOKEN_WHITESPACE)
-		name++;
-	last = count;
-	while (last > name && tokens[last - 1U].type == CSS_TOKEN_WHITESPACE)
-		last--;
-	if (name >= last)
-		return -1;
 
-	/* Not a custom property's name: a condition of queries. */
-	if (tokens[name].type != CSS_TOKEN_IDENT || tokens[name].length < 3U || tokens[name].text[0] != '-' || tokens[name].text[1] != '-')
-		return cascade_if_condition(engine, list, shared, tokens + name, last - name, depth, texts, ctx, 1, error);
+	/* One query. */
+	status = css_style_query_read(tokens, count, &query);
+	if (status == 0) {
+		holds = cascade_style_query_holds(engine, list, shared, &query, depth, texts, ctx, error);
+		return holds;
+	}
 
-	/* The name alone, or the name and the value it is asked for. */
-	at = name + 1U;
-	while (at < last && tokens[at].type == CSS_TOKEN_WHITESPACE)
-		at++;
-	if (at >= last)
-		return cascade_style_named(engine, list, shared, &tokens[name], depth, texts, ctx, error);
-	if (tokens[at].type != CSS_TOKEN_COLON)
-		return -1;
-	return cascade_style_declared(engine, list, shared, &tokens[name], tokens + at + 1U, last - at - 1U, depth, texts, ctx, error);
+	/* Else a condition of queries in parentheses. */
+	holds = cascade_if_condition(engine, list, shared, tokens, count, depth, texts, ctx, 1, error);
+	return holds;
+}
+
+/* Answers one query inside style() by its form. */
+static int
+cascade_style_query_holds(
+	struct css_engine *engine,
+	const struct css_custom *list,
+	const struct css_custom *shared,
+	const struct css_style_query *query,
+	int depth,
+	struct wb_arena *texts,
+	struct cascade_subst_ctx *ctx,
+	int *error)
+{
+	int holds;
+
+	/* A name, a declaration or a range. */
+	switch (query->form) {
+	case CSS_STYLE_NAMED:
+		holds = cascade_style_named(engine, list, shared, query->sides[0], depth, texts, ctx, error);
+		break;
+	case CSS_STYLE_DECLARED:
+		holds = cascade_style_declared(engine, list, shared, query->sides[0], query->sides[1], query->counts[1], depth, texts, ctx, error);
+		break;
+	default:
+		holds = cascade_style_range(engine, list, shared, query, depth, texts, ctx, error);
+		break;
+	}
+	return holds;
+}
+
+/*
+ * Answers a range in style(): the value of each side, and each comparison of
+ * two sides next to each other, which have to be of one type (a bare 0 also
+ * reads as 0px against a length).  False when a side has no value.
+ */
+static int
+cascade_style_range(
+	struct css_engine *engine,
+	const struct css_custom *list,
+	const struct css_custom *shared,
+	const struct css_style_query *query,
+	int depth,
+	struct wb_arena *texts,
+	struct cascade_subst_ctx *ctx,
+	int *error)
+{
+	struct cascade_style_number sides[3];
+	const struct cascade_style_number *left;
+	const struct cascade_style_number *right;
+	int status;
+	int valid;
+	int alike;
+	int holds;
+	int index;
+
+	/* Every side is evaluated, so that a ring through any of them is found. */
+	valid = 1;
+	for (index = 0; index <= query->comparisons; index++) {
+		status = cascade_style_side(engine, list, shared, query->sides[index], query->counts[index], depth, texts, ctx, &sides[index]);
+		if (status == ENOMEM) {
+			*error = ENOMEM;
+			return -1;
+		}
+		if (status != 0)
+			valid = 0;
+	}
+	if (!valid)
+		return 0;
+
+	/* Each comparison. */
+	for (index = 0; index < query->comparisons; index++) {
+		left = &sides[index];
+		right = &sides[index + 1];
+		alike = left->type == right->type;
+		if (left->bare_zero && right->type == CSS_SYNTAX_LENGTH)
+			alike = 1;
+		if (right->bare_zero && left->type == CSS_SYNTAX_LENGTH)
+			alike = 1;
+		if (!alike)
+			return 0;
+		holds = css_range_compare(left->number, query->comparison[index], right->number);
+		if (!holds)
+			return 0;
+	}
+
+	/* Succeeded: every comparison holds. */
+	return 1;
+}
+
+/*
+ * Gives the value of one side of a range: a custom property's name alone is the
+ * value the property has (computed when registered), anything else is what
+ * its references make.  EINVAL for a side with no value, or ENOMEM.
+ */
+static int
+cascade_style_side(
+	struct css_engine *engine,
+	const struct css_custom *list,
+	const struct css_custom *shared,
+	const struct css_token *tokens,
+	size_t count,
+	int depth,
+	struct wb_arena *texts,
+	struct cascade_subst_ctx *ctx,
+	struct cascade_style_number *side)
+{
+	const struct css_property_rule *rule;
+	struct cascade_style_value own;
+	struct wb_vector replaced;
+	int status;
+	int custom;
+
+	/* A property's own value, or the side with its references replaced. */
+	wb_vector_init(&replaced, sizeof(struct css_token));
+	custom = count == 1U && tokens[0].type == CSS_TOKEN_IDENT && tokens[0].length >= 3U &&
+	    tokens[0].text[0] == '-' && tokens[0].text[1] == '-';
+	if (custom) {
+		rule = cascade_style_registration(engine, &tokens[0]);
+		status = cascade_style_own(engine, rule, list, shared, &tokens[0], depth, texts, ctx, &own);
+		if (status == 0 && !own.present)
+			status = EINVAL;
+		if (status == 0)
+			status = cascade_style_computed(engine, rule, texts, ctx, &own);
+		tokens = own.tokens;
+		count = own.count;
+	} else {
+		status = cascade_substitute(engine, list, shared, tokens, count, depth + 1, texts, ctx, &replaced);
+		if (status == 0 && ctx->ring != CASCADE_RING_NONE)
+			status = EINVAL;
+		tokens = replaced.items;
+		count = replaced.count;
+	}
+
+	/* The number it computes to. */
+	if (status == 0)
+		status = cascade_style_typed(engine, tokens, count, texts, ctx, side);
+	wb_vector_release(&replaced);
+	return status;
+}
+
+/*
+ * Computes a side's value as a number, a percentage, a length, an angle, a time
+ * or a resolution, in the canonical unit, measured in the container for a
+ * container condition (an if() knows absolute units only).  EINVAL when it is
+ * none of them.
+ */
+static int
+cascade_style_typed(
+	struct css_engine *engine,
+	const struct css_token *tokens,
+	size_t count,
+	struct wb_arena *texts,
+	const struct cascade_subst_ctx *ctx,
+	struct cascade_style_number *side)
+{
+	static const struct {
+		int syntax;
+		int token;
+	} types[] = {
+	    {CSS_SYNTAX_NUMBER, CSS_TOKEN_NUMBER},
+	    {CSS_SYNTAX_PERCENTAGE, CSS_TOKEN_PERCENTAGE},
+	    {CSS_SYNTAX_LENGTH, CSS_TOKEN_DIMENSION},
+	    {CSS_SYNTAX_ANGLE, CSS_TOKEN_DIMENSION},
+	    {CSS_SYNTAX_TIME, CSS_TOKEN_DIMENSION},
+	    {CSS_SYNTAX_RESOLUTION, CSS_TOKEN_DIMENSION},
+	};
+	struct css_token computed[CSS_CUSTOM_COMPUTED_TOKENS];
+	const struct css_custom_metrics *measured;
+	const struct css_style *outer_zero;
+	struct css_custom_metrics metrics;
+	size_t made;
+	size_t index;
+	int matched;
+	int status;
+
+	/* Whether it is a 0 without a unit, before anything is computed. */
+	cascade_trim(&tokens, &count);
+	side->bare_zero = count == 1U && tokens[0].type == CSS_TOKEN_NUMBER && tokens[0].number == 0.0;
+
+	/* The container's lengths. */
+	measured = NULL;
+	outer_zero = NULL;
+	if (ctx->asked != NULL) {
+		outer_zero = cascade_style_metrics(engine, ctx->asked, &metrics);
+		measured = &metrics;
+	}
+
+	/* The first type that takes it as one number. */
+	status = EINVAL;
+	for (index = 0; status != 0 && index < sizeof(types) / sizeof(types[0]); index++) {
+		made = 0;
+		matched = css_custom_computed(types[index].syntax, tokens, count, measured, texts, computed, &made);
+		if (matched && made == 1U && computed[0].type == types[index].token) {
+			side->type = types[index].syntax;
+			side->number = computed[0].number;
+			status = 0;
+		}
+	}
+	if (ctx->asked != NULL)
+		engine->work.zero_style = outer_zero;
+	return status;
 }
 
 /*
@@ -17821,17 +18030,14 @@ cascade_style_computed(
 
 	/* The container's lengths, and its font for ch and its kin. */
 	measured = NULL;
-	outer_zero = engine->work.zero_style;
+	outer_zero = NULL;
 	if (asked != NULL) {
-		cascade_custom_metrics(engine, asked->style, &metrics);
-		metrics.line_height = cascade_line_pixels(asked->style) / metrics.zoom;
-		metrics.query_size = cascade_container_query_size;
-		metrics.query_context = (void *)(uintptr_t)asked;
+		outer_zero = cascade_style_metrics(engine, asked, &metrics);
 		measured = &metrics;
-		engine->work.zero_style = asked->style;
 	}
 	error = css_custom_computed_rule(rule, value->tokens, value->count, measured, texts, &computed, &made, &converted);
-	engine->work.zero_style = outer_zero;
+	if (asked != NULL)
+		engine->work.zero_style = outer_zero;
 	if (error != 0)
 		return error;
 	if (converted) {
@@ -17841,6 +18047,32 @@ cascade_style_computed(
 
 	/* Succeeded: computed, or as written when it cannot be. */
 	return 0;
+}
+
+/*
+ * Fills what a style() measures lengths with in the container (its font and
+ * line height, and the containers around it for the container units) and makes
+ * its style the one zero units are read from; returns the style that was, which
+ * the caller puts back.
+ */
+static const struct css_style *
+cascade_style_metrics(
+	struct css_engine *engine,
+	const struct cascade_container_font *asked,
+	struct css_custom_metrics *metrics)
+{
+	const struct css_style *outer;
+
+	/* The container's measures. */
+	cascade_custom_metrics(engine, asked->style, metrics);
+	metrics->line_height = cascade_line_pixels(asked->style) / metrics->zoom;
+	metrics->query_size = cascade_container_query_size;
+	metrics->query_context = (void *)(uintptr_t)asked;
+
+	/* The zero units are the container's too. */
+	outer = engine->work.zero_style;
+	engine->work.zero_style = asked->style;
+	return outer;
 }
 
 /*
@@ -18159,9 +18391,11 @@ cascade_substitute_attr(
 		return EINVAL;
 	}
 
-	/* The element's attribute of no namespace by that name (ASCII letters in any case). */
+	/* The element's attribute of no namespace by that name (ASCII letters in any case); in a container condition, the container's. */
 	found = NULL;
 	element = engine != NULL ? engine->work.current : NULL;
+	if (ctx->asked != NULL)
+		element = ctx->asked->container;
 	if (engine != NULL)
 		engine->work.share_taint |= CASCADE_SHARE_ATTRIBUTE;
 	for (index = 0; element != NULL && found == NULL && index < element->attribute_count; index++) {
@@ -21122,29 +21356,36 @@ cascade_container_query_size(
 }
 
 /*
- * What is inside a container condition's style(), asked of the container's own
+ * One query inside a container condition's style(), asked of the container's own
  * custom properties (css_media_env's style).
  */
 static int
 cascade_container_style(
 	void *context,
-	const struct css_token *tokens,
-	size_t count)
+	const struct css_style_query *query)
 {
 	const struct cascade_container_font *font;
+	struct cascade_point points[CASCADE_VAR_DEPTH];
 	struct cascade_subst_ctx ctx;
 	struct wb_arena texts;
 	int holds;
 	int error;
 
-	/* The query as if() reads one, with room of its own for what it substitutes. */
+	/*
+	 * A substitution of its own, its points on the stack: the arena takes only what a declaration or a range replaces, so that
+	 * a name alone allocates nothing.
+	 */
 	font = context;
 	wb_arena_init(&texts, 1024);
-	holds = -1;
-	error = cascade_subst_start(&ctx, &texts);
+	ctx.points = points;
+	ctx.inherited = NULL;
+	ctx.early = NULL;
 	ctx.asked = font;
-	if (error == 0)
-		holds = cascade_if_style(font->engine, font->style->custom, font->style->custom, tokens, count, 0, &texts, &ctx, &error);
+	cascade_subst_reset(&ctx);
+
+	/* The query as if() reads one. */
+	error = 0;
+	holds = cascade_style_query_holds(font->engine, font->style->custom, font->style->custom, query, 0, &texts, &ctx, &error);
 	wb_arena_release(&texts);
 
 	/* Reports the answer, unknown when there was no memory. */
@@ -32257,6 +32498,12 @@ static const struct {
 	{ CSS_PROP_COLUMN_COUNT, "column-count" },
 	{ CSS_PROP_SHAPE_MARGIN, "shape-margin" },
 	{ CSS_PROP_CLIP, "clip" },
+	{ CSS_PROP_BORDER_IMAGE_SLICE, "border-image-slice" },
+	{ CSS_PROP_BORDER_IMAGE_WIDTH, "border-image-width" },
+	{ CSS_PROP_BORDER_IMAGE_OUTSET, "border-image-outset" },
+	{ CSS_PROP_FONT_SIZE_ADJUST, "font-size-adjust" },
+	{ CSS_PROP_CONTAIN_INTRINSIC_WIDTH, "contain-intrinsic-width" },
+	{ CSS_PROP_CONTAIN_INTRINSIC_HEIGHT, "contain-intrinsic-height" },
 	{ CSS_PROP_COLUMN_WIDTH, "column-width" },
 	{ CSS_PROP_RADIUS_TOP_LEFT_X, "border-top-left-radius" },
 	{ CSS_PROP_RADIUS_TOP_LEFT_Y, "border-top-left-radius" },
@@ -32671,6 +32918,33 @@ cascade_animation_group(
 	default:
 		return property;
 	}
+}
+
+/* The motions' channel of a group of keyframe properties the motions' table mixes. */
+static int
+cascade_animation_table_channel(
+	int group)
+{
+	const char *name;
+	int channel;
+
+	name = "rotate";
+	if (group == CSS_PROP_BORDER_IMAGE_SLICE)
+		name = "border-image-slice";
+	if (group == CSS_PROP_BORDER_IMAGE_WIDTH)
+		name = "border-image-width";
+	if (group == CSS_PROP_BORDER_IMAGE_OUTSET)
+		name = "border-image-outset";
+	if (group == CSS_PROP_FONT_SIZE_ADJUST)
+		name = "font-size-adjust";
+	if (group == CSS_PROP_CONTAIN_INTRINSIC_WIDTH)
+		name = "contain-intrinsic-width";
+	if (group == CSS_PROP_CONTAIN_INTRINSIC_HEIGHT)
+		name = "contain-intrinsic-height";
+
+	/* The table knows it by that name. */
+	channel = css_motion_channel(name);
+	return channel;
 }
 
 /* Applies one keyframe declaration, resolving revert to the user-agent origin and revert-layer to the underlying style. */
@@ -33189,8 +33463,15 @@ cascade_animation_compose(
 		    cascade_color_resolved(value->outline_color, value));
 		return;
 	case CSS_PROP_ROTATE_X:
-		/* The motions' table composes it: angles about one axis add, rotations about two multiply. */
-		channel = css_motion_channel("rotate");
+	case CSS_PROP_BORDER_IMAGE_SLICE:
+	case CSS_PROP_BORDER_IMAGE_WIDTH:
+	case CSS_PROP_BORDER_IMAGE_OUTSET:
+	case CSS_PROP_FONT_SIZE_ADJUST:
+		/*
+		 * The motions' table composes them: rotate's angles about one axis add and rotations about two multiply, a border
+		 * image's sides add, and the ratios of font-size-adjust of one measure.
+		 */
+		channel = cascade_animation_table_channel(group);
 		(void)cascade_motion_style_compose(engine, channel, 0, under, value);
 		return;
 	case CSS_PROP_CLIP_PATH:
@@ -33843,8 +34124,14 @@ cascade_animation_mix(
 		memcpy(style->clip_edges, edges, sizeof(style->clip_edges));
 		return 1;
 	case CSS_PROP_ROTATE_X:
+	case CSS_PROP_BORDER_IMAGE_SLICE:
+	case CSS_PROP_BORDER_IMAGE_WIDTH:
+	case CSS_PROP_BORDER_IMAGE_OUTSET:
+	case CSS_PROP_FONT_SIZE_ADJUST:
+	case CSS_PROP_CONTAIN_INTRINSIC_WIDTH:
+	case CSS_PROP_CONTAIN_INTRINSIC_HEIGHT:
 		/* The motions' table mixes it (the caller holds the engine's lock). */
-		channel = css_motion_channel("rotate");
+		channel = cascade_animation_table_channel(group);
 		smooth = css_motion_style_mixable(channel, from, to);
 		if (!smooth)
 			return 0;
@@ -37715,6 +38002,24 @@ css_mask_layer_count(
 	if (style->mask_more == NULL)
 		return 1;
 	return style->mask_more->count[CSS_MASK_LIST_IMAGE];
+}
+
+/*
+ * Gives the lists of the layers of a style's mask: of a style without lists, one entry of each, of its own fields.
+ */
+void
+css_mask_lists(
+	const struct css_style *style,
+	struct css_mask_more *out)
+{
+	/* The lists the style keeps. */
+	if (style->mask_more != NULL) {
+		memcpy(out, style->mask_more, sizeof(*out));
+		return;
+	}
+
+	/* One layer of the style's own fields. */
+	cascade_mask_fields(style, out);
 }
 
 /*

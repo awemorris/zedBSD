@@ -27,6 +27,7 @@
 
 #include "base/base.h"
 #include "webgpu/buffer.h"
+#include "webgpu/copy.h"
 #include "webgpu/device.h"
 #include "webgpu/object.h"
 
@@ -54,7 +55,11 @@ struct webgpu_recorder {
 /* What one step of a list of commands does. */
 enum webgpu_step_kind {
 	WEBGPU_STEP_COPY_BUFFER,
-	WEBGPU_STEP_CLEAR_BUFFER
+	WEBGPU_STEP_CLEAR_BUFFER,
+	WEBGPU_STEP_COPY_BUFFER_TEXTURE,
+	WEBGPU_STEP_COPY_TEXTURE_BUFFER,
+	WEBGPU_STEP_COPY_TEXTURE,
+	WEBGPU_STEP_RESOLVE_QUERIES
 };
 
 /*
@@ -73,6 +78,21 @@ struct webgpu_step {
 			struct webgpu_buffer *target;
 			uint64_t offset, size;
 		} clear;
+		struct {
+			struct webgpu_buffer_place buffer;
+			struct webgpu_texture_place texture;
+			struct webgpu_extent size;
+		} texel;			/* between a buffer and a texture, either way */
+		struct {
+			struct webgpu_texture_place source, target;
+			struct webgpu_extent size;
+		} textures;
+		struct {
+			struct webgpu_query_set *query_set;
+			struct webgpu_buffer *target;
+			uint64_t offset;
+			uint32_t first, count;
+		} resolve;
 	} u;
 };
 

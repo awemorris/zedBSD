@@ -14,6 +14,7 @@
 
 #include "webgpu/device.h"
 #include "webgpu/layout-object.h"
+#include "webgpu/module.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -42,6 +43,7 @@ webgpu_session_init(
 	/* The devices are listed by their address, the waits by value. */
 	wb_vector_init(&session->devices, sizeof(struct webgpu_device *));
 	wb_vector_init(&session->waits, sizeof(struct webgpu_wait));
+	wb_vector_init(&session->modules, sizeof(struct webgpu_module *));
 
 	/* No shape of a group layout is in use. */
 	webgpu_layout_shapes_init(session);
@@ -55,12 +57,14 @@ void
 webgpu_session_release(
 	struct webgpu_session *session)
 {
-	/* The waits still hold objects. */
+	/* The waits and the modules not looked at still hold objects. */
 	webgpu_session_waits_drop(session);
+	webgpu_session_unsettled_drop(session);
 
 	/* Frees the two lists, and the shapes of the group layouts. */
 	wb_vector_release(&session->devices);
 	wb_vector_release(&session->waits);
+	wb_vector_release(&session->modules);
 	webgpu_layout_shapes_release(session);
 }
 
