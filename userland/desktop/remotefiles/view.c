@@ -824,13 +824,28 @@ view_question_words(
 	char *body,
 	const char **agree)
 {
-	/* The words of removing and of disconnecting with files open are not written yet. */
+	const char *pattern;
+	char number[16];
+
+	/* Each question has its title, its body and the word that agrees to it. */
 	title[0] = '\0';
 	body[0] = '\0';
 	*agree = NULL;
 	switch (view->asking) {
 	case RF_VIEW_ASKS_REMOVE:
+		/* What stays on the server and what is taken from this computer. */
+		(void)kl_tr_format(title, VIEW_QUESTION_TITLE, kl_tr("Remove {1}?"), view->asking_name, (const char *)NULL);
+		(void)snprintf(body, VIEW_QUESTION_BODY, "%s", kl_tr("The files on the server stay as they are. The saved password and the copies on this computer are removed."));
+		*agree = kl_tr("Remove");
+		return 1;
 	case RF_VIEW_ASKS_BUSY:
+		/* The files open, in the language's form for their number. */
+		(void)kl_tr_format(title, VIEW_QUESTION_TITLE, kl_tr("Disconnect {1}?"), view->asking_name, (const char *)NULL);
+		pattern = kl_trn("{1} file is open. The program that uses it will get errors.", "{1} files are open. The programs that use them will get errors.", (unsigned long)view->asking_count);
+		(void)snprintf(number, sizeof(number), "%lu", (unsigned long)view->asking_count);
+		(void)kl_tr_format(body, VIEW_QUESTION_BODY, pattern, number, (const char *)NULL);
+		*agree = kl_tr("Disconnect Anyway");
+		return 1;
 	case RF_VIEW_ASKS_NOTHING:
 	default:
 		break;

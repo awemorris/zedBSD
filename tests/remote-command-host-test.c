@@ -22,6 +22,8 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include "userland/desktop/remotefiles/words.h"
+
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
@@ -109,6 +111,8 @@ static void test_remove(struct home *home);
 static void test_broken(const char *base);
 static void test_start_delays(const char *base);
 static void test_shares(struct home *home);
+static void expect_words(const char *scheme, const char *word, const char *want);
+static void test_words(void);
 
 int
 main(
@@ -127,6 +131,7 @@ main(
 	memset(&home, 0, sizeof(home));
 	home_make(&home, argv[1], "");
 
+	test_words();
 	test_usage(&home);
 	test_basic(&home);
 	test_busy(&home);
@@ -1428,4 +1433,38 @@ test_shares(
 	expect_has("needs the name", out.err, "--no-connect needs the name of the shared folder (smb://openshares/NAME).");
 	expect_unsaved(home, "openempty");
 	expect_unsaved(home, "opendeny");
+}
+
+/* One word's sentence about a server of a scheme. */
+static void
+expect_words(
+	const char *scheme,
+	const char *word,
+	const char *want)
+{
+	struct rf_registration entry;
+	char said[512];
+
+	memset(&entry, 0, sizeof(entry));
+	snprintf(entry.name, sizeof(entry.name), "Work");
+	snprintf(entry.place.scheme, sizeof(entry.place.scheme), "%s", scheme);
+	snprintf(entry.place.host, sizeof(entry.place.host), "h");
+	snprintf(entry.place.user, sizeof(entry.place.user), "ann");
+	rf_word_say(word, &entry, said, sizeof(said));
+	expect_text(word, said, want);
+}
+
+/* The sentences of the words the command and the window share. */
+static void
+test_words(
+	void)
+{
+	expect_words("sftp", "version", "\"h\" and this computer have no way to connect in common.");
+	expect_words("smb", "version", "\"h\" is too old. SMB 2.1 or later is needed.");
+	expect_words("sftp", "no-files", "\"h\" does not offer its files over SFTP.");
+	expect_words("smb", "no-files", "The connection did not work.");
+	expect_words("sftp", "lost", "The connection to \"h\" ended.");
+	expect_words("sftp", "mount", "The server could not be shown as a folder.");
+	expect_words("sftp", "occupied", "\"~/Servers/Work\" is not empty, so the server cannot be shown there.");
+	expect_words("smb", "guest", "h does not know the name \"ann\", but it lets guests in.");
 }
