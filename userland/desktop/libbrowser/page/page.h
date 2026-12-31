@@ -2425,6 +2425,8 @@ void page_frames_stop(struct page *page, struct bind_window *window);
 int page_frame_script(void *context, struct dom_element *element, struct vm_string *old_value);
 /* Replaces a framed window's document with the HTML string a javascript: URL returned (frame-load.c). */
 int page_frame_made(void *context, struct bind_window *window, const uint16_t *units, size_t length);
+/* Fires beforeunload at the documents a frame's window leaves by a navigation its script makes (frame-load.c). */
+int page_frame_before_unload(void *context, struct bind_window *window);
 /* Drops the deferred scripts still waiting, with their roots (script.c). */
 void page_deferred_release(struct page_modules *m);
 /* Fetches and runs a frame's external classic script, in the script scope the caller entered (frame-load.c). */
@@ -3433,6 +3435,9 @@ int page_svg_clip_shape(void *context, const struct dom_element *element, const 
 /* Draws what of an area of a box the clipPath a url() names shows (layout_tree.clip_cover). */
 int page_svg_clip_cover(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom,
     const float area[4], int pixel_width, int pixel_height, uint32_t *pixels);
+/* The outline of the clipPath a url() names when it shows one path, polygon or polyline (layout_tree.clip_outline). */
+int page_svg_clip_outline(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom,
+    struct vec_lines *lines, int *evenodd, int *found);
 /* The program of a box's filter: url() (layout_filter_lookup; context is the struct page; page/svg-filter-read.c). */
 int page_svg_filter_lookup(void *context, const struct dom_element *element, const struct vm_string *url, const float box[4], const float view[2], float zoom, float scale_x, float scale_y, struct svg_filter_program **program);
 

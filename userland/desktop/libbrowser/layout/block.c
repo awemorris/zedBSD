@@ -507,11 +507,11 @@ layout_block_beside(
 		specified_height = height;
 	}
 
-	/* What the ratio gives the inside of a box that may grow past it (-1: nothing), within a definite maximum. */
+	/* What the ratio gives the inside of a box that may grow past it (-1: nothing, as while its width is being measured), within a definite maximum. */
 	ratio_inside = -1;
 	ratio_shares = box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
 	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID;
-	if (ratio_floor) {
+	if (ratio_floor && (tree->measuring == 0 || box->style->width.unit != CSS_UNIT_AUTO)) {
 		ratio_inside = ratio_height;
 		if (box->style->max_height.unit == CSS_UNIT_PX ||
 		    (css_length_relative(&box->style->max_height) && tree->containing_height_definite)) {
