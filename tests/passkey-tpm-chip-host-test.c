@@ -67,8 +67,12 @@ main(int argc, char **argv)
 	int status;
 	int checked;
 	int error;
+	int made_main;
+	int made_helper;
 	pid_t child;
+	pid_t waited;
 
+	/* The arguments, and a time after which nothing is waited for. */
 	if (argc < 5) {
 		fprintf(stderr, "usage: test KIND VALUE LINE MS [close]\n");
 		return 2;
@@ -97,6 +101,7 @@ main(int argc, char **argv)
 	}
 	milliseconds = (unsigned)strtoul(argv[4], NULL, 10);
 
+	/* Claims the false chip. */
 	error = tpm2_node_open(&job.node, &job.device, TEST_CLAIM_MS);
 	if (error != 0) {
 		printf("open %d\n", error);
@@ -104,7 +109,9 @@ main(int argc, char **argv)
 	}
 
 	/* The two pipes, and the helper's child. */
-	if (pipe(to_main) != 0 || pipe(to_helper) != 0)
+	made_main = pipe(to_main);
+	made_helper = pipe(to_helper);
+	if (made_main != 0 || made_helper != 0)
 		return 2;
 	if (closed)
 		(void)close(to_main[0]);
@@ -156,8 +163,10 @@ main(int argc, char **argv)
 		fflush(stdout);
 	}
 
+	/* How the helper ended. */
 	status = 0;
-	if (waitpid(child, &status, 0) != child)
+	waited = waitpid(child, &status, 0);
+	if (waited != child)
 		return 2;
 	if (WIFEXITED(status) && WEXITSTATUS(status) == CHILD_SECRET_LEFT)
 		printf("secret left\n");
@@ -174,16 +183,25 @@ hex_read(
 	uint8_t *bytes,
 	size_t size)
 {
+	size_t length;
 	size_t index;
 	unsigned value;
+	int found;
 
-	if (strlen(text) != 2U * size)
+	/* Two digits for each byte. */
+	length = strlen(text);
+	if (length != 2U * size)
 		return EINVAL;
+
+	/* Takes the digits byte by byte. */
 	for (index = 0U; index < size; index++) {
-		if (sscanf(text + 2U * index, "%2x", &value) != 1)
+		found = sscanf(text + 2U * index, "%2x", &value);
+		if (found != 1)
 			return EINVAL;
 		bytes[index] = (uint8_t)value;
 	}
+
+	/* Succeeded: the bytes. */
 	return 0;
 }
 

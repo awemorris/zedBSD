@@ -56,6 +56,7 @@ tpm2_node_open(
 	int descriptor;
 	int error;
 
+	/* No chip until one is claimed. */
 	node->descriptor = -1;
 	node->generation = 0U;
 
@@ -107,6 +108,7 @@ node_connect(
 	int status;
 	int error;
 
+	/* A connection to the server's path. */
 	connected = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (connected < 0)
 		return errno;
@@ -118,6 +120,7 @@ node_connect(
 		(void)close(connected);
 		return ENODEV;
 	}
+	/* The claim's answer. */
 	error = node_read(connected, answer, sizeof(answer));
 	if (error != 0) {
 		(void)close(connected);

@@ -56,6 +56,8 @@ class Test:
         self.answered = threading.Event()
         self.failed = 0
         self.problems = []
+        # What broke a rule that holds in every case.
+        self.every = []
 
     def chip(self):
         chip = served.ServedChip()
@@ -98,8 +100,10 @@ class Test:
             answers = [r for r in run.records if r[0] in (SIGNED, FAIL)]
             if len(answers) != 1 or run.records[-1:] != answers:
                 self.problems.append("%s: not one answer at the end" % label)
+                self.every.append(self.problems[-1])
         if left is not None and chip.left != [left]:
             self.problems.append("%s: left %r" % (label, chip.left))
+            self.every.append(self.problems[-1])
         for code in never:
             if code in chip.codes:
                 self.problems.append("%s: command 0x%x was sent" % (label, code))
@@ -221,7 +225,7 @@ def no_time(test):
 
 
 def after_sign(test):
-    modes = ("hmac-bit", "lockout", "error")
+    modes = ("hmac-bit", "lockout", "failure")
     for mode in modes:
         chip = test.chip()
         chip.hooks[SIGN] = lambda chip=chip, mode=mode: setattr(chip, "mode", mode)
@@ -272,6 +276,8 @@ def main():
     for case in (right_value, wrong_value, locked, changed, owned, gone, broken, again, no_time,
                  after_sign, silent_before, closed_pipe):
         case(test)
+    test.problems = test.every
+    test.row("every case: one SIGNED or FAIL, last; nothing left loaded but by a silent chip or an unread handle")
     if test.failed:
         print("passkey-tpm-chip-host-test: %d failed" % test.failed)
         return 1
