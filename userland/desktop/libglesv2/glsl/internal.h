@@ -19,6 +19,7 @@
 #ifndef GLSL_INTERNAL_H
 #define GLSL_INTERNAL_H
 
+#include "arena.h"
 #include "glsl.h"
 #include "../../portable.h"
 
@@ -409,20 +410,6 @@ enum glsl_node_kind {
 
 /* A switch that a continue inside it leaves for the loop around it. */
 #define GLSL_NODE_CONTINUED	0x4000U
-
-/*
- * A memory arena: the blocks one compile or one link allocates from, all
- * freed together.  An allocation that fails jumps to `failure`.
- */
-struct glsl_arena_block;
-
-struct glsl_arena {
-	struct glsl_arena_block *blocks;
-	jmp_buf *failure;
-
-	/* Why the allocation or the emitter gave up (a text that is never freed), NULL for a lack of memory. */
-	const char *reason;
-};
 
 /*
  * A growing text: an info log or a name being built.
@@ -1220,13 +1207,7 @@ struct glsl_scope {
 	unsigned int_precision;
 };
 
-/* arena.c: memory, text and the info log. */
-void *glsl_alloc(struct glsl_arena *arena, size_t size);
-void glsl_arena_free(struct glsl_arena *arena);
-char *glsl_strndup(struct glsl_arena *arena, const char *text, size_t length);
-/* arena.c: gives a compile or a link up for a reason its log tells. */
-PORTABLE_NORETURN void glsl_give_up(struct glsl_arena *arena, const char *reason);
-
+/* arena.c: text and the info log (the arena itself is arena.h's). */
 /* arena.c: the log of a compile or a link that gave up: the text it has, or a new one with the reason. */
 char *glsl_failure_log(const struct glsl_arena *arena, char *log);
 
