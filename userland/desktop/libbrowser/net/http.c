@@ -2232,6 +2232,13 @@ http_follow(
 			break;
 		}
 
+		/* The fragment of this URL goes on when the next has none. */
+		error = net_http_redirect_fragment(&url, &next);
+		if (error != 0) {
+			net_url_release(&next);
+			break;
+		}
+
 		/* Each hop is counted, and whether its response had an opener policy. */
 		response->redirects++;
 		hop_policy = net_http_opener_policy_present((const char *)response->headers.data, response->headers.length);
@@ -3627,6 +3634,29 @@ net_http_is_redirect(
 	/* 301, 302, 303, 307 and 308. */
 	if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308)
 		return 1;
+	return 0;
+}
+
+/*
+ * Gives the next URL of a redirect the fragment of the one it came from,
+ * when the Location gave it none (an empty one counts as one).  Returns 0
+ * or ENOMEM.
+ */
+int
+net_http_redirect_fragment(
+	const struct net_url *from,
+	struct net_url *next)
+{
+	/* Nothing to take, or a fragment of its own. */
+	if (from->fragment == NULL || next->fragment != NULL)
+		return 0;
+
+	/* The fragment goes on with the request. */
+	next->fragment = strdup(from->fragment);
+	if (next->fragment == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the next URL names the same place. */
 	return 0;
 }
 
