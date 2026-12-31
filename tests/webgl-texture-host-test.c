@@ -23,6 +23,7 @@
 #include "userland/tests/browser-threads/threads-posix.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -111,6 +112,7 @@ static void picture_expect(const struct combination *combination, int flip, int 
 static unsigned scaled(unsigned colour, unsigned alpha, unsigned largest);
 static void test_kinds(struct gpu_share *share);
 static void test_parameters(struct gpu_share *share);
+static void test_anisotropy(struct gpu_share *share);
 static void test_checks_image(struct gpu_share *share);
 static void test_checks_sub(struct gpu_share *share);
 static void test_contents(struct gpu_share *share);
@@ -173,6 +175,7 @@ main(
 	/* The cases. */
 	test_kinds(share);
 	test_parameters(share);
+	test_anisotropy(share);
 	test_checks_image(share);
 	test_checks_sub(share);
 	test_contents(share);
@@ -863,6 +866,68 @@ test_parameters(
 	expect(context, GL_INVALID_ENUM, "a face is no target of a parameter");
 	webgl_get_tex_parameter(context, 0x0DE0U, GL_TEXTURE_WRAP_S, &value);
 	expect(context, GL_INVALID_ENUM, "nor is a 1D target");
+
+	page_close(&page);
+}
+
+/* EXT_texture_filter_anisotropic's parameter: no name before the extension, a float kept by OpenGL ES after. */
+static void
+test_anisotropy(
+	struct gpu_share *share)
+{
+	struct page page;
+	struct webgl_context *context;
+	GLfloat number;
+	GLfloat kept;
+	int offered;
+	int answered;
+	int error;
+
+	error = page_open(share, &page);
+	if (error != 0)
+		return;
+	context = page.context;
+
+	/* Lavapipe filters anisotropically, so WebGL 1 has the extension. */
+	offered = webgl_extension_offered(context, WEBGL_EXT_ANISOTROPIC);
+	check(offered == 1, "the context has EXT_texture_filter_anisotropic");
+
+	/* Before the page asks for it the name is no parameter. */
+	texture_make(context, GL_TEXTURE_2D);
+	webgl_tex_parameter_anisotropy(context, GL_TEXTURE_2D, 1.0f);
+	expect(context, GL_INVALID_ENUM, "the anisotropy is not set before the extension");
+	number = -1.0f;
+	answered = webgl_get_tex_parameter_anisotropy(context, GL_TEXTURE_2D, &number);
+	check(!answered, "nor asked");
+	expect(context, GL_INVALID_ENUM, "and the question is refused");
+
+	/* After it: 1 at first, a fraction kept, more than the device's most kept as given. */
+	webgl_extension_enable(context, WEBGL_EXT_ANISOTROPIC);
+	number = 0.0f;
+	answered = webgl_get_tex_parameter_anisotropy(context, GL_TEXTURE_2D, &number);
+	check(answered && number == 1.0f, "a new texture's anisotropy is 1");
+	webgl_tex_parameter_anisotropy(context, GL_TEXTURE_2D, 1.5f);
+	answered = webgl_get_tex_parameter_anisotropy(context, GL_TEXTURE_2D, &number);
+	check(answered && number == 1.5f, "1.5 comes back as 1.5");
+	webgl_tex_parameter_anisotropy(context, GL_TEXTURE_2D, 64.0f);
+	kept = 0.0f;
+	glGetTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, &kept);
+	check(kept == 64.0f, "64 reaches OpenGL ES as given");
+	expect(context, GL_NO_ERROR, "the good values record nothing");
+
+	/* Less than one, and not a number, is refused and changes nothing. */
+	webgl_tex_parameter_anisotropy(context, GL_TEXTURE_2D, 0.5f);
+	expect(context, GL_INVALID_VALUE, "an anisotropy below 1 is refused");
+	webgl_tex_parameter_anisotropy(context, GL_TEXTURE_2D, NAN);
+	expect(context, GL_INVALID_VALUE, "so is a NaN");
+	answered = webgl_get_tex_parameter_anisotropy(context, GL_TEXTURE_2D, &number);
+	check(answered && number == 64.0f, "the value is the one before");
+
+	/* The targets and the texture are checked as for any parameter. */
+	webgl_tex_parameter_anisotropy(context, GL_TEXTURE_CUBE_MAP, 2.0f);
+	expect(context, GL_INVALID_OPERATION, "no texture is bound to the cube map");
+	webgl_tex_parameter_anisotropy(context, GL_TEXTURE_CUBE_MAP_POSITIVE_X, 2.0f);
+	expect(context, GL_INVALID_ENUM, "a face is no target of the anisotropy");
 
 	page_close(&page);
 }
