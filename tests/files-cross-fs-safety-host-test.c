@@ -18,7 +18,8 @@
  * every check passed; otherwise it is kept and told.  fsync and fdatasync
  * are wrapped (--wrap=fsync, --wrap=fdatasync) to see when the disk is
  * written and to make that fail, and unlink (--wrap=unlink) to stop a task
- * while it deletes.
+ * while it deletes.  stat, lstat and fstat are wrapped (--wrap) to give a
+ * folder of a case the device number of a file system mounted on it.
  */
 
 #include "userland/desktop/files/ops.h"
@@ -83,6 +84,15 @@ int __wrap_fsync(int descriptor);
 int __real_fdatasync(int descriptor);
 int __wrap_fdatasync(int descriptor);
 
+/* The folder something is mounted on in the case that runs ("" for none), and the real calls that look at files. */
+static char mounted[PATH_SIZE];
+int __real_stat(const char *path, struct stat *status);
+int __wrap_stat(const char *path, struct stat *status);
+int __real_lstat(const char *path, struct stat *status);
+int __wrap_lstat(const char *path, struct stat *status);
+int __real_fstat(int descriptor, struct stat *status);
+int __wrap_fstat(int descriptor, struct stat *status);
+
 /* How many times a file's data was synced while it grew, and the error that reports. */
 static int data_syncs;
 static int data_sync_error;
@@ -117,6 +127,12 @@ static void check_large(int error);
 static void check_empty_record(void);
 static void check_folder_attrs(void);
 static void check_drop(void);
+static void mount_on(const char *path);
+static int in_mount(const char *path);
+static void check_mount_deleted(void);
+static void check_mount_moved(unsigned kind);
+static void check_mount_replaced(int in_source);
+static void check_mount_merged(void);
 static void check_replace_steps(unsigned kind);
 static void check_replace_cancelled(void);
 static void check_replace_cancelled_folder(void);
@@ -184,6 +200,59 @@ __wrap_unlink(
 
 	/* The removal itself. */
 	return __real_unlink(path);
+}
+
+/* Gives what is in the mount the device number of another file system. */
+int
+__wrap_stat(
+	const char *path,
+	struct stat *status)
+{
+	int result;
+
+	result = __real_stat(path, status);
+	if (result == 0 && in_mount(path))
+		status->st_dev ^= (dev_t)0x10000U;
+	return result;
+}
+
+/* The same without following a link. */
+int
+__wrap_lstat(
+	const char *path,
+	struct stat *status)
+{
+	int result;
+
+	result = __real_lstat(path, status);
+	if (result == 0 && in_mount(path))
+		status->st_dev ^= (dev_t)0x10000U;
+	return result;
+}
+
+/* The same for an open file, by the path it was opened with. */
+int
+__wrap_fstat(
+	int descriptor,
+	struct stat *status)
+{
+	char link[64];
+	char path[PATH_SIZE];
+	ssize_t length;
+	int result;
+
+	result = __real_fstat(descriptor, status);
+	if (result != 0 || mounted[0] == '\0')
+		return result;
+	snprintf(link, sizeof(link), "/proc/self/fd/%d", descriptor);
+	length = readlink(link, path, sizeof(path) - 1U);
+	if (length > 0) {
+		path[length] = '\0';
+		if (in_mount(path))
+			status->st_dev ^= (dev_t)0x10000U;
+	}
+
+	return result;
 }
 
 /* Counts each sync of a growing copy, and fails it when the case asks. */
@@ -277,6 +346,12 @@ main(
 	check_empty_record();
 	check_folder_attrs();
 	check_drop();
+	check_mount_deleted();
+	check_mount_moved(FM_TASK_MOVE);
+	check_mount_moved(FM_TASK_TRASH);
+	check_mount_replaced(0);
+	check_mount_replaced(1);
+	check_mount_merged();
 	check_replace_steps(FM_TASK_MOVE);
 	check_replace_steps(FM_TASK_COPY);
 	check_replace_cancelled();
@@ -454,6 +529,158 @@ check_drop(void)
 	run(task);
 	expect(task->kind == FM_TASK_MOVE && task->error_count != 0U, "no folder: a move that fails");
 	expect(holds(near_at("a/f"), "F"), "the source stays");
+	fm_task_free(task);
+}
+
+/* Has a folder of the case be a mount until the next case. */
+static void
+mount_on(
+	const char *path)
+{
+	mkdir(path, 0755);
+	snprintf(mounted, sizeof(mounted), "%s", path);
+}
+
+/* Tells whether a path is the mount or in it. */
+static int
+in_mount(
+	const char *path)
+{
+	size_t length;
+
+	length = strlen(mounted);
+	return length != 0U && strncmp(path, mounted, length) == 0 && (path[length] == '\0' || path[length] == '/');
+}
+
+/*
+ * A deletion never goes into what is mounted in a folder, nor empties a
+ * mount asked for itself, whose folder stays with those above it.  What is
+ * in a mount can still be deleted, and a link to one goes alone.
+ */
+static void
+check_mount_deleted(void)
+{
+	struct fm_task *task;
+
+	/* A mount two folders down. */
+	begin("mount-deleted");
+	mkdir(near_at("a/d"), 0755);
+	mkdir(near_at("a/d/sub"), 0755);
+	put(near_at("a/d/f"), "F");
+	mount_on(near_at("a/d/sub/m"));
+	put(near_at("a/d/sub/m/x"), "X");
+	mkdir(near_at("a/d/sub/m/in"), 0755);
+	put(near_at("a/d/sub/m/in/y"), "Y");
+	task = make_task(FM_TASK_DELETE, near_at("a/d"), NULL, "");
+	run(task);
+	expect(holds(near_at("a/d/sub/m/x"), "X") && holds(near_at("a/d/sub/m/in/y"), "Y"), "delete: what is in the mount stays");
+	expect(task->error_count == 1U && task->error == EBUSY, "delete: the mount is told once");
+	expect(strcmp(task->error_path, near_at("a/d/sub/m")) == 0, "delete: by its path");
+	expect(!exists(near_at("a/d/f")), "delete: the rest goes");
+	fm_task_free(task);
+
+	/* The mount itself, with a file beside it. */
+	put(near_at("a/other"), "O");
+	task = make_task(FM_TASK_DELETE, near_at("a/d/sub/m"), near_at("a/other"), "");
+	run(task);
+	expect(holds(near_at("a/d/sub/m/x"), "X") && holds(near_at("a/d/sub/m/in/y"), "Y"), "delete: a mount asked for stays whole");
+	expect(task->error_count == 1U && task->error == EBUSY, "delete: it is told");
+	expect(!exists(near_at("a/other")), "delete: the other item goes");
+	fm_task_free(task);
+
+	/* A folder and a file in the mount, and a link to the mount. */
+	expect(symlink(near_at("a/d/sub/m"), near_at("a/l")) == 0, "a link to the mount");
+	task = make_task(FM_TASK_DELETE, near_at("a/d/sub/m/in"), near_at("a/l"), "");
+	run(task);
+	expect(task->error_count == 0U, "delete: no failure in a mount");
+	expect(!exists(near_at("a/d/sub/m/in")) && !exists(near_at("a/l")), "delete: the folder and the link go");
+	expect(holds(near_at("a/d/sub/m/x"), "X"), "delete: the rest of the mount stays");
+	fm_task_free(task);
+}
+
+/* What a move or the trash copied out of a mount in a folder, or a mount itself, stays there too. */
+static void
+check_mount_moved(
+	unsigned kind)
+{
+	struct fm_task *task;
+	const char *into;
+
+	begin("mount-moved");
+	mkdir(far_at("dst/d"), 0755);
+	put(far_at("dst/d/f"), "F");
+	mount_on(far_at("dst/d/m"));
+	put(far_at("dst/d/m/x"), "X");
+	mkdir(far_at("dst/d/m/in"), 0755);
+	put(far_at("dst/d/m/in/y"), "Y");
+	into = kind == FM_TASK_TRASH ? near_at("home/.local/share/Trash") : near_at("a");
+	task = make_task(kind, far_at("dst/d"), NULL, into);
+	run(task);
+	expect(holds(far_at("dst/d/m/x"), "X") && holds(far_at("dst/d/m/in/y"), "Y"), "move: what is in the mount stays");
+	expect(task->error_count == 1U && task->error == EBUSY, "move: the mount is told");
+	expect(strcmp(task->error_path, far_at("dst/d/m")) == 0, "move: by its path");
+	expect(!exists(far_at("dst/d/f")), "move: the rest goes");
+	survives("F");
+	fm_task_free(task);
+
+	/* The mount itself, then a folder in it, which moves whole. */
+	into = kind == FM_TASK_TRASH ? near_at("home/.local/share/Trash") : near_at("a");
+	task = make_task(kind, far_at("dst/d/m"), NULL, into);
+	run(task);
+	expect(holds(far_at("dst/d/m/x"), "X") && holds(far_at("dst/d/m/in/y"), "Y"), "move: a mount moved stays whole");
+	expect(task->error_count == 1U && task->error == EBUSY, "move: it is told");
+	fm_task_free(task);
+	task = make_task(kind, far_at("dst/d/m/in"), NULL, into);
+	run(task);
+	expect(task->error_count == 0U && !exists(far_at("dst/d/m/in")), "move: a folder in a mount moves");
+	survives("Y");
+	fm_task_free(task);
+}
+
+/* A permanent replacement with a mount in the folder moved, or in the one replaced: the mount stays whole. */
+static void
+check_mount_replaced(
+	int in_source)
+{
+	struct fm_task *task;
+
+	begin_replace("mount-replaced");
+	put_folders();
+	if (in_source != 0) {
+		mount_on(near_at("a/n/m"));
+		put(near_at("a/n/m/s"), "S");
+	} else {
+		mount_on(far_at("dst/n/m"));
+		put(far_at("dst/n/m/s"), "S");
+	}
+
+	task = replace_task(FM_TASK_MOVE, "a/n");
+	run(task);
+	expect(task->error_count >= 1U && task->error == EBUSY, "replace: the mount is told");
+	if (in_source != 0) {
+		expect(holds(near_at("a/n/m/s"), "S") && holds(near_at("a/n/x"), "NEW"), "replace: the source stays whole");
+		expect(holds(far_at("dst/n/p"), "OLD") && count_in(far_at("dst")) == 1, "replace: the old folder stays, no copy is left");
+	} else {
+		survives("S");
+	}
+	fm_task_free(task);
+}
+
+/* A move does not merge a mount away item by item; a drop, which copies it, still merges it. */
+static void
+check_mount_merged(void)
+{
+	struct fm_task *task;
+
+	begin("mount-merged");
+	mount_on(near_at("a/m"));
+	put(near_at("a/m/x"), "X");
+	mkdir(far_at("dst/m"), 0755);
+	task = make_task(FM_TASK_MOVE, near_at("a/m"), NULL, far_at("dst"));
+	expect(fm_task_can_merge(task, 0U) == 0, "merge: not a mount moved");
+	fm_task_free(task);
+	task = make_task(FM_TASK_DROP, near_at("a/m"), NULL, far_at("dst"));
+	expect(fm_task_can_merge(task, 0U) != 0, "merge: a mount dropped");
 	fm_task_free(task);
 }
 
@@ -1353,6 +1580,7 @@ begin(
 	mkdir(near_at("a"), 0755);
 	mkdir(far_at("dst"), 0755);
 	setenv("HOME", near_at("home"), 1);
+	mounted[0] = '\0';
 }
 
 /* The path of a name on the near side (a few stay valid at once). */
