@@ -281,11 +281,9 @@ directive_parse_one(
 	const char *terms[5];
 	size_t sizes[5];
 	const char *comma;
-	const char *hyphen;
 	size_t count;
 	size_t first;
 	size_t last;
-	size_t index;
 	int error;
 
 	/* Up to four terms parted by commas, none of them empty. */
@@ -323,14 +321,9 @@ directive_parse_one(
 		last--;
 	}
 
-	/* What is left is the start, and the end when there are two; no term holds a hyphen of its own. */
+	/* What is left is the start, and the end when there are two; a hyphen anywhere else is a character of the term. */
 	if (error == 0 && (last == first || last - first > 2U))
 		error = EINVAL;
-	for (index = first; error == 0 && index < last; index++) {
-		hyphen = memchr(terms[index], '-', sizes[index]);
-		if (hyphen != NULL)
-			error = EINVAL;
-	}
 	if (error == 0)
 		error = directive_term(terms[first], sizes[first], &directive.start);
 	if (error == 0 && last - first == 2U)
@@ -350,7 +343,7 @@ directive_parse_one(
 	return 0;
 }
 
-/* Decodes one term into UTF-16: EINVAL for one that is empty or holds a hyphen as it is written. */
+/* Decodes one term into UTF-16: EINVAL for an empty one. */
 static int
 directive_term(
 	const char *text,
@@ -358,14 +351,10 @@ directive_term(
 	struct wb_units *units)
 {
 	struct wb_buffer decoded;
-	const char *hyphen;
 	int error;
 
-	/* A hyphen of the text itself has to be percent-encoded. */
+	/* A prefix or a suffix of its hyphen alone has nothing to look for. */
 	if (length == 0U)
-		return EINVAL;
-	hyphen = memchr(text, '-', length);
-	if (hyphen != NULL)
 		return EINVAL;
 
 	/* The percent escapes, then the bytes as UTF-8. */

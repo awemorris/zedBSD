@@ -160,7 +160,10 @@ check_parse(void)
 	parse_case("text=-s", "");
 	parse_case("text=", "");
 	parse_case("text=a,,b", "");
-	parse_case("text=a-b", "");
+	parse_case("text=a-b", "-/a-b/-/-;");
+	parse_case("text=-", "");
+	parse_case("text=a--,b", "a-/b/-/-;");
+	parse_case("text=a,--b", "-/a/-/-b;");
 	parse_case("text=a,b,c,d,e", "");
 	parse_case("text=%2D", "-/-/-/-;");
 	parse_case("text=a%2Cb", "-/a,b/-/-;");
@@ -187,6 +190,7 @@ check_match(void)
 	match_case("start x end y end z", "text=start,end,-z", "0-17;");
 	match_case("start x end y end z", "text=start,end", "0-11;");
 	match_case("aa bb aa", "text=bb,aa", "3-8;");
+	match_case("see foo-bar now", "text=foo-bar", "4-11;");
 	match_case("x aa aa aa y", "text=aa%20aa-,y", "11-12;");
 	match_case("Cr\303\250me Br\303\273l\303\251e", "text=creme%20brulee", "0-12;");
 	match_case("information", "text=form", "");
