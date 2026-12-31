@@ -59,6 +59,12 @@ int kwl_remote_encoder_open(struct kwl_remote_encoder *remote, const char *name,
 void kwl_remote_encoder_load(struct kwl_remote_encoder *remote, const uint8_t *pixels, int is_rgba);
 
 /*
+ * Hashes every sample of remote->picture, luma and chroma, to tell whether it
+ * changed.  A change within one 8 byte word always gives another hash.
+ */
+uint64_t kwl_remote_encoder_hash(const struct kwl_remote_encoder *remote);
+
+/*
  * Encodes remote->picture and waits for its packet, which stays valid until
  * the next call.  flags are MEDIA_ENCODE_FORCE_KEY and
  * MEDIA_ENCODE_HIGH_QUALITY.  A hardware encoder that fails is replaced by the

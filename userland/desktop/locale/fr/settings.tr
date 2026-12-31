@@ -1791,6 +1791,26 @@ msg	Static address	Adresse statique
 msg	Not known	Inconnu
 # userland/desktop/settings/search.c:290
 msg	Nothing matches "{1}".	Aucun résultat pour "{1}".
+plural	{1} result for "{2}".	{1} results for "{2}".	{1} résultat pour "{2}".	{1} résultats pour "{2}".
+# The names of the settings the search lists (search.c search_settings).
+msg	Wi-Fi radio	Radio Wi-Fi
+msg	Networks around	Réseaux à proximité
+msg	Network key	Mot de passe du réseau
+msg	Netmask	Masque de sous-réseau
+msg	MAC address	Adresse MAC
+msg	Bytes received and sent	Octets reçus et envoyés
+msg	Connection status	État de la connexion
+msg	DNS servers	Serveurs DNS
+msg	Network activity	Activité réseau
+msg	Solid look	Aspect opaque
+msg	Desktop picture	Image du bureau
+msg	Disk usage	Utilisation du disque
+msg	Touchpad speed	Vitesse du pavé tactile
+msg	Touchpad acceleration	Accélération du pavé tactile
+msg	Touchpad scrolling	Défilement du pavé tactile
+msg	Key repeat rate	Vitesse de répétition des touches
+msg	System version	Version du système
+msg	Uptime	Temps de fonctionnement
 # userland/desktop/settings/search.c:534
 # userland/desktop/settings/storage.c:48
 msg	There is no home folder to analyse.	Aucun dossier personnel à analyser.

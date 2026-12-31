@@ -157,21 +157,6 @@ find_mem_type(
 	return UINT32_MAX;
 }
 
-static uint64_t
-frame_hash(
-	const uint8_t *y,
-	size_t y_len)
-{
-	uint64_t h = 14695981039346656037ULL;
-	size_t i;
-
-	for (i = 0U; i < y_len; i += 16U) {
-		h ^= (uint64_t)y[i];
-		h *= 1099511628211ULL;
-	}
-	return h;
-}
-
 static void *
 netdisp_encode_thread(
 	void *arg)
@@ -179,7 +164,6 @@ netdisp_encode_thread(
 	struct kwl_rdp_ext *ext = (struct kwl_rdp_ext *)arg;
 	size_t bgra_sz = (size_t)ext->width * (size_t)ext->height * 4U;
 	uint8_t *local_bgra = (uint8_t *)malloc(bgra_sz);
-	size_t y_len = (size_t)ext->width * (size_t)ext->height;
 	uint8_t *au_buf = NULL;
 	size_t au_cap = 0U;
 
@@ -210,7 +194,7 @@ netdisp_encode_thread(
 
 		/* Converts the picture, and leaves one that has not changed. */
 		kwl_remote_encoder_load(&ext->remote, local_bgra, ext->is_rgba);
-		hash = frame_hash(ext->remote.picture, y_len);
+		hash = kwl_remote_encoder_hash(&ext->remote);
 		if (!key && hash == ext->last_hash)
 			continue;
 		ext->last_hash = hash;
