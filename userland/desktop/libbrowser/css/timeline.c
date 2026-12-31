@@ -215,6 +215,55 @@ css_timeline_edge(
 }
 
 /*
+ * Reads a text that is one edge of animation-range, as a script writes it:
+ * *name is the range's number (CSS_RANGE_NORMAL, CSS_RANGE_PLAIN for an
+ * offset alone ...) and units[*from .. *to] the offset as it was written (both
+ * 0 without one).  Returns EINVAL for another text, or ENOMEM.
+ */
+int
+css_timeline_range_text(
+	struct vm_heap *heap,
+	const uint16_t *units,
+	size_t length,
+	int *name,
+	size_t *from,
+	size_t *to)
+{
+	const struct css_timeline_item *item;
+	struct css_token *tokens;
+	struct css_parse parse;
+	struct wb_arena arena;
+	struct css_value value;
+	size_t first;
+	size_t count;
+	int error;
+
+	/* One entry of the longhand (the start's: both edges read the same texts). */
+	wb_arena_init(&arena, 0U);
+	error = timeline_tokens(&arena, units, length, &tokens, &count, &first);
+	if (error != 0)
+		goto cleanup;
+	memset(&parse, 0, sizeof(parse));
+	parse.heap = heap;
+	parse.arena = &arena;
+	error = css_timeline_parse(&parse, CSS_PROP_ANIMATION_RANGE_START, tokens + first, count, &value);
+	if (error != 0)
+		goto cleanup;
+	if (value.timeline->total != 1U) {
+		error = EINVAL;
+		goto cleanup;
+	}
+	item = &value.timeline->items[0];
+	*name = item->kind;
+	*from = item->from[0];
+	*to = item->to[0];
+
+cleanup:
+	wb_arena_release(&arena);
+	return error;
+}
+
+/*
  * Parses a longhand of the scroll timelines into a list of the parse's arena.
  * Returns EINVAL for another value, or ENOMEM.
  */
