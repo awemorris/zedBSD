@@ -246,6 +246,7 @@ check_sleep_order(void)
 	}
 }
 
+/* The chips are stopped and started around one sleep. */
 static void
 scenario_sleep(void)
 {
@@ -300,6 +301,7 @@ sleep_fails(
 		CHECK(first_of("drv_acpi_events_sleep_end") < resumed);
 }
 
+/* A device that refuses to suspend. */
 static void
 scenario_sleep_fail_pci(void)
 {
@@ -307,6 +309,7 @@ scenario_sleep_fail_pci(void)
 	sleep_fails("");
 }
 
+/* A firmware that refuses the low-power entry. */
 static void
 scenario_sleep_fail_lps0(void)
 {
@@ -315,6 +318,7 @@ scenario_sleep_fail_lps0(void)
 	CHECK(count_of("drv_pci_resume_all") == 1U);
 }
 
+/* ACPI events that cannot be left alone. */
 static void
 scenario_sleep_fail_events(void)
 {
@@ -324,6 +328,7 @@ scenario_sleep_fail_events(void)
 	CHECK(count_of("drv_acpi_lps0_exit") == 1U);
 }
 
+/* Interrupts that cannot be held. */
 static void
 scenario_sleep_fail_irq(void)
 {

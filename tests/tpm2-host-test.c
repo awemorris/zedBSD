@@ -1361,6 +1361,7 @@ asleep(int saved)
 	model.log_count = 0;
 }
 
+/* The sleep's cases: what is sent, what comes back and whether the state counts as saved. */
 static void
 test_suspend(void)
 {
@@ -1442,6 +1443,7 @@ test_suspend(void)
 	CHECK(chip.state_saved == 1 && sent_is(sent_shutdown_state, 1));
 }
 
+/* The wake's cases, one after another. */
 static void
 test_resume(void)
 {
@@ -1612,6 +1614,7 @@ test_sleep_twice(void)
 	CHECK(sent_is(once_used, 3));
 }
 
+/* The shutdown's cases. */
 static void
 test_shutdown(void)
 {
