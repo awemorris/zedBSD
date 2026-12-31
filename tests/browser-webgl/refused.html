@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  webglcontextcreationerror and the refusal of a site after its work lost the
+  GPU's device (the test's library stands in for the resets).  The page is
+  loaded again after each loss by its query: 1 is the first load, 2 the load
+  after the first reset, 3 after the second, and 4 the same page of another
+  site.  #frame is the page in a frame after the first reset,
+  #nodevice a machine with no GPU.
+  Prints WEBGL PASS / WEBGL FAIL, and WEBGL DONE at the last.
+-->
+<html><head><style>body { margin: 0; } canvas { display: block; }</style></head><body>
+<script>
+var load = location.search.slice(1) || location.hash.slice(1);
+var group = 'load' + load;
+var reset = 'WebGL is off for this page after the GPU was reset.';
+var twice = 'WebGL is off for this site after the GPU was reset twice.';
+
+function check(name, run) {
+  var answer;
+  try {
+    answer = run();
+  } catch (error) {
+    answer = 'threw ' + error;
+  }
+  console.log(answer === true ? 'WEBGL PASS ' + group + ' ' + name : 'WEBGL FAIL ' + group + ' ' + name + ' ' + answer);
+}
+
+// The canvas's next webglcontextlost, after the other listeners of it.
+function losing(canvas) {
+  return new Promise(function (resolve) {
+    canvas.addEventListener('webglcontextlost', function () {
+      Promise.resolve().then(resolve);
+    });
+  });
+}
+
+function placed() {
+  var canvas = document.createElement('canvas');
+  canvas.width = 16;
+  canvas.height = 16;
+  document.body.appendChild(canvas);
+  return canvas;
+}
+
+// A context asked of a canvas, and the creation errors it was told of before getContext returned.
+function asked(canvas) {
+  var events = [];
+  canvas.addEventListener('webglcontextcreationerror', function (event) {
+    events.push(event);
+  });
+  var gl = canvas.getContext('webgl');
+  return { gl: gl, events: events, count: events.length };
+}
+
+function refused(name, canvas, message) {
+  var answer = asked(canvas);
+  check(name, function () {
+    var event = answer.events[0];
+    return (answer.gl === null && answer.count === 1 && event.type === 'webglcontextcreationerror' && event.cancelable === true &&
+      event.bubbles === false && event.statusMessage === message) ||
+      [answer.gl === null, answer.count, event && event.statusMessage].join(' ');
+  });
+}
+
+function given(name, canvas) {
+  var answer = asked(canvas);
+  check(name, function () {
+    return (answer.gl !== null && answer.count === 0) || [answer.gl === null, answer.count, answer.events[0] && answer.events[0].statusMessage].join(' ');
+  });
+  return answer.gl;
+}
+
+// A blank frame's canvas, of the same session as the page's.
+function inner() {
+  var frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  var canvas = frame.contentDocument.createElement('canvas');
+  frame.contentDocument.body.appendChild(canvas);
+  return canvas;
+}
+
+// The page itself loaded in a frame: its load lifts no refusal.
+function loaded() {
+  return new Promise(function (resolve) {
+    var frame = document.createElement('iframe');
+    frame.onload = function () {
+      frame.remove();
+      resolve();
+    };
+    frame.src = 'refused.html#frame';
+    document.body.appendChild(frame);
+  });
+}
+
+// Draws and reads until the device goes; each read submits the drawing.
+function lose(gl) {
+  var pixel = new Uint8Array(4);
+  for (var turn = 0; turn < 200 && !gl.isContextLost(); turn++) {
+    gl.clearColor(turn % 2, 1, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+  }
+}
+
+// A canvas of a blank frame added after a loss: the frame's document does not lift the refusal.
+function framed(name, message) {
+  var frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  var canvas = frame.contentDocument.createElement('canvas');
+  frame.contentDocument.body.appendChild(canvas);
+  refused(name, canvas, message);
+  frame.remove();
+}
+
+async function first() {
+  // A loss of the page's own counts against nothing.
+  var own = given('own context', placed());
+  var heard = losing(own.canvas);
+  own.getExtension('WEBGL_lose_context').loseContext();
+  await heard;
+  given('after own loss', placed());
+
+  var gl = given('context', placed());
+  var other = given('second context', placed());
+  var framedGl = given('context in a frame', inner());
+  var told = 0;
+  gl.canvas.addEventListener('webglcontextlost', function (event) { told++; event.preventDefault(); });
+  other.clear(other.COLOR_BUFFER_BIT);
+  heard = losing(gl.canvas);
+  lose(gl);
+  await heard;
+  check('lost', function () {
+    return (gl.isContextLost() && told === 1 && framedGl.isContextLost()) || [gl.isContextLost(), told, framedGl.isContextLost()].join(' ');
+  });
+  check('not restored by the page', function () {
+    gl.getError();
+    gl.getExtension('WEBGL_lose_context');
+    return gl.getExtension('WEBGL_lose_context') === null && other.isContextLost();
+  });
+  check('an event of WebGLContextEvent', function () {
+    var seen = asked(placed()).events[0];
+    return seen instanceof WebGLContextEvent || String(seen);
+  });
+  refused('same page', placed(), reset);
+  refused('offscreen', new OffscreenCanvas(8, 8), reset);
+  check('other kind', function () {
+    var canvas = placed();
+    canvas.getContext('2d');
+    var answer = asked(canvas);
+    return answer.gl === null && answer.count === 0;
+  });
+  framed('frame refused', reset);
+  refused('after the frame', placed(), reset);
+  await loaded();
+  refused('after a frame loaded', placed(), reset);
+  location.search = '?2';
+}
+
+async function second() {
+  var gl = given('after the reload', placed());
+  var heard = losing(gl.canvas);
+  lose(gl);
+  await heard;
+  check('lost again', function () { return gl.isContextLost(); });
+  refused('banned', placed(), twice);
+  location.search = '?3';
+}
+
+async function third() {
+  refused('still banned', placed(), twice);
+  framed('frame banned', twice);
+  location.href = location.href.replace('127.0.0.1', 'localhost').replace('?3', '?4');
+}
+
+async function fourth() {
+  var gl = given('other site', placed());
+  check('draws', function () {
+    var pixel = new Uint8Array(4);
+    gl.clearColor(0, 0, 1, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.readPixels(1, 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    return pixel[2] === 255 || Array.prototype.join.call(pixel, ',');
+  });
+  console.log('WEBGL DONE');
+}
+
+if (load === 'frame') {
+  refused('refused in a loaded frame', placed(), reset);
+} else if (load === 'nodevice') {
+  var answer = asked(placed());
+  check('no device', function () {
+    var event = answer.events[0];
+    return (answer.gl === null && answer.count === 1 && event.statusMessage.indexOf('WebGL: the context cannot be made (') === 0) ||
+      [answer.gl === null, answer.count, event && event.statusMessage].join(' ');
+  });
+  console.log('WEBGL DONE');
+} else if (load === '1') {
+  first();
+} else if (load === '2') {
+  second();
+} else if (load === '3') {
+  third();
+} else {
+  fourth();
+}
+</script>
+</body></html>

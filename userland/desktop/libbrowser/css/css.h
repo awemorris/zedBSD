@@ -3374,12 +3374,16 @@ int css_offset_path_data_write(const char *data, int absolute, struct wb_units *
 int css_offset_path_data_compatible(const char *a, const char *b);
 int css_offset_path_data_same(const char *a, const char *b);
 int css_offset_path_data_mix(const char *a, const char *b, float share, char **out, size_t *out_length);
+/* Makes the commands of shape() a path() is, its numbers times scale; EINVAL for text that is not a path.  The commands are the caller's. */
+int css_offset_path_commands(const char *data, float scale, struct css_length *from, struct css_shape_command **commands, unsigned *count);
 
 /* Room a shape mixed by css_shape_mix borrows its points, commands and path() text from (zeroed before, freed after). */
 struct css_shape_room {
 	struct css_length (*points)[2];
 	struct css_shape_command *commands;
 	char *path_data;
+	/* The zoom a path()'s numbers are scaled by when it mixes with shape() (0 is 1); kept over css_shape_room_free. */
+	float zoom;
 };
 
 /* The mix and the sum of two lengths, a calculation among them kept as one (css/motion.c). */
