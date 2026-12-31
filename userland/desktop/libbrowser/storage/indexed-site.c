@@ -27,8 +27,10 @@
 #include "storage/indexed-disk.h"
 #include "storage/indexed-log.h"
 #include "storage/indexed-manifest.h"
+#include "storage/indexed-ledger.h"
 #include "storage/indexed-name.h"
 #include "storage/indexed-repair.h"
+#include "storage/indexed-room.h"
 #include "storage/indexed-table.h"
 #include "storage/indexed-tree.h"
 #include "storage/indexed-upgrade.h"
@@ -52,6 +54,7 @@ struct site_database {
 	struct wb_idb_database *database;	/* NULL: only to be taken away */
 	uint64_t number;
 	uint64_t generation;			/* of the manifest its bytes were counted from */
+	uint64_t noted;				/* the counted bytes when the list's used was last looked at */
 	unsigned uses;
 	int pending;				/* made by wb_idb_site_new, not listed yet */
 	int gone;				/* deleted, set aside or failed: not found by name */
@@ -72,7 +75,19 @@ struct wb_idb_site {
 	int dirty;				/* the C has to be written again */
 	int aside_pending;			/* because a database was set aside: nothing is opened before */
 	uint64_t again;				/* when to try the C or a doomed M again */
+	struct wb_vector unloaded;		/* struct site_unloaded: what databases that left memory take */
+	struct wb_idb_room room;		/* the bytes it keeps, against its limit */
 	struct site_database *databases;
+};
+
+/*
+ * What a database that left memory took, which the site counts until it is
+ * read again; the list's used, as C holds it, may be less than
+ * SITE_USED_STEP off.
+ */
+struct site_unloaded {
+	uint64_t number;
+	uint64_t used;
 };
 
 /* The sites of an instance. */
@@ -81,6 +96,10 @@ struct wb_idb_store {
 	struct wb_idb_leaf_cache *cache;
 	struct wb_idb_site *sites;
 	struct wb_vector swept;			/* uint64_t: each H whose records no catalogue lists were swept */
+	struct wb_idb_budget budget;		/* what every site takes together and may take */
+	struct wb_idb_ledger ledger;		/* the sites on disk not in memory */
+	uint64_t site_limit;			/* of a site on disk, unless it keeps more */
+	int limits_ready;			/* the ledger was read and the limits decided */
 };
 
 /* A catalogue read from the disk that is of the site's storage key. */
@@ -90,6 +109,8 @@ struct site_found {
 	uint64_t checksum;
 };
 
+static enum wb_idb_result site_limits(struct wb_idb_store *store);
+static void site_counted(struct wb_idb_site *site);
 static int site_key_form(const unsigned char *key, size_t length);
 static int site_key_part(const unsigned char *bytes, size_t length);
 static struct wb_idb_site *site_find(struct wb_idb_store *store, const unsigned char *key, size_t length);
@@ -132,6 +153,11 @@ static uint64_t site_disk_used(struct wb_idb_site *site, uint64_t number, int *k
 static void site_tend(struct wb_idb_site *site, struct site_database *entry);
 static void site_release(struct wb_idb_site *site);
 static int site_releasable(const struct site_database *entry);
+static void site_recount(struct wb_idb_site *site);
+static void site_count_database(struct wb_idb_site *site, struct wb_idb_database *database);
+static void site_note_used(struct wb_idb_site *site, struct wb_idb_catalogue_database *listed, uint64_t used);
+static void site_unload(struct wb_idb_site *site, const struct site_database *entry);
+static struct site_unloaded *site_unloaded_find(const struct wb_idb_site *site, uint64_t number);
 
 /*
  * Makes the sites of an instance.
@@ -153,6 +179,8 @@ wb_idb_store_open(
 	if (made == NULL)
 		return WB_IDB_NO_MEMORY;
 	wb_vector_init(&made->swept, sizeof(uint64_t));
+	wb_vector_init(&made->ledger.sites, sizeof(struct wb_idb_ledger_site));
+	made->budget.limit = UINT64_MAX;
 
 	/* Without a queue everything stays in memory. */
 	if (queue != NULL) {
@@ -288,6 +316,7 @@ wb_idb_store_close(
 	wb_idb_leaf_cache_close(store->cache);
 	wb_idb_io_close(store->io);
 	wb_vector_release(&store->swept);
+	wb_idb_ledger_release(&store->ledger);
 	free(store);
 }
 
@@ -330,6 +359,13 @@ wb_idb_site_open(
 		return WB_IDB_OK;
 	}
 
+	/* The first site on disk decides the limits, before anything of any site is changed. */
+	if (store->io != NULL && store->limits_ready == 0) {
+		result = site_limits(store);
+		if (result != WB_IDB_OK)
+			return result;
+	}
+
 	/* A new one, with its key. */
 	made = calloc(1, sizeof(*made));
 	if (made == NULL)
@@ -337,6 +373,11 @@ wb_idb_site_open(
 	made->store = store;
 	made->number = -1;
 	made->over = -1;
+	made->room.budget = &store->budget;
+	made->room.limit = store->site_limit;
+	if (store->io == NULL)
+		made->room.limit = WB_IDB_ROOM_MEMORY_SITE_MAX;
+	wb_vector_init(&made->unloaded, sizeof(struct site_unloaded));
 	wb_idb_catalogue_init(&made->catalogue);
 	error = wb_buffer_append(&made->catalogue.site, key, length);
 	if (error != 0) {
@@ -354,6 +395,7 @@ wb_idb_site_open(
 			site_free(made);
 			return result;
 		}
+		site_counted(made);
 	}
 	made->next = store->sites;
 	store->sites = made;
@@ -500,6 +542,8 @@ wb_idb_site_new(
 	/* Succeeded: it is the caller's, and not listed before it is written. */
 	entry->pending = 1;
 	entry->uses = 1;
+	entry->database->room = &site->room;
+	site_count_database(site, entry->database);
 	*database = entry->database;
 	return WB_IDB_OK;
 }
@@ -532,27 +576,32 @@ wb_idb_site_created(
 	if (site->store->io == NULL) {
 		if (result != WB_IDB_OK) {
 			entry->gone = 1;
+			site_recount(site);
 			return result;
 		}
 		error = wb_idb_catalogue_add(&site->catalogue, entry->number, name->data, name->length, 0);
 		if (error != 0) {
 			entry->gone = 1;
+			site_recount(site);
 			return WB_IDB_NO_MEMORY;
 		}
+		site_count_database(site, database);
 		return WB_IDB_OK;
 	}
 
 	/* A change that failed takes the database away. */
 	if (result != WB_IDB_OK) {
 		site_doom(site, entry, 0);
+		site_recount(site);
 		return result;
 	}
 
 	/* It joins the list, and the list is written. */
-	used = database->log_bytes + wb_idb_repair_manifest_used(&database->manifest);
+	used = wb_idb_database_used(database);
 	error = wb_idb_catalogue_add(&site->catalogue, entry->number, name->data, name->length, used);
 	if (error != 0) {
 		site_doom(site, entry, 0);
+		site_recount(site);
 		return error == ENOMEM ? WB_IDB_NO_MEMORY : WB_IDB_FAILED;
 	}
 	site->catalogue.day = site_day(site);
@@ -560,9 +609,11 @@ wb_idb_site_created(
 	if (written != WB_IDB_OK) {
 		wb_idb_catalogue_remove(&site->catalogue, entry->number);
 		site_doom(site, entry, 0);
+		site_recount(site);
 		return written == WB_IDB_NO_MEMORY ? WB_IDB_NO_MEMORY : WB_IDB_FAILED;
 	}
 	entry->generation = database->manifest.generation;
+	site_count_database(site, database);
 
 	/* Succeeded: the database is made. */
 	return WB_IDB_OK;
@@ -602,6 +653,7 @@ wb_idb_site_remove(
 		wb_idb_catalogue_remove(&site->catalogue, number);
 		if (entry != NULL)
 			entry->gone = 1;
+		site_recount(site);
 		return WB_IDB_OK;
 	}
 
@@ -617,6 +669,7 @@ wb_idb_site_remove(
 	entry->gone = 1;
 	if (entry->database != NULL)
 		entry->database->removed = 1;
+	site_recount(site);
 
 	/* M first, when it may be on the disk. */
 	site_record_name(site, 'b', number, manifest);
@@ -674,14 +727,16 @@ wb_idb_site_set_aside(
 	if (site->store->io == NULL) {
 		wb_idb_catalogue_remove(&site->catalogue, entry->number);
 		entry->gone = 1;
+		site_recount(site);
 		return WB_IDB_OK;
 	}
 
 	/* Its manifest was read, so its bytes are known. */
-	used = database->log_bytes + wb_idb_repair_manifest_used(&database->manifest);
+	used = wb_idb_database_used(database);
 	result = site_aside(site, entry->number, 1, used);
 	if (result != WB_IDB_NO_MEMORY)
 		entry->gone = 1;
+	site_recount(site);
 
 	/* Succeeded or failed, as the catalogue said. */
 	return result;
@@ -715,6 +770,88 @@ wb_idb_site_at(
 		return NULL;
 	database = wb_vector_at(&site->catalogue.databases, index);
 	return database;
+}
+
+/*
+ * Reads the ledger and decides the limits of a store on disk.  Returns
+ * WB_IDB_OK, WB_IDB_NO_MEMORY or WB_IDB_STOPPED; the next open tries again.
+ */
+static enum wb_idb_result
+site_limits(
+	struct wb_idb_store *store)
+{
+	enum wb_idb_result result;
+	uint64_t free_bytes;
+	uint64_t start;
+	uint64_t all;
+	uint64_t share;
+	uint64_t per_site;
+	int held_down;
+	int error;
+
+	/* What every C says is kept. */
+	result = wb_idb_ledger_read(store->io, &store->ledger);
+	if (result != WB_IDB_OK)
+		return result;
+	start = store->ledger.used;
+
+	/* A fifth of the free space and the kept bytes, at most 4 GiB; an unknown free space gives 4 GiB. */
+	all = WB_IDB_ROOM_ALL_MAX;
+	free_bytes = 0;
+	error = wb_idb_io_space(store->io, &free_bytes);
+	if (error == 0) {
+		share = wb_idb_room_add(free_bytes, start) / 5U;
+		if (share < all)
+			all = share;
+	}
+
+	/* Never below what is kept: a disk full today removes nothing. */
+	held_down = 0;
+	if (all < start) {
+		all = start;
+		held_down = 1;
+	}
+
+	/* A site's part. */
+	per_site = all / 4U;
+	if (per_site > WB_IDB_ROOM_SITE_MAX)
+		per_site = WB_IDB_ROOM_SITE_MAX;
+
+	/* The limits stay as they are until the store closes. */
+	store->budget.used = start;
+	store->budget.limit = all;
+	store->budget.short_by = 0;
+	store->budget.held_down = held_down;
+	store->site_limit = per_site;
+	store->limits_ready = 1;
+
+	/* Succeeded: the store has its limits. */
+	return WB_IDB_OK;
+}
+
+/*
+ * Takes a site just read out of the ledger and counts it itself; its limit
+ * rises to what it keeps already.
+ */
+static void
+site_counted(
+	struct wb_idb_site *site)
+{
+	struct wb_idb_store *store;
+	uint64_t before;
+	uint64_t taken;
+
+	/* Its rows go out of the sum of the sites not read. */
+	store = site->store;
+	before = store->ledger.used;
+	wb_idb_ledger_take(&store->ledger, site->catalogue.site.data, site->catalogue.site.length);
+	taken = wb_idb_room_less(before, store->ledger.used);
+	store->budget.used = wb_idb_room_less(store->budget.used, taken);
+
+	/* Its own count comes in. */
+	site_recount(site);
+	if (site->room.settled > site->room.limit)
+		site->room.limit = site->room.settled;
 }
 
 /* Tells whether a storage key is of the form of a stored one: one part, or two with one '^' between. */
@@ -813,6 +950,7 @@ site_free(
 		free(entry);
 	}
 	wb_idb_catalogue_release(&site->catalogue);
+	wb_vector_release(&site->unloaded);
 	free(site);
 }
 
@@ -1806,6 +1944,8 @@ site_open_listed(
 	if (result == WB_IDB_OK && found != 0) {
 		entry->generation = entry->database->manifest.generation;
 		entry->uses = 1;
+		entry->database->room = &site->room;
+		site_count_database(site, entry->database);
 		*database = entry->database;
 		*present = 1;
 		return WB_IDB_OK;
@@ -1822,6 +1962,7 @@ site_open_listed(
 		used = site_disk_used(site, number, &known);
 		result = site_aside(site, number, known, used);
 	}
+	site_recount(site);
 
 	/* Succeeded or failed, as the read said. */
 	return result;
@@ -1959,6 +2100,7 @@ site_add_entry(
 	if (entry == NULL)
 		return NULL;
 	entry->number = number;
+	entry->noted = UINT64_MAX;
 	entry->next = site->databases;
 	site->databases = entry;
 	return entry;
@@ -2119,7 +2261,6 @@ site_tend(
 	struct wb_idb_database *database;
 	struct wb_idb_catalogue_database *listed;
 	uint64_t used;
-	uint64_t change;
 	uint64_t now;
 	int due;
 
@@ -2130,17 +2271,20 @@ site_tend(
 	if (entry->gone != 0 || entry->pending != 0)
 		return;
 
-	/* A new manifest, and the bytes in C differ much: C is written again. */
+	/* A new manifest: its bytes are counted again. */
 	if (database->checkpoint == NULL && database->manifest.generation != entry->generation) {
 		entry->generation = database->manifest.generation;
+		entry->noted = UINT64_MAX;
+		site_count_database(site, database);
+	}
+
+	/* The bytes changed since C's used was looked at: it follows, and C is written when they differ much. */
+	if (database->counted != entry->noted) {
+		entry->noted = database->counted;
 		listed = site_listed_number(site, entry->number);
-		used = database->log_bytes + wb_idb_repair_manifest_used(&database->manifest);
 		if (listed != NULL) {
-			change = used > listed->used ? used - listed->used : listed->used - used;
-			if (change >= SITE_USED_STEP) {
-				listed->used = used;
-				site_dirty(site);
-			}
+			used = wb_idb_database_used(database);
+			site_note_used(site, listed, used);
 		}
 	}
 
@@ -2178,7 +2322,12 @@ site_release(
 			if (result == WB_IDB_NO_MEMORY)
 				continue;
 		}
+
+		/* What it takes is counted on after it leaves memory. */
+		if (database != NULL && database->io != NULL && entry->gone == 0)
+			site_unload(site, entry);
 		site_drop_entry(site, entry);
+		site_recount(site);
 	}
 }
 
@@ -2206,4 +2355,144 @@ site_releasable(
 
 	/* Nothing holds one that is not busy. */
 	return busy == 0;
+}
+
+/*
+ * Counts the site's settled bytes again from its list: each database in memory
+ * as it was last counted, each other one as C says, and on disk the databases
+ * set aside that are still there.  A database in memory that left the list
+ * counts no more.
+ */
+static void
+site_recount(
+	struct wb_idb_site *site)
+{
+	const struct wb_idb_catalogue_database *listed;
+	const struct site_unloaded *unloaded;
+	struct site_database *entry;
+	uint64_t total;
+	uint64_t aside;
+	size_t i;
+	int held;
+
+	/* The databases in memory; one that is gone is taken out. */
+	total = 0;
+	for (entry = site->databases; entry != NULL; entry = entry->next) {
+		if (entry->database == NULL)
+			continue;
+		if (entry->gone != 0) {
+			entry->database->counted = 0;
+			continue;
+		}
+		total = wb_idb_room_add(total, entry->database->counted);
+	}
+
+	/* The listed ones that are not in memory, as they were when they left it, else as C says. */
+	for (i = 0; i < site->catalogue.databases.count; i++) {
+		listed = wb_vector_at(&site->catalogue.databases, i);
+		held = 0;
+		for (entry = site->databases; entry != NULL; entry = entry->next) {
+			if (entry->number == listed->number && entry->database != NULL && entry->gone == 0)
+				held = 1;
+		}
+		if (held != 0)
+			continue;
+		unloaded = site_unloaded_find(site, listed->number);
+		if (unloaded != NULL)
+			total = wb_idb_room_add(total, unloaded->used);
+		else
+			total = wb_idb_room_add(total, listed->used);
+	}
+
+	/* The databases set aside whose records are still on the disk. */
+	if (site->store->io != NULL) {
+		aside = wb_idb_ledger_aside_used(site->store->io, site->h, &site->catalogue);
+		total = wb_idb_room_add(total, aside);
+	}
+	wb_idb_room_settle(&site->room, total);
+}
+
+/* Counts one database of the site again, then the site. */
+static void
+site_count_database(
+	struct wb_idb_site *site,
+	struct wb_idb_database *database)
+{
+	/* Its own bytes first, which the site's count takes. */
+	database->counted = wb_idb_database_used(database);
+	site_recount(site);
+}
+
+/*
+ * Takes what a database takes into the list when it is SITE_USED_STEP or more
+ * off, and marks C to be written.
+ */
+static void
+site_note_used(
+	struct wb_idb_site *site,
+	struct wb_idb_catalogue_database *listed,
+	uint64_t used)
+{
+	uint64_t change;
+
+	/* How far the list is off; a small difference waits. */
+	change = used > listed->used ? used - listed->used : listed->used - used;
+	if (change < SITE_USED_STEP)
+		return;
+	listed->used = used;
+	site_dirty(site);
+}
+
+/*
+ * Keeps what a database takes as it leaves memory.  Without memory for it,
+ * the site counts the list's figure, less than SITE_USED_STEP off.
+ */
+static void
+site_unload(
+	struct wb_idb_site *site,
+	const struct site_database *entry)
+{
+	struct wb_idb_catalogue_database *listed;
+	struct site_unloaded *unloaded;
+	struct site_unloaded made;
+	uint64_t used;
+
+	/* Only a listed one. */
+	listed = site_listed_number(site, entry->number);
+	if (listed == NULL)
+		return;
+
+	/* C follows when it is far off. */
+	used = wb_idb_database_used(entry->database);
+	site_note_used(site, listed, used);
+
+	/* The exact figure, over an earlier one. */
+	unloaded = site_unloaded_find(site, entry->number);
+	if (unloaded != NULL) {
+		unloaded->used = used;
+		return;
+	}
+	made.number = entry->number;
+	made.used = used;
+	(void)wb_vector_push(&site->unloaded, &made);
+}
+
+/* Finds what was kept of a database that left memory, NULL when there is nothing. */
+static struct site_unloaded *
+site_unloaded_find(
+	const struct wb_idb_site *site,
+	uint64_t number)
+{
+	struct site_unloaded *unloaded;
+	size_t i;
+
+	/* Each in turn. */
+	for (i = 0; i < site->unloaded.count; i++) {
+		unloaded = wb_vector_at(&site->unloaded, i);
+		if (unloaded->number == number)
+			return unloaded;
+	}
+
+	/* Nothing was kept of it. */
+	return NULL;
 }

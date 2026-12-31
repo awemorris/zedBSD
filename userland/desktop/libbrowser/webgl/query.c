@@ -34,6 +34,7 @@ static int query_pixels(const struct webgl_context *context, GLenum name, struct
 static int query_binding(const struct webgl_context *context, GLenum name, struct webgl_value *value);
 static int query_bits(const struct webgl_context *context, GLenum name, struct webgl_value *value);
 static int query_framebuffer_bits(const struct webgl_context *context, GLenum name, struct webgl_value *value);
+static int query_read_pair(struct webgl_context *context, GLenum name, struct webgl_value *value);
 static int query_limit(const struct webgl_context *context, GLenum name, struct webgl_value *value);
 static int query_string(const struct webgl_context *context, GLenum name, struct webgl_value *value);
 static void answer_bool(struct webgl_value *value, int on);
@@ -82,6 +83,8 @@ webgl_get_parameter(
 		answered = query_binding(context, parameter, value);
 	if (!answered)
 		answered = query_bits(context, parameter, value);
+	if (!answered)
+		answered = query_read_pair(context, parameter, value);
 	if (!answered)
 		answered = query_limit(context, parameter, value);
 	if (!answered)
@@ -554,6 +557,47 @@ query_framebuffer_bits(
 	return 1;
 }
 
+/*
+ * The format and type readPixels takes of what is read: RGBA of floats from a
+ * framebuffer of floats or half floats, else of unsigned bytes.  Only a
+ * complete framebuffer has them.
+ */
+static int
+query_read_pair(
+	struct webgl_context *context,
+	GLenum name,
+	struct webgl_value *value)
+{
+	GLenum type;
+	GLenum status;
+
+	/* The two names alone. */
+	if (name != GL_IMPLEMENTATION_COLOR_READ_FORMAT && name != GL_IMPLEMENTATION_COLOR_READ_TYPE)
+		return 0;
+
+	/* An incomplete framebuffer has nothing to read: the answer stays null. */
+	status = webgl_check_framebuffer_status(context, GL_FRAMEBUFFER);
+	if (status != GL_FRAMEBUFFER_COMPLETE) {
+		webgl_error(context, "getParameter", GL_INVALID_OPERATION, "the framebuffer is incomplete");
+		return 1;
+	}
+
+	/* The format is RGBA of everything read. */
+	if (name == GL_IMPLEMENTATION_COLOR_READ_FORMAT) {
+		answer_uint(value, GL_RGBA);
+		return 1;
+	}
+
+	/* Floats of a float target, else bytes. */
+	type = webgl_framebuffer_colour_type(context);
+	if (type != GL_UNSIGNED_BYTE)
+		type = GL_FLOAT;
+	answer_uint(value, type);
+
+	/* Succeeded: answered. */
+	return 1;
+}
+
 /* The limits asked for when the context was made. */
 static int
 query_limit(
@@ -617,12 +661,6 @@ query_limit(
 	case GL_COMPRESSED_TEXTURE_FORMATS:
 		value->kind = WEBGL_VALUE_UINTS;
 		value->count = 0U;
-		return 1;
-	case GL_IMPLEMENTATION_COLOR_READ_FORMAT:
-		answer_uint(value, GL_RGBA);
-		return 1;
-	case GL_IMPLEMENTATION_COLOR_READ_TYPE:
-		answer_uint(value, GL_UNSIGNED_BYTE);
 		return 1;
 	default:
 		break;

@@ -909,7 +909,8 @@ gpu_record_deliver(
 	}
 	if (event->kind == WEBGPU_REPLY_ADAPTER || event->kind == WEBGPU_REPLY_DEVICE ||
 	    event->kind == WEBGPU_REPLY_MAPPED || event->kind == WEBGPU_REPLY_DONE ||
-	    event->kind == WEBGPU_REPLY_SCOPE)
+	    event->kind == WEBGPU_REPLY_SCOPE || event->kind == WEBGPU_REPLY_PIPELINE ||
+	    event->kind == WEBGPU_REPLY_INFORMATION)
 		wait = gpu_wait_find(record, event->token, &held);
 	if (wait == NULL) {
 		free(event->text);
@@ -917,7 +918,7 @@ gpu_record_deliver(
 		return;
 	}
 
-	/* A device's, a map's, a scope's and the work's tasks read what their answers say. */
+	/* Every task but an adapter's reads what its answer says. */
 	if (event->kind != WEBGPU_REPLY_ADAPTER) {
 		gpu_wait_arrive(held, wait, event);
 		return;

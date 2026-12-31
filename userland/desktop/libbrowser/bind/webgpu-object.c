@@ -46,7 +46,14 @@ static const char *const gpu_kind_names[GPU_OBJECT_KINDS] = {
 	"GPUQueue",
 	"GPUDeviceLostInfo",
 	"GPUBuffer",
-	"GPUError"
+	"GPUError",
+	"GPUShaderModule",
+	"GPUCompilationInfo",
+	"GPUCompilationMessage",
+	"GPUBindGroupLayout",
+	"GPUPipelineLayout",
+	"GPUBindGroup",
+	"GPUComputePipeline"
 };
 
 /* What ends the C values of each kind, by enum gpu_object_kind; NULL for a kind that keeps none. */
@@ -61,7 +68,14 @@ static void (*const gpu_kind_ends[GPU_OBJECT_KINDS])(void *own) = {
 	NULL,		/* GPUQueue */
 	free,		/* struct gpu_lost */
 	free,		/* struct gpu_buffer_values */
-	NULL		/* GPUError */
+	NULL,		/* GPUError */
+	NULL,		/* GPUShaderModule */
+	NULL,		/* GPUCompilationInfo */
+	free,		/* struct gpu_compilation_message */
+	NULL,		/* GPUBindGroupLayout */
+	NULL,		/* GPUPipelineLayout */
+	NULL,		/* GPUBindGroup */
+	NULL		/* GPUComputePipeline */
 };
 
 static void gpu_body_trace(struct vm_visitor *visitor, struct vm_cell *cell);

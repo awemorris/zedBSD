@@ -174,6 +174,19 @@ static const struct webgl_extension_constant webgl_half_float_constants[] = {
 	{ "HALF_FLOAT_OES", 0x8d61U },
 	{ NULL, 0U }
 };
+static const struct webgl_extension_constant webgl_color_float_constants[] = {
+	{ "RGBA32F_EXT", 0x8814U },
+	{ "FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT", 0x8211U },
+	{ "UNSIGNED_NORMALIZED_EXT", 0x8c17U },
+	{ NULL, 0U }
+};
+static const struct webgl_extension_constant webgl_color_half_float_constants[] = {
+	{ "RGBA16F_EXT", 0x881aU },
+	{ "RGB16F_EXT", 0x881bU },
+	{ "FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT", 0x8211U },
+	{ "UNSIGNED_NORMALIZED_EXT", 0x8c17U },
+	{ NULL, 0U }
+};
 static const struct webgl_extension_constant webgl_renderer_info_constants[] = {
 	{ "UNMASKED_VENDOR_WEBGL", 0x9245U },
 	{ "UNMASKED_RENDERER_WEBGL", 0x9246U },
@@ -196,7 +209,12 @@ static const struct webgl_extension_entry webgl_extensions[WEBGL_EXTENSIONS] = {
 	[WEBGL_EXT_FLOAT] = { "OES_texture_float", "OESTextureFloat", webgl_no_constants, webgl_no_methods },
 	[WEBGL_EXT_FLOAT_LINEAR] = { "OES_texture_float_linear", "OESTextureFloatLinear", webgl_no_constants, webgl_no_methods },
 	[WEBGL_EXT_HALF_FLOAT] = { "OES_texture_half_float", "OESTextureHalfFloat", webgl_half_float_constants, webgl_no_methods },
-	[WEBGL_EXT_HALF_FLOAT_LINEAR] = { "OES_texture_half_float_linear", "OESTextureHalfFloatLinear", webgl_no_constants, webgl_no_methods }
+	[WEBGL_EXT_HALF_FLOAT_LINEAR] = { "OES_texture_half_float_linear", "OESTextureHalfFloatLinear", webgl_no_constants, webgl_no_methods },
+	[WEBGL_EXT_TEXTURE_LOD] = { "EXT_shader_texture_lod", "EXTShaderTextureLod", webgl_no_constants, webgl_no_methods },
+	[WEBGL_EXT_FRAG_DEPTH] = { "EXT_frag_depth", "EXTFragDepth", webgl_no_constants, webgl_no_methods },
+	[WEBGL_EXT_COLOR_FLOAT] = { "WEBGL_color_buffer_float", "WEBGLColorBufferFloat", webgl_color_float_constants, webgl_no_methods },
+	[WEBGL_EXT_COLOR_HALF_FLOAT] = { "EXT_color_buffer_half_float", "EXTColorBufferHalfFloat", webgl_color_half_float_constants, webgl_no_methods },
+	[WEBGL_EXT_FLOAT_BLEND] = { "EXT_float_blend", "EXTFloatBlend", webgl_no_constants, webgl_no_methods }
 };
 
 /*

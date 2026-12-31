@@ -88,6 +88,38 @@
   native.shared.pairIterators = pairIterators;
   native.shared.pairsForEach = pairsForEach;
   function searchPairs(params) { return params._l; }
+  // What a URLSearchParams and a URL do for each other is in functions of their own: a script sees no member of either for it.
+  // Fills the list from a query string.
+  function searchParse(params, s) {
+    if (s.charAt(0) === '?') s = s.slice(1);
+    params._l.length = 0;
+    if (s === '') return;
+    s.split('&').forEach(function (part) {
+      if (part === '') return;
+      var i = part.indexOf('=');
+      params._l.push(i < 0 ? [formDecode(part), ''] : [formDecode(part.slice(0, i)), formDecode(part.slice(i + 1))]);
+    });
+  }
+  // Writes a changed list into the query of the URL it belongs to.
+  function searchChanged(params) { if (params._u) urlSetSearch(params._u, params.toString()); }
+  // Gives a URL another query.
+  function urlSetSearch(url, s) {
+    var h = url._r[0], i = h.indexOf('#'), hash = i < 0 ? '' : h.slice(i), rest = i < 0 ? h : h.slice(0, i), q = rest.indexOf('?');
+    if (q >= 0) rest = rest.slice(0, q);
+    reparse(url, rest + (s ? '?' + s : '') + hash);
+  }
+  // Gives a URL another user name and password.
+  function urlSetAuth(url, u, p) {
+    var h = url._r[0], m = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\/?#]*@)?(.*)$/.exec(h);
+    if (!m) return;
+    reparse(url, m[1] + (u ? u + (p ? ':' + p : '') + '@' : '') + m[3]);
+  }
+  // Gives a URL another host, its port included.
+  function urlSetHost(url, host) {
+    var h = url._r[0], m = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\/?#@]*@)?([^\/?#]*)(.*)$/.exec(h);
+    if (!m) return;
+    reparse(url, m[1] + (m[2] || '') + host + m[4]);
+  }
   var searchIterator = pairIterators('URLSearchParams', searchPairs);
   class URLSearchParams {
     constructor(init = undefined) {
@@ -107,26 +139,15 @@
           Object.keys(init).forEach(function (k) { this._l.push([k, SAFE_STRING(init[k])]); }, this);
         }
       } else {
-        this._parse(SAFE_STRING(init));
+        searchParse(this, SAFE_STRING(init));
       }
     }
-    _parse(s) {
-      if (s.charAt(0) === '?') s = s.slice(1);
-      this._l.length = 0;
-      if (s === '') return;
-      s.split('&').forEach(function (part) {
-        if (part === '') return;
-        var i = part.indexOf('=');
-        this._l.push(i < 0 ? [formDecode(part), ''] : [formDecode(part.slice(0, i)), formDecode(part.slice(i + 1))]);
-      }, this);
-    }
-    _changed() { if (this._u) this._u._setSearch(this.toString()); }
     get size() { return this._l.length; }
-    append(k, v) { this._l.push([SAFE_STRING(k), SAFE_STRING(v)]); this._changed(); }
+    append(k, v) { this._l.push([SAFE_STRING(k), SAFE_STRING(v)]); searchChanged(this); }
     delete(k, v = undefined) {
       k = SAFE_STRING(k);
       this._l = this._l.filter(function (e) { return !(e[0] === k && (v === undefined || e[1] === SAFE_STRING(v))); });
-      this._changed();
+      searchChanged(this);
     }
     get(k) { k = SAFE_STRING(k); for (var i = 0; i < this._l.length; i++) if (this._l[i][0] === k) return this._l[i][1]; return null; }
     getAll(k) { k = SAFE_STRING(k); return this._l.filter(function (e) { return e[0] === k; }).map(function (e) { return e[1]; }); }
@@ -143,13 +164,13 @@
         found = true; e[1] = v; return true;
       });
       if (!found) this._l.push([k, v]);
-      this._changed();
+      searchChanged(this);
     }
     sort() {
       var l = this._l.map(function (e, i) { return [e, i]; });
       l.sort(function (a, b) { return a[0][0] < b[0][0] ? -1 : a[0][0] > b[0][0] ? 1 : a[1] - b[1]; });
       this._l = l.map(function (x) { return x[0]; });
-      this._changed();
+      searchChanged(this);
     }
     forEach(f, thisArg = undefined) { pairsForEach('URLSearchParams', this, searchPairs, f, thisArg); }
     keys() { return searchIterator(this, 0); }
@@ -165,7 +186,7 @@
     var r = parseURL(text);
     if (!r) return false;
     url._r = r;
-    if (url._sp) url._sp._parse(r[9]);
+    if (url._sp) searchParse(url._sp, r[9]);
     return true;
   }
   class URL {
@@ -207,36 +228,21 @@
       // A URL another thread made of the same origin is let go of as well.
       if (objectUrlsShared) native.objectUrlDrop(key);
     }
-    _setSearch(s) {
-      var h = this._r[0], i = h.indexOf('#'), hash = i < 0 ? '' : h.slice(i), rest = i < 0 ? h : h.slice(0, i), q = rest.indexOf('?');
-      if (q >= 0) rest = rest.slice(0, q);
-      reparse(this, rest + (s ? '?' + s : '') + hash);
-    }
     get href() { return this._r[0]; }
     set href(v) { if (!reparse(this, SAFE_STRING(v))) throw new TypeError("Failed to set the 'href' property on 'URL': Invalid URL"); }
     get origin() { return this._r[1]; }
     get protocol() { return this._r[2]; }
     set protocol(v) { v = SAFE_STRING(v).replace(/:.*$/, ''); reparse(this, v + ':' + this._r[0].slice(this._r[2].length)); }
     get username() { return this._r[3]; }
-    set username(v) { this._auth(encodeURIComponent(SAFE_STRING(v)), this._r[4]); }
+    set username(v) { urlSetAuth(this, encodeURIComponent(SAFE_STRING(v)), this._r[4]); }
     get password() { return this._r[4]; }
-    set password(v) { this._auth(this._r[3], encodeURIComponent(SAFE_STRING(v))); }
-    _auth(u, p) {
-      var h = this._r[0], m = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\/?#]*@)?(.*)$/.exec(h);
-      if (!m) return;
-      reparse(this, m[1] + (u ? u + (p ? ':' + p : '') + '@' : '') + m[3]);
-    }
-    _host(host) {
-      var h = this._r[0], m = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\/?#@]*@)?([^\/?#]*)(.*)$/.exec(h);
-      if (!m) return;
-      reparse(this, m[1] + (m[2] || '') + host + m[4]);
-    }
+    set password(v) { urlSetAuth(this, this._r[3], encodeURIComponent(SAFE_STRING(v))); }
     get host() { return this._r[5]; }
-    set host(v) { v = SAFE_STRING(v); if (v) this._host(v); }
+    set host(v) { v = SAFE_STRING(v); if (v) urlSetHost(this, v); }
     get hostname() { return this._r[6]; }
-    set hostname(v) { v = SAFE_STRING(v); if (v) this._host(v + (this._r[7] ? ':' + this._r[7] : '')); }
+    set hostname(v) { v = SAFE_STRING(v); if (v) urlSetHost(this, v + (this._r[7] ? ':' + this._r[7] : '')); }
     get port() { return this._r[7]; }
-    set port(v) { v = SAFE_STRING(v).replace(/[^0-9].*$/, ''); this._host(this._r[6] + (v ? ':' + v : '')); }
+    set port(v) { v = SAFE_STRING(v).replace(/[^0-9].*$/, ''); urlSetHost(this, this._r[6] + (v ? ':' + v : '')); }
     get pathname() { return this._r[8]; }
     set pathname(v) {
       v = SAFE_STRING(v);
@@ -245,7 +251,7 @@
       reparse(this, m[1] + (v.charAt(0) === '/' ? '' : '/') + v.replace(/\?/g, '%3F').replace(/#/g, '%23') + m[3]);
     }
     get search() { return this._r[9]; }
-    set search(v) { v = SAFE_STRING(v); if (v.charAt(0) === '?') v = v.slice(1); this._setSearch(v); }
+    set search(v) { v = SAFE_STRING(v); if (v.charAt(0) === '?') v = v.slice(1); urlSetSearch(this, v); }
     get searchParams() {
       if (!this._sp) {
         var sp = new URLSearchParams(this._r[9]);

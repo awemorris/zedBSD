@@ -78,19 +78,15 @@
 /* What the sender's console says of a message a window of another view had no room for. */
 #define REMOTE_DROPPED		"A message to another window was dropped: too many are waiting there."
 
-/* What the console says of a window a script asks to close but may not. */
-#define REMOTE_UNCLOSABLE	"Scripts may close only the windows that were opened by them."
-
 static int remote_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_target_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_info(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_opener(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int remote_opener_call(struct bind_window *window, struct bind_window *sender, int op, uint64_t number, struct wb_buffer *text, uint64_t *answer);
-static int remote_opener_flag(struct bind_window *window, struct bind_window *sender, int op, uint64_t number, int absent, vm_value *result);
-static int remote_opener_act(struct vm_realm *realm, struct bind_window *window, struct bind_window *sender, int op, uint64_t number);
-static int remote_opener_url(struct vm_realm *realm, struct bind_window *window, struct bind_window *sender, uint64_t number, vm_value part_value, vm_value *result);
+static int remote_opener_flag(struct bind_window *sender, int op, uint64_t number, int absent, vm_value *result);
+static int remote_opener_act(struct vm_realm *realm, struct bind_window *sender, int op, uint64_t number);
+static int remote_opener_url(struct vm_realm *realm, struct bind_window *sender, uint64_t number, vm_value part_value, vm_value *result);
 static int remote_frame_at(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_self(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_parent(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1122,6 +1118,35 @@ bind_opener_proxy(
 		return status;
 
 	/* Succeeded: the window as this one sees it. */
+	return 0;
+}
+
+/*
+ * Asks the registry of the views' windows, through the window's host, what op
+ * (a BIND_OPENER_) says of the window a number names (0: the window itself).
+ * Reports 0, ENOENT when the window reaches no registry, or what the asking
+ * reports.
+ */
+int
+bind_opener_ask(
+	struct bind_window *window,
+	int op,
+	uint64_t number,
+	struct wb_buffer *text,
+	uint64_t *answer)
+{
+	int status;
+
+	/* A window that reaches no other view has no such window. */
+	if (window->host.remote == NULL || window->host.remote->opener == NULL || window->detached)
+		return ENOENT;
+
+	/* The embedder's answer. */
+	status = window->host.remote->opener(window->host.remote_context, window, op, number, text, answer);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: asked. */
 	return 0;
 }
 
@@ -2484,17 +2509,17 @@ remote_opener(
 	/* The answer's kind follows what is asked. */
 	switch ((int)op) {
 	case BIND_OPENER_CLOSED:
-		status = remote_opener_flag(window, sender, (int)op, (uint64_t)number, 1, result);
+		status = remote_opener_flag(sender, (int)op, (uint64_t)number, 1, result);
 		return status;
 	case BIND_OPENER_MINE:
-		status = remote_opener_flag(window, sender, (int)op, (uint64_t)number, 0, result);
+		status = remote_opener_flag(sender, (int)op, (uint64_t)number, 0, result);
 		return status;
 	case BIND_OPENER_DISOWN:
 	case BIND_OPENER_CLOSE:
-		status = remote_opener_act(realm, window, sender, (int)op, (uint64_t)number);
+		status = remote_opener_act(realm, sender, (int)op, (uint64_t)number);
 		return status;
 	case BIND_OPENER_URL:
-		status = remote_opener_url(realm, window, sender, (uint64_t)number, js_argument(args, count, 2), result);
+		status = remote_opener_url(realm, sender, (uint64_t)number, js_argument(args, count, 2), result);
 		return status;
 	default:
 		break;
@@ -2504,35 +2529,9 @@ remote_opener(
 	return 0;
 }
 
-/* Asks the embedder op of the window a number names; ENOENT when the window reaches none. */
-static int
-remote_opener_call(
-	struct bind_window *window,
-	struct bind_window *sender,
-	int op,
-	uint64_t number,
-	struct wb_buffer *text,
-	uint64_t *answer)
-{
-	int status;
-
-	/* A window that reaches no other view has no such window. */
-	if (window->host.remote == NULL || window->host.remote->opener == NULL || window->detached)
-		return ENOENT;
-
-	/* The embedder's answer. */
-	status = window->host.remote->opener(window->host.remote_context, sender, op, number, text, answer);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: asked. */
-	return 0;
-}
-
 /* Gives a yes-or-no question's answer; absent is what a window there is none of is answered with. */
 static int
 remote_opener_flag(
-	struct bind_window *window,
 	struct bind_window *sender,
 	int op,
 	uint64_t number,
@@ -2544,7 +2543,7 @@ remote_opener_flag(
 
 	/* The answer, or what none is taken for. */
 	answer = 0U;
-	status = remote_opener_call(window, sender, op, number, NULL, &answer);
+	status = bind_opener_ask(sender, op, number, NULL, &answer);
 	if (status == ENOENT) {
 		answer = (uint64_t)absent;
 		status = 0;
@@ -2563,7 +2562,6 @@ remote_opener_flag(
 static int
 remote_opener_act(
 	struct vm_realm *realm,
-	struct bind_window *window,
 	struct bind_window *sender,
 	int op,
 	uint64_t number)
@@ -2573,7 +2571,7 @@ remote_opener_act(
 
 	/* A window there is none of has nothing to end. */
 	answer = 0U;
-	status = remote_opener_call(window, sender, op, number, NULL, &answer);
+	status = bind_opener_ask(sender, op, number, NULL, &answer);
 	if (status == ENOENT)
 		return 0;
 
@@ -2583,7 +2581,7 @@ remote_opener_act(
 		return status;
 	}
 	if (status == EACCES) {
-		bind_console(sender, BIND_CONSOLE_WARN, REMOTE_UNCLOSABLE);
+		bind_console(sender, BIND_CONSOLE_WARN, BIND_UNCLOSABLE);
 		return 0;
 	}
 	if (status != 0)
@@ -2597,7 +2595,6 @@ remote_opener_act(
 static int
 remote_opener_url(
 	struct vm_realm *realm,
-	struct bind_window *window,
 	struct bind_window *sender,
 	uint64_t number,
 	vm_value part_value,
@@ -2623,7 +2620,7 @@ remote_opener_url(
 	wb_buffer_init(&address);
 	wb_buffer_init(&part_text);
 	answer = 0U;
-	status = remote_opener_call(window, sender, BIND_OPENER_URL, number, &address, &answer);
+	status = bind_opener_ask(sender, BIND_OPENER_URL, number, &address, &answer);
 	if (status == EACCES) {
 		status = bind_throw_dom(realm, "SecurityError", REMOTE_BLOCKED);
 		goto done;

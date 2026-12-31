@@ -24,6 +24,7 @@ scenes=tests/browser-wasm-jit-scenes
 name=browser-wasm-jit-scenes-host-test
 mkdir -p "$out"
 [ -x "$browser" ] || { echo "$name: FAIL (no $browser)"; exit 1; }
+unset BROWSER_WASM
 failed=0
 
 # The settings of the machine code, by name.
@@ -40,7 +41,7 @@ on="BROWSER_JIT=1 BROWSER_JIT_WASM=1 BROWSER_JIT_SEAL_BYTES=0"
 # One script (work directory's $1.js) with the interpreter and then under each setting.
 compare() {
 	scene=$1
-	env BROWSER_WASM=1 BROWSER_JIT=1 BROWSER_JIT_WASM=0 timeout 600 "$browser" --js "$out/$scene.js" \
+	env BROWSER_JIT=1 BROWSER_JIT_WASM=0 timeout 600 "$browser" --js "$out/$scene.js" \
 	    >"$out/$scene.base" 2>&1
 	status=$?
 	if [ "$status" -ne 0 ] || [ ! -s "$out/$scene.base" ]; then
@@ -55,7 +56,7 @@ compare() {
 	fi
 	for setting in eager stress warm flush; do
 		# shellcheck disable=SC2046,SC2086
-		env BROWSER_WASM=1 $on $(settings $setting) timeout 600 "$browser" --js "$out/$scene.js" \
+		env $on $(settings $setting) timeout 600 "$browser" --js "$out/$scene.js" \
 		    >"$out/$scene.$setting" 2>&1
 		status=$?
 		if [ "$status" -ne 0 ]; then

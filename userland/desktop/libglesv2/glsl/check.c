@@ -200,6 +200,7 @@ static void check_type_error(struct glsl_shader *shader, unsigned line, const ch
 static void check_mark_side_effects(struct glsl_node *node);
 static void check_use(struct glsl_shader *shader, struct glsl_node *node);
 static void check_use_initializers(struct glsl_shader *shader);
+static void check_broadcast(struct glsl_shader *shader);
 static int check_global_initializer(struct glsl_shader *shader, struct glsl_node *node);
 static int check_initializer_node(const struct glsl_node *node);
 static struct glsl_symbol *check_block_array(struct glsl_node *node);
@@ -300,6 +301,28 @@ glsl_check(
 	if (shader->errors == 0U) {
 		check_use_function(shader, function, function->line);
 		check_use_initializers(shader);
+		check_broadcast(shader);
+	}
+}
+
+/*
+ * Finds the gl_FragColor a web page's shader writes to every draw buffer:
+ * one that turned GL_EXT_draw_buffers on, when there are several.
+ */
+static void
+check_broadcast(
+	struct glsl_shader *shader)
+{
+	struct glsl_symbol *symbol;
+
+	/* Only with the extension on and more than one draw buffer. */
+	if (shader->broadcasting == 0U || shader->draw_buffers < 2U)
+		return;
+
+	/* gl_FragColor, when main writes it. */
+	for (symbol = shader->globals; symbol != NULL; symbol = symbol->next_global) {
+		if (symbol->builtin == GLSL_BUILTIN_FRAG_COLOR && symbol->used && symbol->written)
+			shader->broadcast = symbol;
 	}
 }
 
@@ -5767,6 +5790,8 @@ check_lvalue(
 	const char *what)
 {
 	struct glsl_symbol *symbol;
+	struct glsl_node *element;
+	uint32_t value;
 	unsigned index;
 	unsigned other;
 
@@ -5774,7 +5799,13 @@ check_lvalue(
 	 * Down through the elements, members and swizzles of something
 	 * writable, to the object that must be writable itself.
 	 */
+	element = NULL;
 	while (node->kind == GLSL_N_INDEX || node->kind == GLSL_N_FIELD) {
+		/* The subscript nearest the variable names the element written. */
+		element = NULL;
+		if (node->kind == GLSL_N_INDEX)
+			element = node;
+
 		/* A swizzle naming a component twice cannot be written. */
 		if (node->kind == GLSL_N_FIELD) {
 			for (index = 0U; index < node->swizzle_count; index++) {
@@ -5826,6 +5857,17 @@ check_lvalue(
 	if (symbol->where == GLSL_VAR_PARAMETER && symbol->type->kind == GLSL_KIND_SAMPLER) {
 		glsl_error(shader, node->line, "%s cannot write sampler '%s'", what, symbol->name);
 		return -1;
+	}
+
+	/* The element of gl_FragData written: all of them for a computed index or the whole array. */
+	if (symbol->builtin == GLSL_BUILTIN_FRAG_DATA) {
+		if (element != NULL && element->child[1]->constant != NULL) {
+			value = element->child[1]->constant->values[0].u;
+			if (value < 32U)
+				symbol->written_elements |= (uint32_t)1U << value;
+		} else {
+			symbol->written_elements |= check_all_elements(symbol->type);
+		}
 	}
 
 	/* Succeeded: writable. */
@@ -5925,7 +5967,7 @@ check_use(
 			depth++;
 		}
 
-		/* An element of an array of uniform blocks uses that element (every one for a computed index), then the index. */
+		/* An element of an array of uniform blocks or of gl_FragData uses that element (every one for a computed index), then the index. */
 		blocks = check_block_array(node);
 		if (blocks != NULL) {
 			blocks->used = 1U;
@@ -5941,12 +5983,14 @@ check_use(
 			continue;
 		}
 
-		/* A variable named (a block's member uses its block; an array of blocks named whole uses every element). */
+		/* A variable named (a block's member uses its block; an array of blocks or gl_FragData named whole uses every element). */
 		if (node->kind == GLSL_N_IDENTIFIER && node->symbol != NULL) {
 			node->symbol->used = 1U;
 			if (node->symbol->block != NULL)
 				node->symbol->block->used = 1U;
 			if (node->symbol->where == GLSL_VAR_BLOCK && node->symbol->type->kind == GLSL_KIND_ARRAY)
+				node->symbol->elements |= check_all_elements(node->symbol->type);
+			if (node->symbol->builtin == GLSL_BUILTIN_FRAG_DATA)
 				node->symbol->elements |= check_all_elements(node->symbol->type);
 
 			/* gl_FragCoord and gl_PointCoord read the hidden uniform that gives GL's directions (ws068-p004). */
@@ -6146,7 +6190,7 @@ check_initializer_node(
 	return 1;
 }
 
-/* Returns the array of uniform blocks a subscript indexes (b[i] of uniform B { ... } b[N]), or NULL for any other node. */
+/* Returns the array of uniform blocks (b[i] of uniform B { ... } b[N]) or gl_FragData a subscript indexes, or NULL for any other node. */
 static struct glsl_symbol *
 check_block_array(
 	struct glsl_node *node)
@@ -6162,7 +6206,9 @@ check_block_array(
 	if (symbol == NULL)
 		return NULL;
 
-	/* The variable is an array of uniform blocks. */
+	/* The variable is gl_FragData or an array of uniform blocks. */
+	if (symbol->builtin == GLSL_BUILTIN_FRAG_DATA)
+		return symbol;
 	if (symbol->where != GLSL_VAR_BLOCK || symbol->type->kind != GLSL_KIND_ARRAY)
 		return NULL;
 

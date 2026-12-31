@@ -3,9 +3,9 @@
 <!-- Copyright (C) 2026 Awe Morris -->
 <!-- SPDX-License-Identifier: Zlib -->
 <!--
-  The WebAssembly object in a window, a Worker and a frame.  Without BROWSER_WASM=1 it is hidden in all three, and the
-  page only checks that ("hidden ..." checks); with it the window and the worker have it, and the frame has one of
-  its own ("shown ..." checks).  Prints WASMAPI PASS name / WASMAPI FAIL name why, and WASMAPI DONE.
+  The WebAssembly object in a window, a Worker, a frame and a sandboxed frame.  With BROWSER_WASM=0 it is hidden in all
+  four, and the page only checks that ("hidden ..." checks); otherwise the window and the worker have it, and each
+  frame has one of its own ("shown ..." checks).  Prints WASMAPI PASS name / WASMAPI FAIL name why, and WASMAPI DONE.
 -->
 <html><body><script>
 function report(name, passed, why) {
@@ -39,6 +39,22 @@ function fromWorker() {
 	});
 }
 
+// What a frame of an opaque origin says of the object, and of a module it compiles and instantiates.
+function fromSandbox() {
+	return new Promise(function (resolve) {
+		var sandboxed = document.createElement('iframe');
+		sandboxed.sandbox = 'allow-scripts';
+		sandboxed.srcdoc = '<script>if (!("WebAssembly" in window)) parent.postMessage("hidden", "*"); else ' +
+		    'WebAssembly.instantiate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])).then(function (pair) {' +
+		    'parent.postMessage(origin + " " + (pair.instance instanceof WebAssembly.Instance), "*"); });<' + '/script>';
+		addEventListener('message', function (event) {
+			if (event.source === sandboxed.contentWindow)
+				resolve(event.data);
+		});
+		document.body.appendChild(sandboxed);
+	});
+}
+
 var empty = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
 var frame = document.createElement('iframe');
 document.body.appendChild(frame);
@@ -51,6 +67,7 @@ onload = async function () {
 		is(group + ' window', typeof WebAssembly, 'undefined');
 		is(group + ' frame', 'WebAssembly' in other, false);
 		is(group + ' worker', await fromWorker(), 'hidden');
+		is(group + ' sandbox', await fromSandbox(), 'hidden');
 	} else {
 		var found = Object.getOwnPropertyDescriptor(window, 'WebAssembly');
 		is(group + ' window attributes', [found.writable, found.enumerable, found.configurable].join(), 'true,false,true');
@@ -96,6 +113,18 @@ onload = async function () {
 		await new Promise(function (resolve) { setTimeout(resolve, 100); });
 		is(group + ' removed frame', (await WebAssembly.instantiate(made)) instanceof WebAssembly.Instance, true);
 
+		// The frame's Tag, JSTag and Exception are its own, and each takes the other's tag.
+		is(group + ' frame Tag', other.WebAssembly.Tag !== WebAssembly.Tag && other.WebAssembly.Exception !== WebAssembly.Exception, true);
+		is(group + ' frame JSTag', other.WebAssembly.JSTag !== WebAssembly.JSTag && other.WebAssembly.JSTag instanceof other.WebAssembly.Tag, true);
+		var theirTag = new other.WebAssembly.Tag({ parameters: ['i32'] });
+		var theirException = new other.WebAssembly.Exception(theirTag, [4]);
+		is(group + ' frame exception', theirException instanceof other.WebAssembly.Exception && !(theirException instanceof WebAssembly.Exception), true);
+		var mixed = new WebAssembly.Exception(theirTag, [5]);
+		is(group + ' their tag', Object.getPrototypeOf(mixed) === WebAssembly.Exception.prototype && mixed.is(theirTag), true);
+		is(group + ' their method', other.WebAssembly.Exception.prototype.getArg.call(mixed, theirTag, 0), 5);
+		var theirStack = new other.WebAssembly.Exception(theirTag, [6], { traceStack: true }).stack;
+		is(group + ' frame exception stack', typeof theirStack, 'string');
+
 		// A memory of the frame's, and what may not be done with the buffer of one.
 		var foreign = new other.WebAssembly.Memory({ initial: 1 });
 		var theirBuffer = foreign.buffer;
@@ -130,7 +159,10 @@ onload = async function () {
 
 		// Every object of WebAssembly's but a Module (clone.js) is refused by the clone, told by what it holds and not
 		// by what a script says of it.
+		var tag = new WebAssembly.Tag({ parameters: ['externref'] });
 		var objects = {
+			Tag: tag,
+			Exception: new WebAssembly.Exception(tag, [{}]),
 			Instance: new WebAssembly.Instance(new WebAssembly.Module(answering)),
 			Memory: new WebAssembly.Memory({ initial: 1 }),
 			Table: new WebAssembly.Table({ element: 'anyfunc', initial: 1 }),
@@ -171,6 +203,8 @@ onload = async function () {
 		poster.terminate();
 		var pipe = new MessageChannel();
 		is(group + ' post port', thrownBy(function () { pipe.port1.postMessage(held, [spare]); }), postRefused('MessagePort'));
+		is(group + ' post exception', thrownBy(function () { window.postMessage(objects.Exception, '*'); }),
+		    "DataCloneError: Failed to execute 'postMessage' on 'Window': #<Exception> could not be cloned.");
 		is(group + ' post kept', spare.byteLength, 8);
 
 		// A class of a frame's that has not read its WebAssembly gives the prototype the frame's object has when it is
@@ -191,6 +225,8 @@ onload = async function () {
 			Memory: [WebAssembly.Memory, [{ initial: 1 }]],
 			Table: [WebAssembly.Table, [{ element: 'anyfunc', initial: 1 }]],
 			Global: [WebAssembly.Global, [{ value: 'i32' }]],
+			Tag: [WebAssembly.Tag, [{ parameters: [] }]],
+			Exception: [WebAssembly.Exception, [tag, [null]]],
 			CompileError: [WebAssembly.CompileError, ['said']]
 		};
 		Object.keys(made).forEach(function (name) {
@@ -220,7 +256,8 @@ onload = async function () {
 		});
 		is(group + ' realm-gone runs no getter', getterRuns, 0);
 
-		is(group + ' worker', await fromWorker(), 'object,true,0,CompileError,true');
+		is(group + ' worker', await fromWorker(), 'object,true,0,CompileError,3,true,DataCloneError,true');
+		is(group + ' sandbox', await fromSandbox(), 'null true');
 	}
 	console.log('WASMAPI DONE');
 };

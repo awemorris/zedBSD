@@ -239,7 +239,7 @@
         var next = timingFrom(timing, this._timing);
         if (this._anim && isProgress(this._anim)) checkProgressTiming(timing, next);
         this._timing = next;
-        if (this._anim) this._anim._retime();
+        if (this._anim) retimeAnim(this._anim);
       }
       getComputedTiming() {
         var a = this._anim, t = a ? effectiveTiming(a) : this._timing, d = t.duration === 'auto' ? 0 : t.duration, active = d > 0 ? d * t.iterations : 0,
@@ -669,13 +669,13 @@
     }
     // The computed offsets of an animation's keyframes with those of the range names placed (null where they cannot be).
     function resolvedOffsets(anim) {
-      var frames = anim._keyframes, offsets = computedOffsets(frames), i;
+      var frames = keyframesOf(anim), offsets = computedOffsets(frames), i;
       for (i = 0; i < frames.length; i++) if (frames[i] && KE_HAS(rangedOffsets, frames[i].offset)) offsets[i] = rangedOffset(anim, frames[i].offset);
       return offsets;
     }
     // Those of the range names as one text, which changes when one moves.
     function offsetsKey(anim) {
-      var frames = anim._keyframes, offsets = resolvedOffsets(anim), key = '', i;
+      var frames = keyframesOf(anim), offsets = resolvedOffsets(anim), key = '', i;
       for (i = 0; i < frames.length; i++) if (frames[i] && KE_HAS(rangedOffsets, frames[i].offset)) key += offsets[i] + ',';
       return key;
     }
@@ -707,12 +707,12 @@
       anim._rangeSample = null;
       if (!isProgress(anim)) return;
       rangeRefresh(anim);
-      anim._retime();
+      retimeAnim(anim);
     }
     // The timing an animation runs by.  On a progress timeline it fills the range: an auto duration shares it among the
     // iterations, written times are scaled to it; with no end or no iteration it has no length.
     function effectiveTiming(anim) {
-      var t = anim._timing, o, total, scale, length;
+      var t = timingOf(anim), o, total, scale, length;
       if (!isProgress(anim)) return t;
       rangeRefresh(anim);
       length = MATH_MAX(0, anim._re - anim._rs);
@@ -766,7 +766,7 @@
     }
     // The target keeps it instead of the lists, and it leaves the styles, which would hold the target.
     function park(anim) {
-      var target = anim._target, set = WEAK_MAP_GET(parkedAnims, target);
+      var target = targetOf(anim), set = WEAK_MAP_GET(parkedAnims, target);
       release(anim);
       if (!set) { set = new SAFE_SET(); WEAK_MAP_SET(parkedAnims, target, set); }
       SET_ADD(set, anim);
@@ -800,7 +800,7 @@
         // A frame, whose callback's checkpoint runs what the change queued.
         if (anim._state !== was) askFrame(anim);
       }
-      target = anim._target;
+      target = targetOf(anim);
       if (anim._parked === null) {
         // One still pending on a timeline with no time waits with its target, so that it goes with it.
         if ((anim._pending === 0 || now === null) && target !== null && !NODE_IS_CONNECTED(target)) park(anim);
@@ -814,7 +814,7 @@
         list = setValues(WEAK_MAP_GET(parkedAnims, targets[i]));
         for (j = 0; j < list.length; j++) {
           anim = list[j];
-          target = anim._target;
+          target = targetOf(anim);
           if (target !== targets[i] || NODE_IS_CONNECTED(target)) {
             SET_ADD(all, anim);
             follow(anim);
@@ -879,7 +879,7 @@
     // timeline is inactive the time is held, and a pending play or pause stays.
     function finishProgress(anim) {
       var rate = rateOf(anim), now, end;
-      if (rate === 0 || (rate > 0 && !isFinite(anim._total()))) throw new DOMException('The animation has no end to finish at', 'InvalidStateError');
+      if (rate === 0 || (rate > 0 && !isFinite(animTotal(anim)))) throw new DOMException('The animation has no end to finish at', 'InvalidStateError');
       takeRate(anim);
       end = endOf(anim);
       now = timeNow(anim);
@@ -902,7 +902,7 @@
     // The playback rate on a progress timeline keeps the start time, not the current time; when the direction turns it is taken
     // from the other end, which keeps an aligned one on the range.
     function setProgressRate(anim, rate) {
-      var was = anim._rate, total = anim._total();
+      var was = anim._rate, total = animTotal(anim);
       anim._pendingRate = null;
       anim._rate = rate;
       // Mirrored in the range: an aligned start goes to its other end.
@@ -921,13 +921,13 @@
       if (scroll && anim._effect) checkProgressTiming(null, anim._effect._timing);
       if (anim._state === 'idle') { anim._timeline = next; return; }
       time = currentOf(anim);
-      length = anim._total();
+      length = animTotal(anim);
       takeRate(anim);
       release(anim);
       if (anim._timer) CLEAR_TIMEOUT(anim._timer);
       anim._timer = 0;
       anim._timeline = next;
-      if (time !== null && (from || scroll)) time = length > 0 ? time / length * anim._total() : 0;
+      if (time !== null && (from || scroll)) time = length > 0 ? time / length * animTotal(anim) : 0;
       held = anim._state !== 'running' || (!scroll && anim._hold !== null);
       anim._auto = false;
       if (held) {
@@ -949,7 +949,7 @@
       if (anim._replace !== 'removed') SET_ADD(all, anim);
       follow(anim);
       keepRelevant(anim);
-      anim._arm();
+      armAnim(anim);
       if (scroll || anim._pending !== 0) askFrame(anim);
       nativeSync(anim);
     }
@@ -1089,65 +1089,8 @@
         PROMISE_THEN(this._finished.promise, undefined, function () {});
         setEffect(this, effect === undefined ? null : effect);
       }
-      get _target() { return this._effect ? this._effect._target : null; }
-      get _keyframes() { return this._effect ? this._effect._keyframes : []; }
-      get _timing() { return this._effect ? this._effect._timing : NO_TIMING; }
-      get _composite() { return this._effect ? this._effect._composite : 'replace'; }
       get effect() { return this._cssKind >= 0 ? cssAnimEffect(this) : this._effect; }
       set effect(e) { if (!(this._cssKind >= 0)) setEffect(this, e); }
-      // The animation's end moved (its timing or effect changed): a finished one runs again if time is left, and the end of one that is on is set anew.
-      _retime() {
-        if (isProgress(this)) {
-          updateFinished(this, false);
-          nativeSync(this);
-          return;
-        }
-        if (this._state === 'finished') {
-          if (!pastEnd(this, this._hold)) runAgain(this);
-          else this._hold = endOf(this);
-        }
-        keepRelevant(this);
-        this._arm();
-        nativeSync(this);
-      }
-      _total() {
-        var t = effectiveTiming(this), d = t.duration === 'auto' ? 0 : +t.duration;
-        return t.delay + d * t.iterations + t.endDelay;
-      }
-      _arm() {
-        var self = this, left, time;
-        if (this._timer) CLEAR_TIMEOUT(this._timer);
-        this._timer = 0;
-        // A progress timeline ends by scrolling, which its samples see.
-        if (this._state !== 'running' || this._hold !== null || this._pending !== 0 || isProgress(this)) return;
-        time = currentOf(this);
-        if (time === null) return;
-        left = pastEnd(this, time) ? 0 : (endOf(this) - time) / this._rate;
-        if (!isFinite(left)) return;
-        this._timer = SET_PAGE_TIMEOUT(function () {
-          var target = self._target;
-          if (self._state === 'running' && target !== null && effectPseudo(self) === null && !self._pseudo)
-            SET_TIMEOUT(function () { settleTarget(target); }, 0);
-          self._finish();
-        }, Math.max(0, left));
-      }
-      // Holds the end, or the time a script set past it (the finish event of that one comes later, as after a seek).
-      _finish(sought) {
-        var self = this, time;
-        if (this._state === 'finished' || this._state === 'idle') return;
-        this._state = 'finished';
-        this._hold = sought === undefined ? endOf(this) : sought;
-        if (this._timer) CLEAR_TIMEOUT(this._timer);
-        this._timer = 0;
-        this._told = this._finished;
-        this._finished.resolve(this);
-        // The page's styles show the end before a listener reads them.
-        nativeShow(this);
-        time = currentOf(this);
-        if (sought === undefined) firePlayback(this, 'finish', time);
-        else SET_TIMEOUT(function () { if (self._state === 'finished') firePlayback(self, 'finish', time); }, 0);
-        finishedRelevance(this);
-      }
       get playState() {
         if (!(this._cssKind >= 0)) return this._state;
         cssAnimToldRun();
@@ -1188,7 +1131,7 @@
           this._start = null;
           this._state = 'paused';
           if (this._pending !== 0) settlePending(this);
-          this._arm();
+          armAnim(this);
           nativeSync(this);
           return;
         }
@@ -1214,7 +1157,7 @@
           }
         }
         if (this._pending !== 0) settlePending(this);
-        this._arm();
+        armAnim(this);
         nativeSync(this);
       }
       get currentTime() {
@@ -1235,7 +1178,7 @@
         else this._start = startAt(this, now, v);
         if (this._pending === 2) { takeRate(this); settlePending(this); }
         seekFinish(this);
-        this._arm();
+        armAnim(this);
         nativeSync(this);
       }
       // A CSS animation on a progress timeline takes a rate; any other one of the style's (and one of a view transition) runs at 1.
@@ -1266,7 +1209,7 @@
         if (this._state === 'paused') return;
         // An idle one is paused where it would start from, a finished one at the time it holds.
         if (this._state === 'idle') {
-          time = rateOf(this) >= 0 ? 0 : this._total();
+          time = rateOf(this) >= 0 ? 0 : animTotal(this);
           if (time === Infinity) throw new DOMException('The animation has no end to be paused at', 'InvalidStateError');
           // On an inactive progress timeline there is no time yet: the range gives it when it is active.
           this._auto = isProgress(this) && timeNow(this) === null;
@@ -1282,7 +1225,7 @@
         if (this._pending === 0) this._ready = deferred();
         this._pending = 2;
         this._state = 'paused';
-        this._arm();
+        armAnim(this);
         askFrame(this);
         nativeSync(this);
       }
@@ -1292,7 +1235,7 @@
         if (isProgress(this)) { finishProgress(this); return; }
         if (this._state === 'idle' || this._state === 'finished') return;
         rate = rateOf(this);
-        if (rate === 0 || (rate > 0 && !isFinite(this._total()))) throw new DOMException('The animation has no end to finish at', 'InvalidStateError');
+        if (rate === 0 || (rate > 0 && !isFinite(animTotal(this)))) throw new DOMException('The animation has no end to finish at', 'InvalidStateError');
         takeRate(this);
         now = timeNow(this);
         this._start = now === null ? null : startAt(this, now, endOf(this));
@@ -1300,7 +1243,7 @@
         this._auto = false;
         // The pending play or pause is done first: a finish listener may begin another.
         if (this._pending !== 0) settlePending(this);
-        this._finish();
+        finishAnim(this);
       }
       cancel() {
         if (this._cssKind >= 0) { cssAnimCancel(this); return; }
@@ -1363,7 +1306,7 @@
         if (this._pending === 0) {
           this._ready = deferred();
           this._pending = 1;
-          this._arm();
+          armAnim(this);
           askFrame(this);
         }
       }
@@ -1378,7 +1321,7 @@
         var target, computed, keys, values = [], style, before, i;
         if (this._cssKind >= 0) return;
         if (this._pseudo || effectPseudo(this) !== null) throw new DOMException('A pseudo-element has no style to set', 'NoModificationAllowedError');
-        target = this._target;
+        target = targetOf(this);
         if (target === null || !NODE_IS_CONNECTED(target) || !cssAnimDisplayed(target))
           throw new DOMException('The target is not rendered', 'InvalidStateError');
         style = target.style;
@@ -1394,6 +1337,68 @@
       }
     }
     tag(Animation, 'Animation');
+    // What runs inside an animation is in functions of their own: a script sees no member of Animation for it.
+    // What its effect gives it, or what one without an effect has.
+    function targetOf(anim) { return anim._effect ? anim._effect._target : null; }
+    function keyframesOf(anim) { return anim._effect ? anim._effect._keyframes : []; }
+    function timingOf(anim) { return anim._effect ? anim._effect._timing : NO_TIMING; }
+    function compositeOf(anim) { return anim._effect ? anim._effect._composite : 'replace'; }
+    // The animation's end moved (its timing or effect changed): a finished one runs again if time is left, and the end of one that is on is set anew.
+    function retimeAnim(anim) {
+      if (isProgress(anim)) {
+        updateFinished(anim, false);
+        nativeSync(anim);
+        return;
+      }
+      if (anim._state === 'finished') {
+        if (!pastEnd(anim, anim._hold)) runAgain(anim);
+        else anim._hold = endOf(anim);
+      }
+      keepRelevant(anim);
+      armAnim(anim);
+      nativeSync(anim);
+    }
+    // Where an animation's effect ends on its own time line, its delays counted.
+    function animTotal(anim) {
+      var t = effectiveTiming(anim), d = t.duration === 'auto' ? 0 : +t.duration;
+      return t.delay + d * t.iterations + t.endDelay;
+    }
+    // Sets anew the timer that ends a running animation.
+    function armAnim(anim) {
+      var left, time;
+      if (anim._timer) CLEAR_TIMEOUT(anim._timer);
+      anim._timer = 0;
+      // A progress timeline ends by scrolling, which its samples see.
+      if (anim._state !== 'running' || anim._hold !== null || anim._pending !== 0 || isProgress(anim)) return;
+      time = currentOf(anim);
+      if (time === null) return;
+      left = pastEnd(anim, time) ? 0 : (endOf(anim) - time) / anim._rate;
+      if (!isFinite(left)) return;
+      anim._timer = SET_PAGE_TIMEOUT(function () {
+        var target = targetOf(anim);
+        if (anim._state === 'running' && target !== null && effectPseudo(anim) === null && !anim._pseudo)
+          SET_TIMEOUT(function () { settleTarget(target); }, 0);
+        finishAnim(anim);
+      }, Math.max(0, left));
+    }
+    // Holds the end, or the time a script set past it (the finish event of that one comes later, as after a seek).
+    function finishAnim(anim, sought) {
+      var time;
+      if (anim._state === 'finished' || anim._state === 'idle') { vtFollow(anim); return; }
+      anim._state = 'finished';
+      anim._hold = sought === undefined ? endOf(anim) : sought;
+      if (anim._timer) CLEAR_TIMEOUT(anim._timer);
+      anim._timer = 0;
+      anim._told = anim._finished;
+      anim._finished.resolve(anim);
+      // The page's styles show the end before a listener reads them.
+      nativeShow(anim);
+      time = currentOf(anim);
+      if (sought === undefined) firePlayback(anim, 'finish', time);
+      else SET_TIMEOUT(function () { if (anim._state === 'finished') firePlayback(anim, 'finish', time); }, 0);
+      finishedRelevance(anim);
+      vtFollow(anim);
+    }
     // The time of an animation's timeline (null without one that runs).
     function timelineTimeOf(anim) {
       var tl = anim._timeline, percent;
@@ -1409,9 +1414,9 @@
     // The start time that gives an animation the current time at the timeline's time now (a rate of 0 keeps no time by it).
     function startAt(anim, now, time) { return anim._rate === 0 ? now : now - time / anim._rate; }
     // The time an animation finishes at: its end, or its beginning when it runs backwards.
-    function endOf(anim) { return anim._rate < 0 ? 0 : anim._total(); }
+    function endOf(anim) { return anim._rate < 0 ? 0 : animTotal(anim); }
     // Whether a current time is at or past the end the animation runs towards (a standing one reaches none).
-    function pastEnd(anim, time) { return anim._rate > 0 ? time >= anim._total() : anim._rate < 0 && time <= 0; }
+    function pastEnd(anim, time) { return anim._rate > 0 ? time >= animTotal(anim) : anim._rate < 0 && time <= 0; }
     // The playback rate an animation runs at once the change that waits is made.
     function rateOf(anim) { return anim._pendingRate === null ? anim._rate : anim._pendingRate; }
     // The waiting playback rate takes the place of the one in force (the caller keeps the current time across it).
@@ -1453,7 +1458,7 @@
         }
       }
       keepRelevant(anim);
-      anim._arm();
+      armAnim(anim);
       nativeSync(anim);
     }
     // A current time set at or past the end finishes a running animation at once: it holds the time set, not the end.
@@ -1466,11 +1471,11 @@
       takeRate(anim);
       anim._start = startAt(anim, now, time);
       if (anim._pending !== 0) settlePending(anim);
-      anim._finish(time);
+      finishAnim(anim, time);
     }
     // Whether an animation's effect is in force after its end (a finished animation that is not has no part in the page: it is not relevant).
     // One that runs backwards ends at its beginning, where the backwards fill holds.
-    function fillsAfter(anim) { var fill = anim._timing.fill; return fill === 'both' || fill === (anim._rate < 0 ? 'backwards' : 'forwards'); }
+    function fillsAfter(anim) { var fill = timingOf(anim).fill; return fill === 'both' || fill === (anim._rate < 0 ? 'backwards' : 'forwards'); }
     // The pseudo-element an animation's effect targets (null for the element itself).
     function effectPseudo(anim) { return anim._effect ? anim._effect._pseudo : null; }
     function isRelevant(anim) { var state = anim._state; return state === 'running' || state === 'paused' || (state === 'finished' && fillsAfter(anim)); }
@@ -1483,7 +1488,7 @@
     }
     // The names of the properties the keyframes of an animation give, as the keys of an object.
     function animatedNames(anim) {
-      var list = anim._keyframes, names = OBJECT_CREATE(null), i, j, keys, f;
+      var list = keyframesOf(anim), names = OBJECT_CREATE(null), i, j, keys, f;
       for (i = 0; i < list.length; i++) {
         f = list[i];
         if (f === null || typeof f !== 'object') continue;
@@ -1496,12 +1501,12 @@
     // when later ones of the same target (and pseudo-element), whose fill holds theirs and that replace what is under them, give all its properties.
     function removeReplaced(anim) {
       var pool = setValues(all), group = [], later = OBJECT_CREATE(null), gone = [], i, j, a, keys, covered;
-      if (anim._target === null) return;
+      if (targetOf(anim) === null) return;
       for (i = 0; i < pool.length; i++) {
         a = pool[i];
         // Only animations of the document's time are replaced.
-        if (a._state === 'finished' && !isProgress(a) && a._target === anim._target && effectPseudo(a) === effectPseudo(anim) && a._timeline === anim._timeline &&
-            a._composite === 'replace' && fillsAfter(a)) group[group.length] = a;
+        if (a._state === 'finished' && !isProgress(a) && targetOf(a) === targetOf(anim) && effectPseudo(a) === effectPseudo(anim) && a._timeline === anim._timeline &&
+            compositeOf(a) === 'replace' && fillsAfter(a)) group[group.length] = a;
       }
       for (i = group.length - 1; i >= 0; i--) {
         a = group[i];
@@ -1532,9 +1537,9 @@
       if (anim._state === 'running' && anim._pending === 0 && anim._hold === null && anim._pendingRate === null) return;
       time = currentOf(anim);
       if (rate >= 0) {
-        if (time === null || time < 0 || time >= anim._total()) seek = 0;
-      } else if (time === null || time <= 0 || time > anim._total()) {
-        seek = anim._total();
+        if (time === null || time < 0 || time >= animTotal(anim)) seek = 0;
+      } else if (time === null || time <= 0 || time > animTotal(anim)) {
+        seek = animTotal(anim);
         if (seek === Infinity) throw new DOMException('The animation has no end to play back from', 'InvalidStateError');
       }
       SET_ADD(all, anim);
@@ -1547,7 +1552,7 @@
       anim._pending = 1;
       anim._state = 'running';
       askFrame(anim);
-      anim._arm();
+      armAnim(anim);
       nativeSync(anim);
     }
     // The next frame ends the pending play or pause of an animation (at most one frame is asked for at a time).
@@ -1588,7 +1593,7 @@
         }
       }
       settlePending(anim);
-      anim._arm();
+      armAnim(anim);
       nativeShow(anim);
     }
     // The pending play or pause is done: the ready promise resolves.
@@ -1601,13 +1606,13 @@
       if (e && e._anim) setEffect(e._anim, null);
       anim._effect = e;
       if (e) e._anim = anim;
-      anim._retime();
+      retimeAnim(anim);
     }
     // The block of an @keyframes rule for an animation's keyframes, for the page's styles: a keyframe at each computed offset with the
     // properties it gives (by their CSS names), its easing and its composite.  A value that would end its declaration is left out.
     // A keyframe of a range name is written at its computed offset, past the ends too, and left out without one.
     function nativeKeyframes(anim) {
-      var frames = anim._keyframes, list = [], text = '', i, j, f, keys, k, v, offsets = resolvedOffsets(anim), named = false;
+      var frames = keyframesOf(anim), list = [], text = '', i, j, f, keys, k, v, offsets = resolvedOffsets(anim), named = false;
       for (i = 0; i < frames.length; i++) {
         f = frames[i] || {};
         if (KE_HAS(rangedOffsets, f.offset)) {
@@ -1641,7 +1646,7 @@
     // Tells the page's styles what an animation shows now: its keyframes, timing and time on its target while it is relevant (and not
     // replaced), else nothing.  The animations of a view transition's pseudo-elements show through their own way.
     function nativeSync(anim) {
-      var shown = anim._shownOn, target = anim._target, progress = isProgress(anim), current, t, d;
+      var shown = anim._shownOn, target = targetOf(anim), progress = isProgress(anim), current, t, d;
       if (typeof native.scriptAnimation !== 'function') return;
       if (shown !== null && shown !== target) native.scriptAnimation(shown, anim._nid);
       anim._shownOn = null;
@@ -1659,7 +1664,7 @@
       t = effectiveTiming(anim);
       d = t.duration === 'auto' ? 0 : +t.duration;
       native.scriptAnimation(target, anim._nid, nativeKeyframes(anim), d, +t.delay || 0, +t.iterations, NATIVE_DIRECTIONS[t.direction] || 0,
-        NATIVE_FILLS[t.fill] || 0, String(t.easing), NATIVE_COMPOSITES[anim._composite] || 0, current,
+        NATIVE_FILLS[t.fill] || 0, String(t.easing), NATIVE_COMPOSITES[compositeOf(anim)] || 0, current,
         anim._hold === null && anim._rate !== 0 && !progress ? 1 : 2, anim._rate);
       if (anim._effect !== null && anim._effect._named) anim._offsetsKey = offsetsKey(anim);
       anim._shownOn = target;
@@ -1674,7 +1679,7 @@
     // As nativeSync; in the frame's hook, one on a progress timeline that the styles have only writes its time, when it
     // changed (the keyframes and timing are not made again).
     function nativeShow(anim) {
-      var target = anim._target, current, edge;
+      var target = targetOf(anim), current, edge;
       // A keyframe of a range name moved with the subject or the scroller: the styles take the keyframes again.
       if (anim._effect !== null && anim._effect._named && offsetsKey(anim) !== anim._offsetsKey) anim._retimed = true;
       if (!sampling || anim._shownOn === null || anim._shownOn !== target || anim._parked !== null || anim._retimed || (current = currentOf(anim)) === null) {
@@ -2845,8 +2850,8 @@
       out = cssAnimationsList(self, subtree);
       for (i = 0; i < pool.length; i++) {
         a = pool[i];
-        if (!isRelevant(a) || a._target === null) continue;
-        if (subtree ? NODE_CONTAINS(self, a._target) : a._target === self && effectPseudo(a) === null) out[out.length] = a;
+        if (!isRelevant(a) || targetOf(a) === null) continue;
+        if (subtree ? NODE_CONTAINS(self, targetOf(a)) : targetOf(a) === self && effectPseudo(a) === null) out[out.length] = a;
       }
       return out;
     });
@@ -2855,7 +2860,7 @@
       var out = cssAnimationsList(root, true), pool = scriptPool(), i, a;
       for (i = 0; i < pool.length; i++) {
         a = pool[i];
-        if (isRelevant(a) && a._target && NODE_ROOT(a._target) === root) out[out.length] = a;
+        if (isRelevant(a) && targetOf(a) && NODE_ROOT(targetOf(a)) === root) out[out.length] = a;
       }
       return out;
     }
@@ -2876,7 +2881,7 @@
     // The keyframes of an animation for a property: [{ offset, value (null for the neutral keyframe), src }] in order.  A
     // range name's keyframe is left out where it has no computed offset.
     function propertyFrames(anim, camel) {
-      var frames = anim._keyframes, list = [], i, n = frames.length, offsets = resolvedOffsets(anim), named = false;
+      var frames = keyframesOf(anim), list = [], i, n = frames.length, offsets = resolvedOffsets(anim), named = false;
       for (i = 0; i < n; i++) {
         var f = frames[i] || {};
         if (KE_HAS(rangedOffsets, f.offset)) {
@@ -3048,7 +3053,12 @@
     // A script's animation made by its constructors, of a pseudo-element of the transition: it is shown as Element.animate's are.
     function vtClaim(anim) {
       var text = effectPseudo(anim), pseudo = text === null ? null : vtPseudoOf(text);
-      if (pseudo && anim._target === document.documentElement) hidden(anim, '_pseudo', pseudo);
+      if (pseudo && targetOf(anim) === document.documentElement) hidden(anim, '_pseudo', pseudo);
+    }
+    // After an animation was played, paused or ended, the pseudo-element it shows is claimed and written anew.
+    function vtFollow(anim) {
+      if (anim._pseudo === undefined && !anim._cssTarget) vtClaim(anim);
+      if (anim._pseudo) refreshPseudo(anim);
     }
     var plainAnimate = g.Element.prototype.animate;
     def(g.Element.prototype, 'animate', function animate(keyframes, options = undefined) {
@@ -3059,12 +3069,11 @@
       }
       return anim;
     });
-    ['play', 'pause', 'finish', 'cancel', 'reverse', '_finish'].forEach(function (name) {
+    ['play', 'pause', 'finish', 'cancel', 'reverse'].forEach(function (name) {
       var original = Animation.prototype[name];
       def(Animation.prototype, name, function () {
         var r = REFLECT_APPLY(original, this, arguments);
-        if (this._pseudo === undefined && !this._cssTarget) vtClaim(this);
-        if (this._pseudo) refreshPseudo(this);
+        vtFollow(this);
         return r;
       });
     });
@@ -3608,7 +3617,7 @@
       p = scriptProgress(anim, t, d, time);
       if (p === null) return null;
       p = ease(t.easing, p);
-      return framesValue(el, prop, frames, p, underlying, function (x) { return x; }, anim._composite || 'replace');
+      return framesValue(el, prop, frames, p, underlying, function (x) { return x; }, compositeOf(anim) || 'replace');
     }
     // Whether an @supports condition holds, as CSS.supports says it, which a page cannot replace.
     function conditionSupported(text) {
@@ -3838,7 +3847,7 @@
     }
     function scriptAnimated(el) {
       var found = false;
-      SET_FOR_EACH(all, function (x) { if (x._target === el && effectPseudo(x) === null) found = true; });
+      SET_FOR_EACH(all, function (x) { if (targetOf(x) === el && effectPseudo(x) === null) found = true; });
       return found;
     }
     function animatedValue(el, prop, unused, cs) {
@@ -3878,7 +3887,7 @@
       // The colors the page's styles give have the script's animations (their computed value is the engine's), and so has the engine's
       // value of a property it runs the transitions of, for the animations shown to it.
       if (SET_SIZE(all) !== 0 && !held && ENGINE_ANIMATED[prop] !== 1) {
-        SET_FOR_EACH(all, function (x) { if (x._target === el && effectPseudo(x) === null && !(engine && x._shownOn === el) && (x._state === 'running' || x._state === 'paused' || x._state === 'finished')) list.push(x); });
+        SET_FOR_EACH(all, function (x) { if (targetOf(x) === el && effectPseudo(x) === null && !(engine && x._shownOn === el) && (x._state === 'running' || x._state === 'paused' || x._state === 'finished')) list.push(x); });
         for (a = 0; a < list.length; a++) {
           v = scriptValue(list[a], el, prop, value);
           if (v !== null) value = v;

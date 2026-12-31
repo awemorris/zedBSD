@@ -273,6 +273,9 @@ static int frame_window_key(struct bind_window *window, struct wb_buffer *text, 
 static int frame_ancestor_urls(struct page *page, struct dom_element *element, struct wb_buffer *out);
 static int frame_window_origin(struct bind_window *window, struct wb_buffer *out);
 static int frame_ancestor_origins(struct page *page, struct dom_element *element, struct wb_buffer *out);
+static int frame_origin_of_site(const struct bind_origin *own, const struct net_url *own_url, const struct bind_origin *origin);
+static int frame_line_of_site(const struct bind_origin *own, const struct net_url *own_url, const char *line);
+static int frame_top_partition(const char *top, struct wb_buffer *out);
 static int frame_load_embedding(struct frame_load *load);
 static int frame_load_refuse(struct frame_load *load);
 static int frame_load_secure_above(struct page *page, struct dom_element *element, struct wb_buffer *above, const char **secure);
@@ -3738,6 +3741,215 @@ page_window_ancestor_origins(
 
 	/* Succeeded: out holds every embedding origin, or what there is of them. */
 	return whole ? 0 : ENOENT;
+}
+
+/*
+ * Writes the partition of a window's storage into out: "1" for a top-level window and one whose embedding documents
+ * are all of its site, else "3:" and the top-level document's site ("3:file://" for a local file).  A window of an
+ * opaque origin writes nothing: no other window has its origin.  When another site's document embeds it and the
+ * top-level one has no site of its own to name (an opaque origin, or one of another agent told only as "null"), *opaque
+ * is 1 and nothing is written.  A way up that is cut is not taken for the top: ENOENT.  Else 0 or ENOMEM; out is empty
+ * on failure.
+ */
+int
+page_window_partition(
+	struct page *page,
+	struct bind_window *window,
+	struct wb_buffer *out,
+	int *opaque)
+{
+	const struct bind_origin *own;
+	const struct bind_origin *origin;
+	const struct bind_origin *top;
+	struct bind_window *current;
+	struct net_url own_url;
+	struct wb_buffer line;
+	const char *start;
+	const char *end;
+	const char *stop;
+	unsigned depth;
+	int whole;
+	int other;
+	int same;
+	int error;
+
+	/* Starts with nothing written. */
+	wb_buffer_clear(out);
+	*opaque = 0;
+
+	/* A window of an opaque origin is alone whatever embeds it. */
+	own = bind_window_origin(window);
+	if (own->kind == BIND_ORIGIN_OPAQUE)
+		return 0;
+
+	/* A web origin's site is compared through its URL. */
+	memset(&own_url, 0, sizeof(own_url));
+	wb_buffer_init(&line);
+	if (own->kind == BIND_ORIGIN_TUPLE) {
+		error = net_url_parse(own->text, strlen(own->text), NULL, &own_url);
+		if (error != 0)
+			goto done;
+	}
+
+	/* Walks as far up as the windows do, noting a document of another site and the last one reached. */
+	current = window;
+	top = own;
+	whole = 0;
+	other = 0;
+	for (depth = 0; depth <= 64U; depth++) {
+		if (current == NULL || current->detached || current->document == NULL)
+			break;
+		origin = bind_window_origin(current);
+		same = frame_origin_of_site(own, &own_url, origin);
+		if (!same)
+			other = 1;
+		top = origin;
+
+		/* The page's own window ends the windows of this agent; one in a frame of another agent must have been told what embeds it. */
+		if (current->frame == NULL) {
+			if (!current->remote_framed || page->embedder_origins.length != 0)
+				whole = 1;
+			break;
+		}
+		current = current->frame->node.document->view;
+	}
+
+	/* A cut way up tells neither the sites nor the top. */
+	if (!whole) {
+		error = ENOENT;
+		goto done;
+	}
+
+	/* The documents of other agents are further up, told only by their origins' text, a line each, the top's last. */
+	error = 0;
+	start = (const char *)page->embedder_origins.data;
+	end = start;
+	if (page->embedder_origins.length != 0)
+		end = start + page->embedder_origins.length;
+	while (start < end) {
+		stop = memchr(start, '\n', (size_t)(end - start));
+		if (stop == NULL)
+			stop = end;
+		wb_buffer_clear(&line);
+		error = wb_buffer_append(&line, start, (size_t)(stop - start));
+		if (error != 0)
+			goto done;
+		same = frame_line_of_site(own, &own_url, wb_buffer_string(&line));
+		if (!same)
+			other = 1;
+		start = stop;
+		if (start < end)
+			start++;
+	}
+
+	/* Every embedding document is of the window's site: it is not partitioned. */
+	if (!other) {
+		error = wb_buffer_append_string(out, "1");
+		goto done;
+	}
+
+	/* The top is the last line of another agent's documents; "null" there is a local file or an opaque origin, which cannot be told apart. */
+	if (page->embedder_origins.length != 0) {
+		same = strcmp(wb_buffer_string(&line), "null");
+		if (same == 0)
+			*opaque = 1;
+		else
+			error = frame_top_partition(wb_buffer_string(&line), out);
+		goto done;
+	}
+
+	/* The top is a window of this agent. */
+	if (top->kind == BIND_ORIGIN_OPAQUE)
+		*opaque = 1;
+	else if (top->kind == BIND_ORIGIN_FILE)
+		error = wb_buffer_append_string(out, "3:file://");
+	else
+		error = frame_top_partition(top->text, out);
+
+done:
+	/* Nothing half written is left behind. */
+	if (error != 0)
+		wb_buffer_clear(out);
+	wb_buffer_release(&line);
+	net_url_release(&own_url);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: out holds the partition, or *opaque says it has no name. */
+	return 0;
+}
+
+/* Tells whether a window's origin is of the site of own (own_url: a web origin's URL): local files are of one site, an opaque origin of none. */
+static int
+frame_origin_of_site(
+	const struct bind_origin *own,
+	const struct net_url *own_url,
+	const struct bind_origin *origin)
+{
+	int same;
+
+	/* An opaque origin is of no site, not even of itself seen from below. */
+	if (origin->kind == BIND_ORIGIN_OPAQUE)
+		return 0;
+
+	/* Local files are of the files' site alone. */
+	if (own->kind == BIND_ORIGIN_FILE) {
+		if (origin->kind != BIND_ORIGIN_FILE)
+			return 0;
+		return 1;
+	}
+	if (origin->kind != BIND_ORIGIN_TUPLE)
+		return 0;
+
+	/* Two web origins. */
+	same = net_site_same(origin->text, own_url);
+	return same;
+}
+
+/*
+ * Tells whether the origin a document of another agent was told as is of the site of own.  "null" (a local file or an
+ * opaque origin) is taken for another site, so that nothing of another site is ever shared.
+ */
+static int
+frame_line_of_site(
+	const struct bind_origin *own,
+	const struct net_url *own_url,
+	const char *line)
+{
+	int same;
+
+	/* A local file's window has no site in common with a web origin, and another agent's local file cannot be told. */
+	if (own->kind != BIND_ORIGIN_TUPLE)
+		return 0;
+
+	/* Two web origins ("null" parses as no URL, of no site). */
+	same = net_site_same(line, own_url);
+	return same;
+}
+
+/* Writes the partition that names a top-level web origin's site. */
+static int
+frame_top_partition(
+	const char *top,
+	struct wb_buffer *out)
+{
+	struct net_url url;
+	int error;
+
+	/* The origin's URL gives its site. */
+	memset(&url, 0, sizeof(url));
+	error = net_url_parse(top, strlen(top), NULL, &url);
+	if (error != 0)
+		return error;
+	error = wb_buffer_append_string(out, "3:");
+	if (error == 0)
+		error = net_site_text(&url, out);
+	net_url_release(&url);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the site is named. */
+	return 0;
 }
 
 /*

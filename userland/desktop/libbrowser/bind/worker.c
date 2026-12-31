@@ -37,7 +37,11 @@
  *   true when it ran, null when it could not be read or threw an error that
  *   is hidden from the worker.
  * - workerHooks(hooks): the prelude's functions scope(end, name, module),
- *   open() and error(message, filename, lineno, colno) of a worker's window.
+ *   worklet(end), open() and error(message, filename, lineno, colno) of a
+ *   worker's window.
+ *
+ * An audio worklet is a worker too (bind_worker_start_worklet); the natives
+ * of its global are audio-worklet.c's.
  */
 
 #include "bind/internal.h"
@@ -108,6 +112,10 @@ bind_worker_natives(
 		if (status == 0)
 			status = js_builtin_value(realm, vm_object_of(natives_value), worker_natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
 	}
+
+	/* An audio worklet's natives too, as a worker's global may be made into one. */
+	if (status == 0)
+		status = bind_audio_worklet_natives(realm, vm_object_of(natives_value));
 
 	/* Gives the slots back. */
 	vm_pin_leave(realm->heap, mark);
@@ -219,6 +227,47 @@ bind_worker_scope(
 	arguments[1] = vm_value_cell(string);
 	status = worker_call(window, "scope", arguments, 3U, 1, NULL);
 	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/* Calls one of the hooks the worker's prelude gave, reporting its exception. */
+int
+bind_worker_hook(
+	struct bind_window *window,
+	const char *name,
+	const vm_value *args,
+	unsigned count)
+{
+	int status;
+
+	status = worker_call(window, name, args, count, 1, NULL);
+	return status;
+}
+
+/*
+ * Gives a worker of the window the audio worklet of a seat: it has no script of
+ * its own, loads its modules under the window's policies and origin, and reads
+ * its URLs against url.  *started says whether it was taken.
+ */
+int
+bind_worker_start_worklet(
+	struct bind_window *window,
+	uint64_t number,
+	struct webaudio_seat *seat,
+	const char *url,
+	int *started)
+{
+	struct bind_worker_script script;
+	int status;
+
+	/* What the worker is told of: the seat, and no script. */
+	memset(&script, 0, sizeof(script));
+	script.url = url;
+	script.name = "";
+	script.mime = "";
+	script.credentials = BIND_CREDENTIALS_SAME_ORIGIN;
+	script.audio = seat;
+	status = worker_start_bytes(window, number, &script, started);
+	return status;
 }
 
 /* A worker's script as UTF-16 units, without a byte order mark. */
@@ -579,9 +628,12 @@ worker_start_bytes(
 	if (window->host.worker == NULL || window->host.worker->start == NULL)
 		return 0;
 
-	/* A blob: URL, which no request was made for, is asked of the policies here (the others are asked by the request). */
+	/*
+	 * A blob: URL, which no request was made for, is asked of the policies here (the others are asked by the request).
+	 * An audio worklet's URL is its page's, which is no script.
+	 */
 	differs = strncmp(script->url, "blob:", 5U);
-	if (differs == 0) {
+	if (differs == 0 && script->audio == NULL) {
 		memset(&check, 0, sizeof(check));
 		check.kind = BIND_CSP_WORKER;
 		check.url = script->url;
@@ -596,11 +648,11 @@ worker_start_bytes(
 
 	/*
 	 * A script with no response of its own is under its maker's policies, and another under its response's headers.
-	 * A module's static imports are asked of its maker's policies either way.
+	 * A module's static imports are asked of its maker's policies either way, and an audio worklet's modules all are.
 	 */
 	wb_buffer_init(&policies);
 	inherits = bind_csp_url_inherits(script->url);
-	if ((inherits || script->module) && window->csp_count != 0) {
+	if ((inherits || script->module || script->audio != NULL) && window->csp_count != 0) {
 		error = bind_csp_carry(window, &policies);
 		if (error != 0) {
 			wb_buffer_release(&policies);

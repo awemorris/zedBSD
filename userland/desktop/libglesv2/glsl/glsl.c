@@ -23,7 +23,7 @@
  */
 static const unsigned glsl_gl_primitives[8] = { 0U, 0x0000U, 0x0001U, 0x000AU, 0x0004U, 0x000CU, 0x0003U, 0x0005U };
 
-static struct glsl_shader *glsl_compile_mode(unsigned stage, const char *source, unsigned default_version, unsigned features, unsigned webgl, unsigned extensions, char **log);
+static struct glsl_shader *glsl_compile_mode(unsigned stage, const char *source, unsigned default_version, unsigned features, unsigned webgl, unsigned extensions, unsigned draw_buffers, char **log);
 static void glsl_give_log(struct glsl_shader *shader, char **log);
 static void glsl_stand_in_structs(struct glsl_text *text, jmp_buf *failure, const struct glsl_type *type, const struct glsl_type **declared, unsigned *count);
 static void glsl_stand_in_variable(struct glsl_text *text, jmp_buf *failure, const struct glsl_type *type, const char *name);
@@ -67,7 +67,7 @@ glsl_compile_features(
 	struct glsl_shader *shader;
 
 	/* The compile of a shader that is not a web page's. */
-	shader = glsl_compile_mode(stage, source, default_version, features, 0U, 0U, log);
+	shader = glsl_compile_mode(stage, source, default_version, features, 0U, 0U, 1U, log);
 
 	/* Succeeded: the shader, or NULL with the log. */
 	return shader;
@@ -84,6 +84,7 @@ glsl_compile_webgl(
 	const char *source,
 	unsigned webgl,
 	unsigned extensions,
+	unsigned draw_buffers,
 	char **log)
 {
 	struct glsl_shader *shader;
@@ -95,7 +96,7 @@ glsl_compile_webgl(
 	/* A version that is not WebGL's is refused, not taken for a shader of no web page. */
 	if (webgl == 0U)
 		webgl = ~0U;
-	shader = glsl_compile_mode(stage, source, version, 0U, webgl, extensions, log);
+	shader = glsl_compile_mode(stage, source, version, 0U, webgl, extensions, draw_buffers, log);
 
 	/* Succeeded: the shader, or NULL with the log. */
 	return shader;
@@ -110,6 +111,7 @@ glsl_compile_mode(
 	unsigned features,
 	unsigned webgl,
 	unsigned extensions,
+	unsigned draw_buffers,
 	char **log)
 {
 	struct glsl_shader *volatile shader;
@@ -125,7 +127,15 @@ glsl_compile_mode(
 	shader->stage = stage;
 	shader->features = features & GLSL_FEATURES_ALL;
 	shader->webgl = webgl;
-	shader->webgl_extensions = extensions & GLSL_WEBGL_STANDARD_DERIVATIVES;
+	shader->webgl_extensions = extensions & GLSL_WEBGL_EXTENSIONS_ALL;
+
+	/* The draw buffers a web page's shader of the extension sees; one for every other shader. */
+	shader->draw_buffers = 1U;
+	if (webgl == 1U &&
+	    (shader->webgl_extensions & GLSL_WEBGL_DRAW_BUFFERS) != 0U &&
+	    draw_buffers > 1U &&
+	    draw_buffers <= GLSL_WEBGL_MAX_DRAW_BUFFERS)
+		shader->draw_buffers = draw_buffers;
 
 	/*
 	 * Out of memory and fatal errors come back here.  setjmp is the whole

@@ -1979,6 +1979,15 @@ view it makes or gives back.  A page's request to close its window
 (`close_window`) closes its tab as the person would, once the loop walks no
 list.
 
+The views of an instance that run their own threads share a registry of their
+top-level windows (`view/opener.c`): a window is a number, and the pages of
+one see another (`window.open`, `window.opener`) as an object made of that
+number.  Messages and navigations wait in the receiver's row and are carried
+out by its script thread; `window.close` asks the program.  A document's
+cross-origin opener policy gives its window a new number, apart from the
+others.  `BROWSER_POPUP_OPENER=0` keeps the pages of a view from reaching any
+other window.
+
 ## The Browser App's library
 
 The Browser App records the pages visited and shows them in a window of its
