@@ -410,9 +410,8 @@ scroll_locked(
 	uint16_t blank;
 	uint16_t value;
 
-	/* Keeps the attribute of the current cursor cell for the new row. */
-	blank = (uint16_t)((text_cells[text_cursor_row * text_columns] &
-	    0xff00U) | (uint16_t)' ');
+	/* The new row is plain paper, whatever colours the rows above have. */
+	blank = (uint16_t)((DRV_PCAT_TEXT_ATTRIB_NORMAL << 8) | (uint16_t)' ');
 
 	if (text_surface == TEXT_SURFACE_VGA_TEXT) {
 		/* Shifts the stored rows up by one, drawing the cells that changed. */

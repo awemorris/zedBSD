@@ -82,6 +82,7 @@ run snapshot x1
 run snapshot x2
 run snapshot vga
 run snapshot quiet
+run colour
 run vga
 
 if [ "$status" = 0 ]; then
