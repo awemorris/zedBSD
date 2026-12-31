@@ -10,9 +10,9 @@
  * value: a constant where the check worked its value out, and otherwise the
  * instructions that compute it, the operands left to right.
  *
- * So far: names of values, parts of vectors and structures, vectors and
- * structures put together without conversion, the arithmetic of numbers and
- * the negation of a number.
+ * So far: names of values, reads of memory, parts of vectors, structures and
+ * arrays, vectors and structures put together without conversion, the
+ * arithmetic of numbers and the negation of a number.
  */
 
 #include "wgsl/emit-internal.h"
@@ -37,6 +37,9 @@ static uint32_t expression_access(struct wgsl_emitter *emitter, uint32_t node);
 static uint32_t expression_member(struct wgsl_emitter *emitter, uint32_t node, uint32_t base_type, uint32_t base);
 static uint32_t expression_swizzle(struct wgsl_emitter *emitter, uint32_t node, uint32_t base);
 static uint32_t expression_index(struct wgsl_emitter *emitter, uint32_t node);
+static uint32_t expression_element(struct wgsl_emitter *emitter, uint32_t node, uint32_t base_type, uint32_t count);
+static uint32_t expression_kept(struct wgsl_emitter *emitter, uint32_t base_node, uint32_t base_type);
+static uint32_t expression_load(struct wgsl_emitter *emitter, uint32_t node);
 static uint32_t expression_call(struct wgsl_emitter *emitter, uint32_t node);
 static uint32_t expression_vector(struct wgsl_emitter *emitter, uint32_t node, uint32_t type);
 static uint32_t expression_structure(struct wgsl_emitter *emitter, uint32_t node, uint32_t type);
@@ -54,6 +57,7 @@ wgsl_emit_value(
 	uint32_t node)
 {
 	const struct wgsl_node *expression;
+	const struct wgsl_type *found;
 	uint32_t number;
 	uint32_t id;
 
@@ -64,6 +68,16 @@ wgsl_emit_value(
 	number = emitter->checked->node_constants[node];
 	if (number != 0U) {
 		id = expression_constant(emitter, number);
+		wgsl_emit_leave(emitter);
+		return id;
+	}
+
+	/* A reference that its parent takes as a value is read from memory. */
+	found = wgsl_type_at(&emitter->checked->types, emitter->checked->node_types[node]);
+	if (found->kind == WGSL_TYPE_REFERENCE) {
+		if (emitter->checked->node_uses[node] == 0U)
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		id = expression_load(emitter, node);
 		wgsl_emit_leave(emitter);
 		return id;
 	}
@@ -213,10 +227,16 @@ expression_access(
 	uint32_t base;
 	uint32_t id;
 
-	/* The whole the part is taken from. */
+	/* The whole the part is taken from: several letters of a pointer read the vector it points at. */
 	operand = emitter->tree->nodes[node].a;
-	base_type = expression_type(emitter, operand);
-	base = wgsl_emit_value(emitter, operand);
+	found = wgsl_type_at(&emitter->checked->types, emitter->checked->node_types[operand]);
+	if (found->kind == WGSL_TYPE_POINTER) {
+		base_type = found->element;
+		base = expression_load(emitter, operand);
+	} else {
+		base_type = expression_type(emitter, operand);
+		base = wgsl_emit_value(emitter, operand);
+	}
 
 	/* A structure's member, or a vector's components. */
 	found = wgsl_type_at(&emitter->checked->types, base_type);
@@ -317,13 +337,18 @@ expression_swizzle(
 	return id;
 }
 
-/* The component of a vector's value at a constant index. */
+/*
+ * An element of a value: a component of a vector, a column of a matrix or an
+ * element of an array.  A constant index takes it out; another one is held
+ * below the count and reads a variable the value is put in.
+ */
 static uint32_t
 expression_index(
 	struct wgsl_emitter *emitter,
 	uint32_t node)
 {
 	const struct wgsl_node *expression;
+	const struct wgsl_type *found;
 	union wgsl_slot slot;
 	uint32_t operands[2];
 	uint32_t base_type;
@@ -333,23 +358,134 @@ expression_index(
 	uint32_t type_id;
 	uint32_t id;
 
-	/* Only the components of a vector at constant indexes are translated so far. */
+	/* What is indexed, and how many parts it has. */
 	expression = &emitter->tree->nodes[node];
 	base_type = expression_type(emitter, expression->a);
-	count = expression_count(emitter, base_type);
-	number = emitter->checked->node_constants[expression->b];
-	if (count == 0U || number == 0U)
+	found = wgsl_type_at(&emitter->checked->types, base_type);
+	count = found->count;
+	if (found->kind == WGSL_TYPE_ARRAY && found->detail != WGSL_COUNT_FIXED)
 		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
-	slot = wgsl_value_slot(&emitter->checked->values, number, 0U);
+	if (found->kind != WGSL_TYPE_ARRAY && found->kind != WGSL_TYPE_VECTOR && found->kind != WGSL_TYPE_MATRIX)
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
 
-	/* The vector, then the component out of it. */
+	/* An index that is no constant goes through a variable. */
+	number = emitter->checked->node_constants[expression->b];
+	if (number == 0U || emitter->checked->node_stages[expression->b] != WGSL_STAGE_CONST) {
+		id = expression_element(emitter, node, base_type, count);
+		return id;
+	}
+
+	/* The value, then the part out of it. */
+	slot = wgsl_value_slot(&emitter->checked->values, number, 0U);
 	operands[0] = wgsl_emit_value(emitter, expression->a);
 	operands[1] = (uint32_t)slot.integer;
 	type = expression_type(emitter, node);
 	type_id = wgsl_emit_type(emitter, type, WGSL_FORM_VALUE);
 	id = wgsl_emit_op(emitter, SPV_OP_COMPOSITE_EXTRACT, type_id, operands, 2U);
 
-	/* Succeeded: the component. */
+	/* Succeeded: the part. */
+	return id;
+}
+
+/* The part of a value at an index that is no constant, read through the variable the value is kept in. */
+static uint32_t
+expression_element(
+	struct wgsl_emitter *emitter,
+	uint32_t node,
+	uint32_t base_type,
+	uint32_t count)
+{
+	const struct wgsl_node *expression;
+	struct wgsl_step step;
+	uint32_t operands[2];
+	uint32_t variable;
+	uint32_t type;
+	uint32_t type_id;
+	uint32_t pointer;
+	uint32_t id;
+
+	/* The value in a variable, then the index, held below the count. */
+	expression = &emitter->tree->nodes[node];
+	variable = expression_kept(emitter, expression->a, base_type);
+	step = wgsl_emit_index(emitter, expression->b, 0U, count);
+	if (step.id == 0U)
+		step.id = wgsl_emit_uint(emitter, step.constant);
+
+	/* The access chain to the part, then its load. */
+	type = expression_type(emitter, node);
+	type_id = wgsl_emit_type(emitter, type, WGSL_FORM_VALUE);
+	pointer = wgsl_emit_pointer_type(emitter, SPV_STORAGE_FUNCTION, type_id);
+	operands[0] = variable;
+	operands[1] = step.id;
+	pointer = wgsl_emit_op(emitter, SPV_OP_ACCESS_CHAIN, pointer, operands, 2U);
+	id = wgsl_emit_op(emitter, SPV_OP_LOAD, type_id, &pointer, 1U);
+
+	/* Succeeded: the part. */
+	return id;
+}
+
+/*
+ * The variable a value that is indexed is in: one for each constant value,
+ * which starts with it and is never written, and else a new one that the value
+ * is written into here.
+ */
+static uint32_t
+expression_kept(
+	struct wgsl_emitter *emitter,
+	uint32_t base_node,
+	uint32_t base_type)
+{
+	uint32_t operands[2];
+	uint32_t number;
+	uint32_t type_id;
+	uint32_t variable;
+	uint32_t constant;
+	uint32_t value;
+	size_t values;
+
+	/* A constant value's variable is made once. */
+	number = emitter->checked->node_constants[base_node];
+	type_id = wgsl_emit_type(emitter, base_type, WGSL_FORM_VALUE);
+	if (number != 0U) {
+		if (emitter->constant_locals == NULL) {
+			values = emitter->checked->values.values.count + 1U;
+			emitter->constant_locals = glsl_alloc(&emitter->arena, values * sizeof(*emitter->constant_locals));
+		}
+		variable = emitter->constant_locals[number];
+		if (variable == 0U) {
+			constant = expression_constant(emitter, number);
+			variable = wgsl_emit_local(emitter, type_id, constant);
+			emitter->constant_locals[number] = variable;
+		}
+		return variable;
+	}
+
+	/* A value computed here is written into a variable of its own. */
+	value = wgsl_emit_value(emitter, base_node);
+	variable = wgsl_emit_local(emitter, type_id, 0U);
+	operands[0] = variable;
+	operands[1] = value;
+	wgsl_emit_void(emitter, SPV_OP_STORE, operands, 2U);
+
+	/* Succeeded: the variable. */
+	return variable;
+}
+
+/* The value of a reference, or of what a pointer points at, read from memory. */
+static uint32_t
+expression_load(
+	struct wgsl_emitter *emitter,
+	uint32_t node)
+{
+	struct wgsl_path *path;
+	uint32_t id;
+
+	/* The way into the memory, then the load at its end. */
+	path = glsl_alloc(&emitter->arena, sizeof(*path));
+	wgsl_emit_path(emitter, node, path);
+	id = wgsl_emit_load(emitter, path);
+
+	/* Succeeded: the value. */
 	return id;
 }
 

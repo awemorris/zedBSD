@@ -326,6 +326,9 @@ emit_translate(
 	/* What is known about each node and type. */
 	emit_tables(emitter);
 
+	/* The buffers, which the statements name. */
+	wgsl_emit_resources(emitter);
+
 	/* The function main, its inputs, its statements and its outputs. */
 	emit_main(emitter);
 

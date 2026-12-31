@@ -9,9 +9,10 @@
  * The statements of a translated shader, written in order into the current
  * block.
  *
- * So far: blocks, let, const and const_assert, the discarding assignment and a
- * return.  Nothing here forks, so a return ends the function and the
- * statements after it are never run.
+ * So far: blocks, let (a value or a pointer), const and const_assert, the
+ * discarding assignment, the assignment to memory and a return.  Nothing here
+ * forks, so a return ends the function and the statements after it are never
+ * run.
  */
 
 #include "wgsl/emit-internal.h"
@@ -20,6 +21,8 @@
 
 static void statement_one(struct wgsl_emitter *emitter, uint32_t node);
 static void statement_let(struct wgsl_emitter *emitter, uint32_t node);
+static void statement_pointer(struct wgsl_emitter *emitter, uint32_t node);
+static int statement_is_pointer(const struct wgsl_emitter *emitter, uint32_t type);
 static void statement_assign(struct wgsl_emitter *emitter, uint32_t node);
 static void statement_return(struct wgsl_emitter *emitter, uint32_t node);
 
@@ -72,42 +75,104 @@ statement_one(
 	}
 }
 
-/* A let is the value of its expression; a pointer is not translated yet. */
+/* A let is the value of its expression, or for a pointer the way it points. */
 static void
 statement_let(
 	struct wgsl_emitter *emitter,
 	uint32_t node)
 {
-	const struct wgsl_type *found;
 	uint32_t type;
+	int pointer;
 
 	/* A pointer let names a piece of memory. */
 	type = emitter->checked->node_types[node];
-	found = wgsl_type_at(&emitter->checked->types, type);
-	if (found->kind == WGSL_TYPE_POINTER)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+	pointer = statement_is_pointer(emitter, type);
+	if (pointer != 0) {
+		statement_pointer(emitter, node);
+		return;
+	}
 
 	/* The value's id stands for the name. */
 	emitter->values[node] = wgsl_emit_value(emitter, emitter->tree->nodes[node].c);
 }
 
-/* "_ = e" works out e and keeps nothing; other assignments write memory, which comes later. */
+/* The path of a pointer let is worked out where the let stands, its indexes evaluated once. */
+static void
+statement_pointer(
+	struct wgsl_emitter *emitter,
+	uint32_t node)
+{
+	struct wgsl_path *path;
+
+	/* One path for each let, written again when the let is met again. */
+	path = emitter->paths[node];
+	if (path == NULL) {
+		path = glsl_alloc(&emitter->arena, sizeof(*path));
+		emitter->paths[node] = path;
+	}
+	wgsl_emit_path(emitter, emitter->tree->nodes[node].c, path);
+}
+
+/* Whether a type is a pointer's. */
+static int
+statement_is_pointer(
+	const struct wgsl_emitter *emitter,
+	uint32_t type)
+{
+	const struct wgsl_type *found;
+
+	/* Only its kind says. */
+	found = wgsl_type_at(&emitter->checked->types, type);
+	if (found->kind == WGSL_TYPE_POINTER)
+		return 1;
+
+	/* Succeeded: it is a value's. */
+	return 0;
+}
+
+/*
+ * "_ = e" works out e and keeps nothing.  "a = e" makes the way into the left
+ * side, then works out the right side, then writes it; the compound
+ * assignments come later.
+ */
 static void
 statement_assign(
 	struct wgsl_emitter *emitter,
 	uint32_t node)
 {
 	const struct wgsl_node *statement;
+	struct wgsl_path *path;
+	uint32_t type;
+	uint32_t value;
+	int pointer;
 
-	/* Only the discarding assignment is translated so far. */
+	/* A discarded pointer has its indexes evaluated, and nothing to keep. */
 	statement = &emitter->tree->nodes[node];
-	if (statement->a != 0U)
+	if (statement->a == 0U) {
+		type = emitter->checked->node_types[statement->b];
+		pointer = statement_is_pointer(emitter, type);
+		if (pointer != 0) {
+			path = glsl_alloc(&emitter->arena, sizeof(*path));
+			wgsl_emit_path(emitter, statement->b, path);
+			return;
+		}
+
+		/* A value the check worked out has nothing to compute. */
+		if (emitter->checked->node_constants[statement->b] != 0U)
+			return;
+		(void)wgsl_emit_value(emitter, statement->b);
+		return;
+	}
+
+	/* The assignment alone is translated; the compound operators come later. */
+	if (statement->detail != WGSL_TOKEN_ASSIGN)
 		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
 
-	/* A value the check worked out has nothing to compute. */
-	if (emitter->checked->node_constants[statement->b] != 0U)
-		return;
-	(void)wgsl_emit_value(emitter, statement->b);
+	/* The left side's path, the right side's value, the write. */
+	path = glsl_alloc(&emitter->arena, sizeof(*path));
+	wgsl_emit_path(emitter, statement->a, path);
+	value = wgsl_emit_value(emitter, statement->b);
+	wgsl_emit_store(emitter, path, value);
 }
 
 /* A return gives the value the outputs are written from at the end. */

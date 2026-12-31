@@ -18,6 +18,7 @@
  */
 
 #include "browser-wgsl-emit-host-test.h"
+#include "browser-wgsl-emit-chain.h"
 
 #include <errno.h>
 #include <math.h>
@@ -47,7 +48,8 @@ struct host_source {
 /* The case files, run in order; a bundle adds its function here. */
 static void (*const host_cases[])(void) = {
 	emit_tools_cases,
-	emit_core_cases
+	emit_core_cases,
+	emit_memory_cases
 };
 
 /* The directory of the modules kept for spirv-val and the one of glslc's, from the command line. */
@@ -445,6 +447,7 @@ host_emit(
 	struct wgsl_emit_request request;
 	struct timespec before;
 	struct timespec after;
+	const char *unheld;
 	size_t index;
 	size_t count;
 	long which;
@@ -493,6 +496,13 @@ host_emit(
 	status = wgsl_emit(&request, emitted, why);
 	(void)clock_gettime(CLOCK_MONOTONIC, &after);
 	host_seconds = (double)(after.tv_sec - before.tv_sec) + (double)(after.tv_nsec - before.tv_nsec) / 1e9;
+
+	/* Every index of a module given is held below a bound. */
+	if (status == 0) {
+		unheld = emit_chain_check(emitted->words, emitted->count);
+		if (unheld != NULL)
+			emit_check(name, 0, unheld);
+	}
 
 	/* Succeeded or not: what the translation gave. */
 	return status;

@@ -78,5 +78,6 @@ int emit_draw(const char *name, const char *source, struct emit_picture *picture
 /* The case files; each bundle adds its own. */
 void emit_tools_cases(void);
 void emit_core_cases(void);
+void emit_memory_cases(void);
 
 #endif
