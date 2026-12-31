@@ -54,6 +54,20 @@
 #define JIT_DEFAULT_SEAL_MS		50U
 #define JIT_DEFAULT_FLUSH_GAP_MS	1000U
 
+/*
+ * The default of the words of WebAssembly's units one task compiles: about
+ * 3 ms of compile, so that a large module getting hot does not stretch one
+ * turn of a page; the units past it are compiled in later tasks.
+ */
+#define JIT_DEFAULT_WASM_TASK_WORDS	30000U
+
+/*
+ * The default of the share of the code memory WebAssembly's units may take, in
+ * percent: a large module's code would otherwise fill the region and throw
+ * JavaScript's out again and again.
+ */
+#define JIT_DEFAULT_WASM_SHARE		50U
+
 /* The default code memory of a machine with more than JIT_SMALL_MEMORY of physical memory (or that does not tell), and of one with less. */
 #define JIT_CODE_MAX_LARGE		((size_t)16U * 1024U * 1024U)
 #define JIT_CODE_MAX_SMALL		((size_t)8U * 1024U * 1024U)
@@ -64,10 +78,11 @@
 #define JIT_CODE_MAX_HIGH		((uint64_t)1024U * 1024U * 1024U)
 
 /* The upper ends of the other ranges. */
-#define JIT_WORDS_MAX			(1U << 24)	/* BROWSER_JIT_MAX_WORDS */
+#define JIT_WORDS_MAX			(1U << 24)	/* BROWSER_JIT_MAX_WORDS, BROWSER_JIT_WASM_TASK_WORDS */
 #define JIT_VERSIONS_MAX		16U		/* BROWSER_JIT_VERSIONS */
 #define JIT_DEOPT_LIMIT			(1U << 16)	/* BROWSER_JIT_DEOPT_MAX */
 #define JIT_GAP_MS_MAX			(1U << 20)	/* BROWSER_JIT_FLUSH_GAP_MS */
+#define JIT_PERCENT			100U		/* BROWSER_JIT_WASM_SHARE */
 
 /* The choices of the switches (their values are 0 to the count less one). */
 #define JIT_MODES			3U
@@ -189,6 +204,10 @@ vm_jit_config_default(
 	config->flush_gap_ms = JIT_DEFAULT_FLUSH_GAP_MS;
 	config->seal_misses = VM_JIT_SEAL_MISSES;
 	config->region_fail = VM_JIT_FAIL_NONE;
+
+	/* What WebAssembly's units may take. */
+	config->wasm_task_words = JIT_DEFAULT_WASM_TASK_WORDS;
+	config->wasm_share = JIT_DEFAULT_WASM_SHARE;
 }
 
 /*
@@ -247,6 +266,10 @@ vm_jit_config_parse(
 	jit_parse_choice(value, JIT_IR_MODES, &config->ir_only);
 	value = lookup("BROWSER_JIT_WASM", context);
 	jit_parse_choice(value, JIT_SWITCH, &config->wasm);
+	value = lookup("BROWSER_JIT_WASM_TASK_WORDS", context);
+	jit_parse_range(value, 0U, JIT_WORDS_MAX, &config->wasm_task_words);
+	value = lookup("BROWSER_JIT_WASM_SHARE", context);
+	jit_parse_range(value, 1U, JIT_PERCENT, &config->wasm_share);
 	value = lookup("BROWSER_JIT_DUMP", context);
 	jit_parse_dump(value, config->dump);
 	value = lookup("BROWSER_JIT_MEASURE", context);
@@ -1092,6 +1115,12 @@ jit_heap_configure(
 	    config->ir_only == 0U)
 		jit->wasm = 1;
 	jit->raw_instance = NULL;
+
+	/* None of WebAssembly's units or code counted yet. */
+	jit->raw_task = 0;
+	jit->raw_task_words = 0;
+	jit->raw_generation = 0;
+	jit->raw_bytes = 0;
 
 	/* What an entry takes from a budget: the loop heads of one call. */
 	weight = config->loop_weight;
