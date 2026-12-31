@@ -295,6 +295,8 @@ form_row_fill(
 	row->sampler_binding = sampler->binding;
 	row->made.sampler_group = (uint8_t)sampler->group;
 	row->made.sampler_place = (uint32_t)(found - group->entries);
+
+	/* The pair goes in the higher set. */
 	if (sampler->group > need->group)
 		row->made.set = (uint8_t)sampler->group;
 }
@@ -435,6 +437,8 @@ form_build(
 
 		binding = (uint32_t)index - form->first[set];
 		row->made.binding = binding;
+
+		/* The lower groups the set looks into. */
 		if (row->made.group < set)
 			form->sees[set] |= (uint8_t)(1U << row->made.group);
 		if (row->made.sampler_place != UINT32_MAX && row->made.sampler_group < set)

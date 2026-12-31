@@ -352,6 +352,7 @@ webgpu_run_set_freed(
 	if (run->sets == NULL)
 		return;
 
+	/* The set's record among those waiting gives its room back. */
 	for (link = &run->sets->waiting; *link != NULL; link = &(*link)->next) {
 		record = *link;
 		if (record->set != set)
@@ -395,6 +396,8 @@ webgpu_run_sets_close(
 		group->object->native = NULL;
 		free(group);
 	}
+
+	/* And what waited to be freed. */
 	while (sets->waiting != NULL) {
 		record = sets->waiting;
 		sets->waiting = record->next;
@@ -434,9 +437,11 @@ run_sets_make(
 	struct webgpu_run_sets *sets;
 	int error;
 
+	/* Made before. */
 	if (run->sets != NULL)
 		return 0;
 
+	/* The record and its empty layout. */
 	sets = calloc(1U, sizeof(*sets));
 	if (sets == NULL)
 		return ENOMEM;
@@ -489,6 +494,7 @@ run_count(
 	uint32_t type;
 	size_t index;
 
+	/* Each entry adds one to its set and type. */
 	memset(counts, 0, sizeof(counts[0]) * WEBGPU_FORM_SETS);
 	for (index = 0U; index < form->entries.count; index++) {
 		entry = wb_vector_at(&form->entries, index);
@@ -528,6 +534,8 @@ run_limits_check(
 		for (type = 0U; type < RUN_TYPES; type++)
 			all[type] += counts[set][type];
 	}
+
+	/* Each total against what one pipeline layout binds. */
 	if (all[RUN_SAMPLED] > limits->maxDescriptorSetSamplers || all[RUN_SAMPLED] > limits->maxDescriptorSetSampledImages)
 		return pairs;
 	if (all[RUN_UNIFORM] + all[RUN_UNIFORM_DYNAMIC] > limits->maxDescriptorSetUniformBuffers ||
@@ -551,6 +559,7 @@ run_limits_check(
 			resources++;
 		}
 
+		/* Each against what one stage binds. */
 		if (stage[RUN_SAMPLED] > limits->maxPerStageDescriptorSamplers || stage[RUN_SAMPLED] > limits->maxPerStageDescriptorSampledImages)
 			return pairs;
 		if (stage[RUN_UNIFORM] + stage[RUN_UNIFORM_DYNAMIC] > limits->maxPerStageDescriptorUniformBuffers)
@@ -599,6 +608,8 @@ run_layouts_make(
 
 		for (index = 0U; index < count; index++) {
 			entry = wb_vector_at(&form->entries, form->first[set] + index);
+
+			/* The Vulkan stages of the ones that use it. */
 			stages = 0U;
 			if ((entry->stages & WEBGPU_STAGE_VERTEX) != 0U)
 				stages |= VK_SHADER_STAGE_VERTEX_BIT;
@@ -709,12 +720,14 @@ run_group_of(
 {
 	struct run_group *made;
 
+	/* A group bound before has its record. */
 	made = group->object.native;
 	if (made != NULL) {
 		*kept = made;
 		return 0;
 	}
 
+	/* A new one, on the run's list and in the group. */
 	made = calloc(1U, sizeof(*made));
 	if (made == NULL)
 		return ENOMEM;
@@ -844,6 +857,7 @@ run_pool_allocate(
 	if (result != VK_SUCCESS)
 		return result;
 
+	/* The set takes its room from the pool. */
 	pool->sets--;
 	for (type = 0U; type < RUN_TYPES; type++)
 		pool->left[type] -= record->counts[type];
