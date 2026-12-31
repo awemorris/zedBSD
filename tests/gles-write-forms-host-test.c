@@ -10,7 +10,8 @@
  * swizzle of a swizzle, a subscript of a swizzle, or an out argument that is
  * one of them.  A write the compiler loses gives no error, only a wrong
  * picture, so every form is run on every kind of place that can be written,
- * and the vector is read back.
+ * and the vector is read back.  A continue inside a switch, which leaves two
+ * constructs at once, is read back the same way.
  *
  * It runs through libEGL and libGLESv2 on the host's Vulkan (lavapipe).
  * Linked with another OpenGL ES and run with the argument "reference", it
@@ -90,8 +91,9 @@ struct form {
 	unsigned char value;
 };
 
-/* One body of its own, which leaves its answer in the global "answer". */
+/* One body of its own, which leaves its answer in the global "answer", and the functions it calls ("" for none). */
 struct body {
+	const char *functions;
 	const char *text;
 	unsigned languages;
 	unsigned flags;
@@ -183,26 +185,40 @@ static const struct form forms[] = {
 	{ "t = (@.wzyx + 0.0).zyx.zy.x;", ANY_LANGUAGE, 0U, { 1, 2, 3, 4 }, 4 },
 };
 
-/* The bodies: other types, several writes in one expression, and constants. */
+/* The bodies: other types, several writes in one expression, constants, and jumps. */
 static const struct body bodies[] = {
-	{ "vec4 v = START; v.xy.x = 5.0, v.zy.y = 6.0; answer = v;", ANY_LANGUAGE, 0U, { 5, 6, 3, 4 } },
-	{ "vec4 v = START; v.zyx.x = v.wz.x = u; answer = v;", ANY_LANGUAGE, 0U, { 1, 2, 9, 9 } },
-	{ "vec4 v = START; v.xy.x = (v.xy.y = 7.0) + 1.0; answer = v;", ANY_LANGUAGE, 0U, { 8, 7, 3, 4 } },
-	{ "vec4 v = START; v.zyx.xy = v.xy; answer = v;", ANY_LANGUAGE, 0U, { 1, 2, 1, 4 } },
-	{ "vec4 v = START; swap(v.xy.x, v.wz.x); answer = v;", ANY_LANGUAGE, 0U, { 4, 2, 3, 1 } },
-	{ "vec4 v = START; v = v.wzyx.yxwz; answer = v;", ANY_LANGUAGE, 0U, { 3, 4, 1, 2 } },
-	{ "vec4 v = START; if (v.zyx.x++ > 3.5) v.xy.x = 9.0; answer = v;", ANY_LANGUAGE, 0U, { 1, 2, 4, 4 } },
-	{ "vec4 v = START; v.xy.x = one == 1 ? v.zyx.x++ : 0.0; answer = v;", ANY_LANGUAGE, 0U, { 3, 2, 4, 4 } },
-	{ "ivec4 v = ivec4(1, 2, 3, 4); v.zyx.x += 7; v.xy.x--; answer = vec4(v);", ANY_LANGUAGE, 0U, { 0, 2, 10, 4 } },
-	{ "ivec4 v = ivec4(1, 2, 3, 4); v.zyx.x <<= 2; v.wzyx[one] %= 5; answer = vec4(v);", NEW_LANGUAGE, COMPUTED, { 1, 2, 2, 4 } },
-	{ "uvec3 v = uvec3(1u, 2u, 3u); v.zy.y |= 8u; answer = vec4(v, 0.0);", NEW_LANGUAGE, 0U, { 1, 10, 3, 0 } },
-	{ "bvec4 v = bvec4(false); v.wzy.y = true; answer = vec4(v);", ANY_LANGUAGE, 0U, { 0, 0, 1, 0 } },
-	{ "bvec4 v = bvec4(false); v.zyx[one] = true; answer = vec4(v);", ANY_LANGUAGE, COMPUTED, { 0, 1, 0, 0 } },
-	{ "mat3 m = mat3(1.0); m[1].yz.x = 5.0; m[2].zyx.zy += vec2(7.0, 8.0); answer = vec4(m[1].xy, m[2].xy);", ANY_LANGUAGE, 0U,
+	{ "", "vec4 v = START; v.xy.x = 5.0, v.zy.y = 6.0; answer = v;", ANY_LANGUAGE, 0U, { 5, 6, 3, 4 } },
+	{ "", "vec4 v = START; v.zyx.x = v.wz.x = u; answer = v;", ANY_LANGUAGE, 0U, { 1, 2, 9, 9 } },
+	{ "", "vec4 v = START; v.xy.x = (v.xy.y = 7.0) + 1.0; answer = v;", ANY_LANGUAGE, 0U, { 8, 7, 3, 4 } },
+	{ "", "vec4 v = START; v.zyx.xy = v.xy; answer = v;", ANY_LANGUAGE, 0U, { 1, 2, 1, 4 } },
+	{ "", "vec4 v = START; swap(v.xy.x, v.wz.x); answer = v;", ANY_LANGUAGE, 0U, { 4, 2, 3, 1 } },
+	{ "", "vec4 v = START; v = v.wzyx.yxwz; answer = v;", ANY_LANGUAGE, 0U, { 3, 4, 1, 2 } },
+	{ "", "vec4 v = START; if (v.zyx.x++ > 3.5) v.xy.x = 9.0; answer = v;", ANY_LANGUAGE, 0U, { 1, 2, 4, 4 } },
+	{ "", "vec4 v = START; v.xy.x = one == 1 ? v.zyx.x++ : 0.0; answer = v;", ANY_LANGUAGE, 0U, { 3, 2, 4, 4 } },
+	{ "", "ivec4 v = ivec4(1, 2, 3, 4); v.zyx.x += 7; v.xy.x--; answer = vec4(v);", ANY_LANGUAGE, 0U, { 0, 2, 10, 4 } },
+	{ "", "ivec4 v = ivec4(1, 2, 3, 4); v.zyx.x <<= 2; v.wzyx[one] %= 5; answer = vec4(v);", NEW_LANGUAGE, COMPUTED, { 1, 2, 2, 4 } },
+	{ "", "uvec3 v = uvec3(1u, 2u, 3u); v.zy.y |= 8u; answer = vec4(v, 0.0);", NEW_LANGUAGE, 0U, { 1, 10, 3, 0 } },
+	{ "", "bvec4 v = bvec4(false); v.wzy.y = true; answer = vec4(v);", ANY_LANGUAGE, 0U, { 0, 0, 1, 0 } },
+	{ "", "bvec4 v = bvec4(false); v.zyx[one] = true; answer = vec4(v);", ANY_LANGUAGE, COMPUTED, { 0, 1, 0, 0 } },
+	{ "", "mat3 m = mat3(1.0); m[1].yz.x = 5.0; m[2].zyx.zy += vec2(7.0, 8.0); answer = vec4(m[1].xy, m[2].xy);", ANY_LANGUAGE, 0U,
 	  { 0, 5, 7, 8 } },
-	{ "mat2 m = mat2(1.0, 2.0, 3.0, 4.0); m[one].yx[one] = u; answer = vec4(m[0], m[1]);", ANY_LANGUAGE, COMPUTED, { 1, 2, 9, 4 } },
-	{ "const vec4 c = vec4(1.0, 2.0, 3.0, 4.0); answer = vec4(c.wzyx.yx.x, c.zyx[1], c.wzyx.zyx.zy);", ANY_LANGUAGE, 0U, { 3, 2, 4, 3 } },
-	{ "answer = vec4(chained(17.0), chained(280.0), chained(1000.0), 0.0);", ANY_LANGUAGE, 0U, { 17, 24, 99, 0 } },
+	{ "", "mat2 m = mat2(1.0, 2.0, 3.0, 4.0); m[one].yx[one] = u; answer = vec4(m[0], m[1]);", ANY_LANGUAGE, COMPUTED, { 1, 2, 9, 4 } },
+	{ "", "const vec4 c = vec4(1.0, 2.0, 3.0, 4.0); answer = vec4(c.wzyx.yx.x, c.zyx[1], c.wzyx.zyx.zy);", ANY_LANGUAGE, 0U, { 3, 2, 4, 3 } },
+	{ "", "answer = vec4(chained(17.0), chained(280.0), chained(1000.0), 0.0);", ANY_LANGUAGE, 0U, { 17, 24, 99, 0 } },
+	/* A continue inside a switch, which skips what is left of the loop's body and nothing else. */
+	{ "", "int s = 0; for (int i = 0; i < 5; i++) { switch (i * one) { case 1: continue; case 3: s += 10; continue; default: s += 1; } s += 20; }"
+	  " answer = vec4(float(s), 0.0, 0.0, 0.0);", NEW_LANGUAGE, 0U, { 73, 0, 0, 0 } },
+	{ "", "int s = 0; int i = 0; while (i < 6) { i++; switch (i * one) { case 1: case 2: s += 1; case 3: if (i == two) continue; s += 10; break;"
+	  " case 4: { continue; } } s += 30; } answer = vec4(float(s), float(i), 0.0, 0.0);", NEW_LANGUAGE, 0U, { 142, 6, 0, 0 } },
+	{ "", "int s = 0; int i = 0; do { i++; switch (i * one) { case 2: s += 1; continue; case 9: s += 100; } s += 5; } while (i < 4);"
+	  " answer = vec4(float(s), float(i), 0.0, 0.0);", NEW_LANGUAGE, 0U, { 16, 4, 0, 0 } },
+	{ "", "ivec3 s = ivec3(0); for (int i = 0; i < 4; i++) { switch (one) { case 1: switch (i * one) { case 1: continue; case 2: break; default: s.x++; }"
+	  " s.y++; break; default: s.y += 50; } s.z++; } answer = vec4(vec3(s), 0.0);", NEW_LANGUAGE, 0U, { 2, 3, 3, 0 } },
+	{ "", "ivec2 s = ivec2(0); for (int i = 0; i < 3; i++) { switch (one) { case 1: for (int k = 0; k < 4; k++) { switch (k * one) { case 2: continue; }"
+	  " s.x++; } s.y++; } } answer = vec4(vec2(s), 0.0, 0.0);", NEW_LANGUAGE, 0U, { 9, 3, 0, 0 } },
+	{ "int picked(int n) { int s = 0; for (int i = 0; i < 9; i++) { switch (i * one) { case 1: continue; case 4: if (n == one) return s; default: s += 1; }"
+	  " s += 10; } return s + 100; }\n",
+	  "answer = vec4(float(picked(one)), float(picked(two)), 0.0, 0.0);", NEW_LANGUAGE, 0U, { 33, 188, 0, 0 } },
 };
 
 /* How many cases failed. */
@@ -452,6 +468,7 @@ run_bodies(
 			continue;
 		append_head(source, language, stage);
 		append_chain(source);
+		append(source, bodies[index].functions);
 		append(source, "void run() { ");
 		append(source, bodies[index].text);
 		append(source, " }\n");

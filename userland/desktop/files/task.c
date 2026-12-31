@@ -146,6 +146,7 @@ static void task_trash_base(const char *path, char *base, size_t size);
 static int task_trash_record(const char *trash, const char *name, char *path, size_t size);
 static void task_put_back(struct fm_task *task);
 static void task_drop_empty_records(const struct fm_task *task);
+static void task_note_trashless(struct fm_task *task);
 static int task_step_reached(const struct fm_task *task, size_t owner, const char *path);
 static int task_unique_name(const struct fm_task *task, const char *folder, const char *name, const char *suffix, char *path, size_t size);
 static int task_taken(const struct fm_task *task, const char *path);
@@ -434,6 +435,7 @@ fm_task_step(
 	/* What was replaced by a source that did not arrive goes back; records of nothing go. */
 	task_put_back(task);
 	task_drop_empty_records(task);
+	task_note_trashless(task);
 
 	/* Succeeded: every step was carried out. */
 	task->state = FM_TASK_DONE;
@@ -456,6 +458,7 @@ fm_task_cancel(
 	task_copy_close(task, 0);
 	task_put_back(task);
 	task_drop_empty_records(task);
+	task_note_trashless(task);
 	task->state = FM_TASK_CANCELLED;
 }
 
@@ -526,6 +529,7 @@ fm_task_free(
 	free(task->backups);
 	free(task->folders);
 	free(task->merged);
+	free(task->trashless);
 	free(task);
 }
 
@@ -3953,6 +3957,47 @@ task_drop_empty_records(
 		error = lstat(item, &status);
 		if (error != 0 && errno == ENOENT)
 			(void)unlink(step->target);
+	}
+}
+
+/*
+ * Notes, as a copy or a duplicate ends, which of its results lie where there
+ * is no trash: undo could not move those to one.  It asks the file system of
+ * each result, so it runs where the task ran.  Without memory nothing is
+ * noted, and none of the results is undone.
+ */
+static void
+task_note_trashless(
+	struct fm_task *task)
+{
+	char trash[FM_OPS_PATH_MAX];
+	size_t index;
+	int done;
+	int error;
+
+	/* Only a copy that will be recorded is undone by moving what it made to the trash, and it is noted once. */
+	if (task->kind != FM_TASK_COPY && task->kind != FM_TASK_DUPLICATE)
+		return;
+	if (task->undoing == 1)
+		return;
+	if (task->trashless != NULL)
+		return;
+
+	/* One mark for each source (none is set yet). */
+	task->trashless = calloc(task->source_count + 1U, sizeof(task->trashless[0]));
+	if (task->trashless == NULL)
+		return;
+
+	/* The results of the sources that finished. */
+	for (index = 0; index < task->source_count; index++) {
+		if (task->results[index] == NULL)
+			continue;
+		done = fm_task_done(task, index);
+		if (done == 0)
+			continue;
+		error = fm_trash_for(task->results[index], trash, sizeof(trash));
+		if (error != 0)
+			task->trashless[index] = 1U;
 	}
 }
 
