@@ -722,10 +722,14 @@ attribute_function(
 		status = wgsl_validate_refuse(validator, size, ATTRIBUTE_SIZE_NOT_COMPUTE);
 		return status;
 	}
+
+	/* A compute shader without one cannot be dispatched. */
 	if (size == 0U && shader == WGSL_SHADER_COMPUTE) {
 		status = wgsl_validate_refuse_token(validator, nodes[node].token, ATTRIBUTE_NO_SIZE);
 		return status;
 	}
+
+	/* The size a compute shader gives. */
 	if (size != 0U) {
 		status = attribute_sizes(validator, size);
 		if (status != 0)
@@ -823,6 +827,7 @@ attribute_sizes(
 	nodes = validator->module->nodes;
 	concrete = 0;
 	for (argument = nodes[attribute].a; argument != 0U; argument = nodes[argument].next) {
+		/* A name that is no value is no size. */
 		if (checked->node_stages[argument] == WGSL_STAGE_NONE) {
 			status = wgsl_validate_refuse(validator, argument, ATTRIBUTE_NOT_VALUE);
 			return status;
@@ -840,8 +845,12 @@ attribute_sizes(
 			status = wgsl_validate_refuse(validator, argument, ATTRIBUTE_NOT_INTEGER);
 			return status;
 		}
+
+		/* An abstract one takes whatever type the others have. */
 		if (type == WGSL_TYPE_ABSTRACT_INT)
 			continue;
+
+		/* The first concrete type is the one all must have. */
 		if (concrete != 0U && concrete != type) {
 			status = wgsl_validate_refuse(validator, argument, ATTRIBUTE_SIZES);
 			return status;
@@ -851,6 +860,7 @@ attribute_sizes(
 
 	/* Each constant one is positive and fits the type they share. */
 	for (argument = nodes[attribute].a; argument != 0U; argument = nodes[argument].next) {
+		/* The value of an override is known only to the pipeline. */
 		if (checked->node_stages[argument] != WGSL_STAGE_CONST)
 			continue;
 		number = checked->node_constants[argument];

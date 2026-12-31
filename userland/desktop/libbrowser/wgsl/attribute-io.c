@@ -238,6 +238,8 @@ wgsl_attribute_locations(
 			status = wb_vector_push(&places, &place);
 		}
 	}
+
+	/* A failure leaves no list behind. */
 	if (status != 0) {
 		wb_vector_release(&places);
 		return status;
