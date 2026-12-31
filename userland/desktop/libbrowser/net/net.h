@@ -469,13 +469,16 @@ size_t net_languages(const char *const **list);
 const char *net_accept_language(void);
 int net_language_normalize(const char *name, char tag[NET_LANGUAGE_TAG_MAX + 1U]);
 
+/* How many brands the browser names itself by (net_agent_brands). */
+#define NET_AGENT_BRANDS	2U
+
 /* A brand the browser names itself by (net_agent_brands): its name, its major version and its full version. */
 struct net_agent_brand {
 	const char *name;
 	char major[8];
 	char full[24];
 };
-size_t net_agent_brands(struct net_agent_brand out[3]);
+size_t net_agent_brands(struct net_agent_brand out[NET_AGENT_BRANDS]);
 int net_agent_brand_header(int full, struct wb_buffer *out);
 void net_agent_machine(const char **family, const char **bits);
 void net_agent_platform_version(char *out, size_t size);
