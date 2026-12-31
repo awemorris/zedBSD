@@ -204,6 +204,7 @@ bind_image_bitmap_make(
 	image->told = 0;
 	image_bitmap_hold(realm->heap, image, taken);
 	image->origin_clean = origin_clean;
+	image->straight = 0;
 	image->detached = 0;
 
 	/* Its object. */

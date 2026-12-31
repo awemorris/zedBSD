@@ -437,6 +437,27 @@ webgl_compressed_refuse(
 }
 
 /*
+ * Records INVALID_VALUE for a source of a picture that has none now: an image
+ * not loaded or broken, a video without a frame, a canvas without area or a
+ * closed ImageBitmap.
+ */
+void
+webgl_refuse_picture(
+	struct webgl_context *context,
+	const char *function)
+{
+	int lost;
+
+	/* A lost context does nothing. */
+	lost = webgl_context_lost(context);
+	if (lost)
+		return;
+
+	/* The page's source has no picture. */
+	webgl_error(context, function, GL_INVALID_VALUE, "the source has no picture");
+}
+
+/*
  * Tells whether a target names one image of a texture: the 2D target or one
  * face of a cube map.
  */
