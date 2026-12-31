@@ -37,7 +37,7 @@ Print the SHA\-256 fingerprint of the certificate (of \fB/var/db/rdpd/cert.pem\f
 Exit with 0 if the user \fIname\fR has an entry in the NTLM users file, 1 if not. Nothing else is done.
 .TP
 \fB\-\-add\-user\fR \fIname\fR
-Read a password (one line) from standard input and add or replace the entry of \fIname\fR in the NTLM users file, as the user name, \fB:ntlm:\fR, and the hash. An empty password is refused. When the password is refused, or the file is there but cannot be read, the file stays as it is.
+Read a password (one line) from standard input and add or replace the entry of \fIname\fR in the NTLM users file, as the user name, \fB:ntlm:\fR, and the hash. An empty password and one longer than 255 bytes are refused. When the password is refused, or the file is there but cannot be read, the file stays as it is.
 .SH FILES
 .TP
 /var/db/rdpd/ntlm.users
