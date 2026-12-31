@@ -338,6 +338,10 @@ static void deep_shader(struct source *source, unsigned depth, const char *funct
 static void test_comments(void);
 static void test_layout_name(void);
 static void test_underscores(void);
+static void test_directive_tails(void);
+static void test_line_directive(void);
+static void test_skipped_operands(void);
+static void test_macro_lines(void);
 
 int
 main(
@@ -387,6 +391,10 @@ main(
 	test_comments();
 	test_layout_name();
 	test_underscores();
+	test_directive_tails();
+	test_line_directive();
+	test_skipped_operands();
+	test_macro_lines();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -4387,6 +4395,180 @@ test_underscores(
 	expect_ok("underscores: macro names, WebGL 2", 2U, GLSL_STAGE_VERTEX, 0U, macros);
 	expect_log("underscores: a macro keeps WebGL's prefixes", 1U, GLSL_STAGE_VERTEX, 0U, prefixed, 0,
 		   "names starting with 'webgl_' are reserved");
+}
+
+
+/* The end of a fragment shader the directive cases start with their header and their lines. */
+#define MAIN_END	"void main() { gl_FragColor = vec4(1.0); }\n"
+
+/* A shader whose array subscript is 0 only when the line and source string numbers it computes are right. */
+#define INDEXED(lines, index)	FRAGMENT_HEADER "void main() { float c[1];\n" lines "c[" index "] = 0.0; gl_FragColor = vec4(c[0]); }\n"
+
+/*
+ * OpenGL ES refuses a token left after #undef's name, #else, #endif,
+ * #ifdef's and #ifndef's name, outside skipped groups; desktop GLSL does not.
+ */
+static void
+test_directive_tails(
+	void)
+{
+	static const struct {
+		const char *name;
+		const char *lines;
+	} tails[] = {
+		{ "#undef", "#define X 1\n#undef X y\n" },
+		{ "#else", "#if 1\n#else x\n#endif\n" },
+		{ "#endif", "#if 1\n#endif x\n" },
+		{ "#ifdef", "#ifdef X y\n#endif\n" },
+		{ "#ifndef", "#ifndef X y\n#endif\n" },
+		{ "#else of a group not taken", "#if 0\n#else x\n#endif\n" },
+	};
+	static const char *skipped =
+		"#if 0\n#ifdef X y\n#else z\n#endif w\n#undef X v\n#endif\n" FRAGMENT_HEADER MAIN_END;
+	char source[512];
+	char label[128];
+	size_t index;
+
+	for (index = 0U; index < sizeof(tails) / sizeof(tails[0]); index++) {
+		snprintf(source, sizeof(source), "%s%s", tails[index].lines, FRAGMENT_HEADER MAIN_END);
+		snprintf(label, sizeof(label), "directive tail: %s", tails[index].name);
+		expect_log(label, 1U, GLSL_STAGE_FRAGMENT, 0U, source, 0, "after a directive");
+		snprintf(source, sizeof(source), "#version 110\n%s" MAIN_END, tails[index].lines);
+		snprintf(label, sizeof(label), "directive tail: %s, desktop", tails[index].name);
+		expect_version(label, 110U, source, NULL);
+	}
+	expect_ok("directive tail: in a skipped group", 1U, GLSL_STAGE_FRAGMENT, 0U, skipped);
+}
+
+/*
+ * #line numbers the next line (desktop GLSL before 3.30: one more) and the
+ * source string, both integer expressions; __LINE__ and __FILE__ say them.
+ */
+static void
+test_line_directive(
+	void)
+{
+	static const struct {
+		const char *name;
+		const char *source;
+	} values[] = {
+		{ "the next line", INDEXED("#line 100\n", "__LINE__ - 100") },
+		{ "an expression", INDEXED("#line +20\n", "__LINE__ - 20") },
+		{ "two expressions", INDEXED("#line (233 +10) (+10)\n", "(__LINE__ - 243) + (__FILE__ - 10) * 100") },
+		{ "a macro", INDEXED("#define A 10\n#line 234 A\n", "(__LINE__ - 234) + (__FILE__ - 10) * 100") },
+		{ "the source string is kept", INDEXED("#line 5 7\n#line 30\n", "(__LINE__ - 30) + (__FILE__ - 7) * 100") },
+		{ "no #line", INDEXED("", "__FILE__ + (__LINE__ - 3)") },
+	};
+	static const struct {
+		const char *name;
+		const char *line;
+	} refusals[] = {
+		{ "no number", "#line\n" },
+		{ "a float", "#line 22 1.234\n" },
+		{ "a third number", "#line 233 10 2\n" },
+		{ "a string", "#line 42 \"foo.glsl\"\n" },
+		{ "an undefined name", "#line foobar\n" },
+	};
+	char source[512];
+	char label[128];
+	size_t index;
+
+	for (index = 0U; index < sizeof(values) / sizeof(values[0]); index++) {
+		snprintf(label, sizeof(label), "#line: %s", values[index].name);
+		expect_ok(label, 1U, GLSL_STAGE_FRAGMENT, 0U, values[index].source);
+	}
+	for (index = 0U; index < sizeof(refusals) / sizeof(refusals[0]); index++) {
+		snprintf(source, sizeof(source), "%s%s", refusals[index].line, FRAGMENT_HEADER MAIN_END);
+		snprintf(label, sizeof(label), "#line: %s", refusals[index].name);
+		expect_log(label, 1U, GLSL_STAGE_FRAGMENT, 0U, source, 0, "error");
+	}
+
+	/* The number reported: ES and GLSL 3.30 number the next line, older desktop GLSL one more. */
+	expect_log("#line: ES 1.00", 1U, GLSL_STAGE_FRAGMENT, 0U, "#line 100\n#error x\n" MAIN_END, 0, "0:100: error");
+	expect_log("#line: ES 3.00", 2U, GLSL_STAGE_FRAGMENT, 0U, "#version 300 es\n#line 100\n#error x\n", 0, "0:100: error");
+	expect_version("#line: GLSL 1.10", 110U, "#version 110\n#line 100\n#error x\n", "0:101: error");
+	expect_version("#line: GLSL 3.30", 330U, "#version 330\n#line 100\n#error x\n", "0:100: error");
+	expect_log("#line: after a comment over lines", 1U, GLSL_STAGE_FRAGMENT, 0U, "#line 100 /*\n*/\n#error x\n" MAIN_END, 0,
+		   "0:100: error");
+}
+
+/* The side of || and && the other side decides is read but not evaluated. */
+static void
+test_skipped_operands(
+	void)
+{
+	static const struct {
+		const char *name;
+		const char *condition;
+		const char *message;
+	} cases[] = {
+		{ "1 || an undefined name", "1 || UNDEFINED", NULL },
+		{ "0 && an undefined name", "!(0 && UNDEFINED)", NULL },
+		{ "0 && a division by zero", "!(0 && 1 / 0)", NULL },
+		{ "1 || a remainder by zero", "1 || 1 % 0", NULL },
+		{ "nested", "1 || (UNDEFINED && 1 / 0)", NULL },
+		{ "the levels bind as before", "0 && UNDEFINED || 1", NULL },
+		{ "0 || an undefined name", "0 || UNDEFINED", "'UNDEFINED' is not a defined macro" },
+		{ "1 && an undefined name", "1 && UNDEFINED", "'UNDEFINED' is not a defined macro" },
+		{ "after a skipped side", "0 || (0 && X) || Y", "'Y' is not a defined macro" },
+		{ "a division by zero", "1 && 1 / 0", "division by zero" },
+		{ "a skipped side's syntax", "1 || (", "ends early" },
+		{ "a skipped side's extra token", "0 && 4 4", "unexpected '4'" },
+	};
+	char source[512];
+	char label[128];
+	size_t index;
+
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		snprintf(source, sizeof(source), "#if %s\n#else\n#error taken\n#endif\n%s", cases[index].condition,
+			 FRAGMENT_HEADER MAIN_END);
+		snprintf(label, sizeof(label), "#if: %s", cases[index].name);
+		if (cases[index].message == NULL) {
+			expect_ok(label, 1U, GLSL_STAGE_FRAGMENT, 0U, source);
+		} else {
+			expect_log(label, 1U, GLSL_STAGE_FRAGMENT, 0U, source, 0, cases[index].message);
+		}
+	}
+}
+
+/*
+ * A function-like macro's replacement is on the line of its closing ); its
+ * arguments' __LINE__ stays theirs.  A macro defined again compares its
+ * parameters' names and not their spacing.
+ */
+static void
+test_macro_lines(
+	void)
+{
+	static const char *closing =
+		FRAGMENT_HEADER
+		"#define BOTH(a) ((__LINE__ - 6) * 10 + (a - 4))\n"
+		"void main() { float c[1];\n"
+		"c[BOTH(__LINE__\n"
+		"\n"
+		")] = 0.0; gl_FragColor = vec4(c[0]); }\n";
+	static const char *nested =
+		FRAGMENT_HEADER
+		"#define HERE __LINE__\n"
+		"#define AT(x) (HERE - 6)\n"
+		"void main() { float c[1];\n"
+		"c[AT(1\n"
+		")] = 0.0; gl_FragColor = vec4(c[0]); }\n";
+	static const char *same_parameters =
+		"#define F(a,b) a+b\n#define F( a, b) a+b\n" FRAGMENT_HEADER MAIN_END;
+	static const char *same_body =
+		"#define F(a,b) (a  +b)\n#define F( a, b )(a\t\t+b)\n" FRAGMENT_HEADER MAIN_END;
+	static const char *other_name =
+		"#define F(a,b) a+b\n#define F(A,b) A+b\n" FRAGMENT_HEADER MAIN_END;
+	static const char *other_spacing =
+		"#define F(a) a + 1\n#define F(a) a+1\n" FRAGMENT_HEADER MAIN_END;
+
+	expect_ok("macro lines: the closing parenthesis", 1U, GLSL_STAGE_FRAGMENT, 0U, closing);
+	expect_ok("macro lines: a macro inside the replacement", 1U, GLSL_STAGE_FRAGMENT, 0U, nested);
+	expect_ok("macro again: parameters spaced otherwise", 1U, GLSL_STAGE_FRAGMENT, 0U, same_parameters);
+	expect_ok("macro again: the body spaced the same way", 1U, GLSL_STAGE_FRAGMENT, 0U, same_body);
+	expect_log("macro again: another parameter name", 1U, GLSL_STAGE_FRAGMENT, 0U, other_name, 0, "redefined differently");
+	expect_log("macro again: the body spaced otherwise", 1U, GLSL_STAGE_FRAGMENT, 0U, other_spacing, 0, "redefined differently");
 }
 
 #endif

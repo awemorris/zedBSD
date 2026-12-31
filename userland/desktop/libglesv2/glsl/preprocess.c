@@ -161,8 +161,13 @@ struct pp_state {
 	struct pp_list pending;
 	struct pp_list output;
 
-	/* What #line added to the source's line numbers. */
+	/* What #line added to the source's line numbers, the source string number it gave, and the directive's last line. */
 	int line_delta;
+	int64_t source_string;
+	unsigned end_line;
+
+	/* How many operands of #if being read are not evaluated (the other side of || or && decided). */
+	unsigned unevaluated;
 
 	/* Whether anything but #version was seen (the version's macros exist then), and whether #version was. */
 	unsigned started;
@@ -181,6 +186,7 @@ static void pp_directive(struct pp_state *state, const struct glsl_token *line, 
 static void pp_version(struct pp_state *state, const struct glsl_token *line, unsigned count, unsigned directive_line);
 static void pp_define(struct pp_state *state, const struct glsl_token *line, unsigned count, unsigned directive_line);
 static int pp_parameters(struct pp_state *state, struct pp_macro *macro, const struct glsl_token *line, unsigned count, unsigned *index);
+static void pp_leftover(struct pp_state *state, const struct glsl_token *extra, unsigned directive_line);
 static void pp_undef(struct pp_state *state, const struct glsl_token *line, unsigned count, unsigned directive_line);
 static void pp_if(struct pp_state *state, const struct glsl_token *line, unsigned count, unsigned directive, unsigned directive_line);
 static void pp_else(struct pp_state *state, const struct glsl_token *line, unsigned count, unsigned directive, unsigned directive_line);
@@ -200,7 +206,7 @@ static void pp_expand_macro(struct pp_state *state, struct pp_stream *stream, st
 static const struct glsl_token *pp_next(struct pp_stream *stream);
 static const struct glsl_token *pp_peek(struct pp_stream *stream);
 static void pp_push(struct pp_state *state, struct pp_stream *stream, const struct glsl_token *tokens, unsigned count, struct pp_macro *macro, unsigned line);
-static int pp_collect(struct pp_state *state, struct pp_stream *stream, struct pp_macro *macro, unsigned line, struct pp_list *arguments);
+static int pp_collect(struct pp_state *state, struct pp_stream *stream, struct pp_macro *macro, unsigned line, struct pp_list *arguments, unsigned *closing);
 static void pp_substitute(struct pp_state *state, struct pp_macro *macro, struct pp_list *arguments, unsigned line, struct pp_list *out);
 static void pp_paste(struct pp_state *state, struct pp_list *out, const struct glsl_token *right, unsigned line);
 static int pp_parameter(const struct pp_macro *macro, const struct glsl_token *token);
@@ -295,6 +301,7 @@ pp_line_of_source(
 	/* A line starting with # is a directive; the text before it is expanded first. */
 	if (tokens[first].kind == GLSL_TOKEN_PUNCT && tokens[first].punct == GLSL_P_HASH) {
 		pp_flush(state);
+		state->end_line = tokens[last].line;
 		pp_directive(state, tokens + first + 1U, last - first - 1U);
 		return;
 	}
@@ -479,6 +486,10 @@ pp_directive(
 			return;
 		}
 
+		/* Nothing follows #endif, unless the group around it is skipped. */
+		if (count > 1U && state->conditionals[state->depth - 1U].outer_keeping)
+			pp_leftover(state, &line[1], directive_line);
+
 		/* The innermost group ends. */
 		state->depth--;
 		return;
@@ -619,6 +630,7 @@ pp_define(
 	struct pp_macro *existing;
 	const char *name;
 	unsigned body_start;
+	unsigned index;
 	int reserved;
 	int kept;
 	int status;
@@ -692,8 +704,8 @@ pp_define(
 		same = 0;
 	if (same && existing->parameter_count != macro->parameter_count)
 		same = 0;
-	if (same && existing->parameter_count != 0U)
-		same = pp_same_tokens(existing->parameters, existing->parameter_count, macro->parameters, macro->parameter_count);
+	for (index = 0U; same && index < existing->parameter_count; index++)
+		same = pp_same_tokens(&existing->parameters[index], 1U, &macro->parameters[index], 1U);
 	if (same)
 		same = pp_same_tokens(existing->body, existing->body_count, macro->body, macro->body_count);
 	if (!same)
@@ -767,6 +779,21 @@ pp_parameters(
 	return -1;
 }
 
+/*
+ * Refuses, in OpenGL ES's language, a token left after what a directive
+ * takes; desktop GLSL ignores it.
+ */
+static void
+pp_leftover(
+	struct pp_state *state,
+	const struct glsl_token *extra,
+	unsigned directive_line)
+{
+	/* Only OpenGL ES's language refuses it. */
+	if (state->shader->es)
+		glsl_error(state->shader, directive_line, "unexpected '%.*s' after a directive", (int)extra->length, extra->text);
+}
+
 /* Carries out #undef. */
 static void
 pp_undef(
@@ -792,6 +819,10 @@ pp_undef(
 		glsl_error(state->shader, directive_line, "macro names starting with GL_ are reserved");
 		return;
 	}
+
+	/* Nothing follows the name. */
+	if (count > 1U)
+		pp_leftover(state, &line[1], directive_line);
 
 	/* Unlinks the macro of the name, if there is one. */
 	for (link = &state->macros; *link != NULL; link = &(*link)->next) {
@@ -861,6 +892,10 @@ pp_if(
 			value = 1;
 		if (directive == PP_DIRECTIVE_IFNDEF)
 			value = !value;
+
+		/* Nothing follows the name. */
+		if (count > 1U)
+			pp_leftover(state, &line[1], directive_line);
 	}
 
 	/* The group is kept when the test holds. */
@@ -900,6 +935,8 @@ pp_else(
 	group->keeping = 0U;
 	if (directive == PP_DIRECTIVE_ELSE) {
 		group->seen_else = 1U;
+		if (group->outer_keeping && count > 0U)
+			pp_leftover(state, &line[0], directive_line);
 		if (group->outer_keeping && !group->taken) {
 			group->keeping = 1U;
 			group->taken = 1U;
@@ -1091,7 +1128,11 @@ pp_unsupported_extension(
 	}
 }
 
-/* Carries out #line LINE [SOURCE]: the next line gets the number LINE + 1. */
+/*
+ * Carries out #line LINE [SOURCE], both integer expressions after macro
+ * expansion: the next line gets the number LINE (desktop GLSL before 3.30:
+ * LINE + 1), and __FILE__ becomes SOURCE when it is given.
+ */
 static void
 pp_line(
 	struct pp_state *state,
@@ -1101,6 +1142,7 @@ pp_line(
 {
 	struct pp_list expanded;
 	int64_t value;
+	int64_t source_string;
 	unsigned at;
 	int status;
 
@@ -1118,8 +1160,27 @@ pp_line(
 	if (status != 0)
 		return;
 
-	/* The line numbers from the next line on. */
-	state->line_delta += (int)value - (int)directive_line;
+	/* The source string number, when there is more. */
+	source_string = state->source_string;
+	if (at < expanded.count) {
+		status = pp_expression(state, expanded.tokens, expanded.count, &at, 1U, &source_string);
+		if (status != 0)
+			return;
+	}
+
+	/* Nothing may follow the two. */
+	if (at != expanded.count) {
+		glsl_error(state->shader, directive_line, "unexpected '%.*s' after #line", (int)expanded.tokens[at].length, expanded.tokens[at].text);
+		return;
+	}
+
+	/* Desktop GLSL before 3.30 numbers the next line one past the number given. */
+	if (!state->shader->es && state->shader->version < GLSL_VERSION_330)
+		value++;
+
+	/* The line numbers from the line after the directive on. */
+	state->line_delta = (int)value - (int)(state->end_line + 1U);
+	state->source_string = source_string;
 }
 
 /* Carries out #error: its text becomes an error. */
@@ -1277,6 +1338,7 @@ pp_expression(
 {
 	const struct glsl_token *token;
 	unsigned token_precedence;
+	unsigned skipped;
 	int64_t right;
 	int status;
 
@@ -1293,8 +1355,17 @@ pp_expression(
 			break;
 		(*at)++;
 
+		/* The right side of || or && that the left one decides is read but not evaluated. */
+		skipped = 0U;
+		if (token->punct == GLSL_P_OR_OR && *value != 0)
+			skipped = 1U;
+		if (token->punct == GLSL_P_AND_AND && *value == 0)
+			skipped = 1U;
+
 		/* The right operand binds the next level up (the operators are left associative). */
+		state->unevaluated += skipped;
 		status = pp_expression(state, tokens, count, at, token_precedence + 1U, &right);
+		state->unevaluated -= skipped;
 		if (status != 0)
 			return -1;
 
@@ -1338,8 +1409,12 @@ pp_primary(
 		return 0;
 	}
 
-	/* An identifier that is not a macro. */
+	/* An identifier that is not a macro is an error, unless it is not evaluated. */
 	if (token->kind == GLSL_TOKEN_IDENTIFIER) {
+		if (state->unevaluated != 0U) {
+			*value = 0;
+			return 0;
+		}
 		glsl_error(state->shader, token->line, "'%.*s' is not a defined macro", (int)token->length, token->text);
 		return -1;
 	}
@@ -1507,7 +1582,11 @@ pp_apply(
 		break;
 	}
 
-	/* Division and remainder refuse a zero divisor. */
+	/* Division and remainder refuse a zero divisor, unless the operation is not evaluated. */
+	if (right == 0 && state->unevaluated != 0U) {
+		*value = 0;
+		return 0;
+	}
 	if (right == 0) {
 		glsl_error(state->shader, line, "division by zero in #if");
 		return -1;
@@ -1611,6 +1690,7 @@ pp_expand_macro(
 	struct pp_list arguments[PP_MAX_PARAMETERS];
 	struct pp_list replacement;
 	const struct glsl_token *next;
+	unsigned closing;
 	int status;
 
 	/* The macros computed on use. */
@@ -1641,13 +1721,14 @@ pp_expand_macro(
 
 	/* Its arguments. */
 	memset(arguments, 0, sizeof(arguments));
-	status = pp_collect(state, stream, macro, name->line, arguments);
+	closing = name->line;
+	status = pp_collect(state, stream, macro, name->line, arguments, &closing);
 	if (status != 0)
 		return;
 
-	/* Its body with them in place is read next. */
-	pp_substitute(state, macro, arguments, name->line, &replacement);
-	pp_push(state, stream, replacement.tokens, replacement.count, macro, name->line);
+	/* Its body with them in place is read next, on the line of the closing ). */
+	pp_substitute(state, macro, arguments, closing, &replacement);
+	pp_push(state, stream, replacement.tokens, replacement.count, macro, closing);
 }
 
 /* Takes the next token of a stream, leaving the expansions that are used up (and letting their macros expand again). */
@@ -1725,7 +1806,8 @@ pp_push(
 
 /*
  * Reads the arguments of a function-like macro from its ( to its
- * matching ), split at the commas outside inner parentheses.
+ * matching ), split at the commas outside inner parentheses, and puts the
+ * line of that ) in *closing.
  */
 static int
 pp_collect(
@@ -1733,7 +1815,8 @@ pp_collect(
 	struct pp_stream *stream,
 	struct pp_macro *macro,
 	unsigned line,
-	struct pp_list *arguments)
+	struct pp_list *arguments,
+	unsigned *closing)
 {
 	const struct glsl_token *token;
 	unsigned count;
@@ -1755,8 +1838,10 @@ pp_collect(
 
 		/* The ) that ends them. */
 		is_punct = (token->kind == GLSL_TOKEN_PUNCT);
-		if (is_punct && depth == 0U && token->punct == GLSL_P_RPAREN)
+		if (is_punct && depth == 0U && token->punct == GLSL_P_RPAREN) {
+			*closing = token->line;
 			break;
+		}
 
 		/* A comma outside parentheses starts the next argument. */
 		if (is_punct && depth == 0U && token->punct == GLSL_P_COMMA) {
@@ -1957,8 +2042,10 @@ pp_special(
 	char *text;
 	uint32_t value;
 
-	/* The value (__FILE__ is source string 0). */
+	/* The value. */
 	value = 0U;
+	if (macro->special == PP_SPECIAL_FILE)
+		value = (uint32_t)state->source_string;
 	if (macro->special == PP_SPECIAL_LINE)
 		value = line;
 	if (macro->special == PP_SPECIAL_VERSION)
