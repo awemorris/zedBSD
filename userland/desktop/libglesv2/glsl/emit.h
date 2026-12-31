@@ -424,9 +424,17 @@ struct emit_path {
 	/* A sampler of an array at a computed subscript: how many the array has, 0 otherwise. */
 	unsigned samplers;
 
-	/* A struct with samplers in it (or an array of them): the program's uniform of the first sampler (0: none), and whether a computed subscript led here. */
+	/* A struct with samplers in it (or an array of them): the program's uniform of the first sampler (0: none). */
 	unsigned leaf;
-	unsigned leaf_computed;
+
+	/*
+	 * When computed subscripts of arrays of structs led here: how far each
+	 * sampler they can name is from leaf (offsets, offset_count of them; 0:
+	 * none did), and the id of the number, a uint, of the one they name.
+	 */
+	const unsigned *offsets;
+	unsigned offset_count;
+	uint32_t offset_choice;
 };
 
 /* The layouts of emit_path.block. */
