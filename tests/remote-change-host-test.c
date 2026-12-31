@@ -9674,9 +9674,11 @@ random_sequence(
 	else
 		good = held;
 	if (good == 0) {
-		fprintf(stderr, "random: seed %llu (%s): settled %d errno %d other %u written %d base %zu size %zu\n",
+		fprintf(stderr, "random: seed %llu (%s): settled %d errno %d other %u written %d base %zu size %zu server %s\n",
 			(unsigned long long)seed, kind->name, settled, settled == 1 ? scene_error(&run.scene) : 0, run.other, run.written,
-			run.base, run.scene.size);
+			run.base, run.scene.size,
+			server_is(&run.scene.world, "a.txt", run.scene.mine, run.scene.size) ? "mine" :
+			run.written != 0 && server_is(&run.scene.world, "a.txt", run.snapshot, run.length) ? "theirs" : "other");
 		counts->failed++;
 	} else if (run.written == 0) {
 		counts->sent++;
