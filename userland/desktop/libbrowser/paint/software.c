@@ -4597,6 +4597,30 @@ paint_software_backdrop(
 }
 
 /*
+ * Draws the page up to and with a group (start to end) inside the group's whole rectangle (within the target) into an
+ * opaque picture of the rectangle cut to the clip, in the target's pixels.  A rectangle of no pixels gives a width of 0.
+ * The caller frees the pixels.
+ */
+int
+paint_software_page(
+	const struct paint_list *list,
+	struct text_system *text,
+	size_t start,
+	size_t end,
+	const struct paint_scroll *scroll,
+	int target_width,
+	int target_height,
+	const struct paint_clip *clip,
+	const struct paint_video_state *video,
+	struct paint_group_picture *out)
+{
+	const struct paint_item *group;
+
+	group = wb_vector_at(&list->items, start);
+	return software_page_picture(list, text, group, end + 1U, NULL, scroll, target_width, target_height, clip, video, out);
+}
+
+/*
  * Draws the first count items of the page inside the whole rectangle of rect (within the target), and then the backdrop
  * filter of filtered over it (NULL: none), into an opaque picture of the rectangle cut to the clip, in the target's
  * pixels.  A rectangle of no pixels gives a width of 0.  The caller frees the pixels.
