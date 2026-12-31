@@ -75,6 +75,8 @@ kwl_record_time_text(
 		(void)snprintf(text, size, "%llu:%02u:%02u", (unsigned long long)(seconds / 3600U), (unsigned)(seconds / 60U % 60U), (unsigned)(seconds % 60U));
 		return;
 	}
+
+	/* Under an hour: minutes and seconds. */
 	(void)snprintf(text, size, "%02u:%02u", (unsigned)(seconds / 60U), (unsigned)(seconds % 60U));
 }
 

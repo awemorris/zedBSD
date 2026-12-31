@@ -31,6 +31,8 @@ msg	Devices	Dispositivos
 # userland/desktop/locale/files.keys:18
 msg	Cloud	Nube
 # userland/desktop/locale/files.keys:19
+msg	Servers	Servidores
+# userland/desktop/locale/files.keys:19
 msg	Not on this computer yet	Aún no está en este equipo
 # userland/desktop/locale/files.keys:20
 msg	Syncing	Sincronizando

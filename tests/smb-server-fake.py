@@ -36,7 +36,8 @@ The handles of every connection share the files they hold: a file marked to
 be removed stays until its last CLOSE, which says so when it cannot remove it,
 ShareAccess is kept, and a rename is refused as a Samba server refuses it.
 The fault close-refused keeps a marked file and refuses that CLOSE,
-partial-write writes the first quarter and says the disk is full, and
+partial-write writes the first quarter and says the disk is full,
+short-write writes the first half and answers success with that count, and
 lost-name says once that a name that is there is not.
 In a compound, the related requests after a failed CREATE fail as it did;
 after another failure this server goes on with the handle, unless the fault

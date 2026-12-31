@@ -59,7 +59,8 @@ struct emit_picture {
 	uint32_t vertices;
 	uint32_t samples;
 	uint32_t points;
-	uint32_t pixels[16 * 16];	/* written: the first byte is red, the first row is the top */
+	uint32_t format;		/* the colour picture's VkFormat; 0 is RGBA8 (one word a pixel), else four words a pixel */
+	uint32_t pixels[16 * 16 * 4];	/* written: the first row is the top; RGBA8's first byte is red */
 };
 
 /* 1 when lavapipe is there, 0 when not. */

@@ -1,0 +1,169 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * What the files of the translation to SPIR-V share: the emitter of one
+ * module and the steps they take in it.  Only the emit*.c files include it.
+ *
+ * The emitter writes the module with the builder libglesv2 shares
+ * (module.h), whose memory is an arena.  A step that cannot go on jumps back
+ * to wgsl_emit with wgsl_emit_refuse, so no step reports an error to its
+ * caller.
+ */
+
+#ifndef KEILAND_BROWSER_WGSL_EMIT_INTERNAL_H
+#define KEILAND_BROWSER_WGSL_EMIT_INTERNAL_H
+
+#include <setjmp.h>
+#include <stdint.h>
+
+#include "../../libglesv2/glsl/module.h"
+
+#include "base/base.h"
+#include "wgsl/emit.h"
+
+/* The texts of the refusals that more than one file gives. */
+#define WGSL_EMIT_LATER		"this part of the shading language is not translated yet"
+#define WGSL_EMIT_LARGE		"the shader is too large once its functions are inlined"
+#define WGSL_EMIT_UNBOUND	"a resource of the shader has no binding"
+
+/* The most statements and expressions written, and the most of them open at once. */
+#define WGSL_EMIT_STEPS		4194304U
+#define WGSL_EMIT_DEPTH		768U
+
+/* How a type is laid out where it is: a value and function memory, a uniform block, a storage block, workgroup memory. */
+enum wgsl_form {
+	WGSL_FORM_VALUE,
+	WGSL_FORM_UNIFORM,
+	WGSL_FORM_STORAGE,
+	WGSL_FORM_WORKGROUP,
+	WGSL_FORM_COUNT
+};
+
+/* The most steps from a variable to a scalar: the nesting of types, a component, and one to spare. */
+#define WGSL_PATH_STEPS		18U
+
+/* One step into a value: a member's number or an index already kept inside. */
+struct wgsl_step {
+	uint32_t id;		/* 0: the constant is the index */
+	uint32_t constant;
+};
+
+/* A piece of memory: a variable and the way into it. */
+struct wgsl_path {
+	uint32_t variable;		/* the VAR node */
+	uint32_t type;			/* the WGSL type of the piece */
+	uint32_t count;
+	struct wgsl_step steps[WGSL_PATH_STEPS];
+};
+
+/* The function being written, and the innermost loop or switch; the bundles that write them declare them. */
+struct wgsl_frame;
+struct wgsl_target;
+
+/* The state of one translation, from wgsl_emit until it returns. */
+struct wgsl_emitter {
+	const struct wgsl_emit_request *request;
+	const struct wgsl_validated *validated;
+	const struct wgsl_checked *checked;
+	const struct wgsl_module *tree;
+	struct glsl_arena arena;
+	struct glsl_module module;
+	int status;			/* what wgsl_emit returns when the emitter gives up */
+	uint32_t steps;			/* statements and expressions written */
+	uint32_t depth;			/* how many of them are open */
+	uint32_t block_open;		/* whether the current block still takes instructions */
+
+	uint32_t *types[WGSL_FORM_COUNT];	/* by type number: its id in each form */
+	uint32_t *variables;		/* by VAR node: its OpVariable */
+	uint32_t *values;		/* by LET, PARAMETER node: its value's id in the call being written */
+	struct wgsl_path **paths;	/* by LET, PARAMETER node: where a pointer points */
+	uint32_t *handles;		/* by PARAMETER node: the VAR node of a texture or a sampler */
+	uint8_t *effects;		/* by node: WGSL_EFFECT_* of the expression or the statement and all below it */
+	struct wgsl_frame *frame;	/* the function being written (e) */
+	struct wgsl_target *target;	/* the innermost loop or switch (f) */
+	struct glsl_words interface;	/* the ids OpEntryPoint lists */
+
+	/* Where wgsl_emit's caller is returned to. */
+	jmp_buf failure;
+
+	/* The values the entry point takes and gives, struct wgsl_io, and the variable of each. */
+	struct wb_vector inputs;
+	struct wb_vector outputs;
+	uint32_t *input_variables;
+	uint32_t *output_variables;
+
+	/* The variable of the point's size of a vertex shader that draws points, or 0. */
+	uint32_t point_size;
+
+	/* The id of main, the value it returns (0 for none) and whether it has returned. */
+	uint32_t main_id;
+	uint32_t result;
+	uint32_t returned;
+
+	/* By value number: the id of the constant written for it, or 0. */
+	uint32_t *constants;
+
+	/* By value number: the variable a constant value indexed by what is no constant is kept in, or 0 (made at the first). */
+	uint32_t *constant_locals;
+
+	/* By type number: how many scalars a value of it holds, or 0 where not counted yet. */
+	uint64_t *widths;
+
+	/* The workgroup's size of a compute shader, all 0 for the other stages. */
+	uint32_t size[3];
+};
+
+/* The instructions and the blocks (emit.c). */
+PORTABLE_NORETURN void wgsl_emit_refuse(struct wgsl_emitter *emitter, int status, const char *why);
+void wgsl_emit_count(struct wgsl_emitter *emitter);
+void wgsl_emit_leave(struct wgsl_emitter *emitter);
+uint32_t wgsl_emit_op(struct wgsl_emitter *emitter, uint32_t opcode, uint32_t type_id, const uint32_t *operands, uint32_t count);
+void wgsl_emit_void(struct wgsl_emitter *emitter, uint32_t opcode, const uint32_t *operands, uint32_t count);
+uint32_t wgsl_emit_ext(struct wgsl_emitter *emitter, uint32_t number, uint32_t type_id, const uint32_t *operands, uint32_t count);
+void wgsl_emit_block(struct wgsl_emitter *emitter, uint32_t label);
+void wgsl_emit_branch(struct wgsl_emitter *emitter, uint32_t label);
+void wgsl_emit_fork(struct wgsl_emitter *emitter, uint32_t condition, uint32_t yes, uint32_t no);
+void wgsl_emit_merge(struct wgsl_emitter *emitter, uint32_t label);
+uint32_t wgsl_emit_local(struct wgsl_emitter *emitter, uint32_t type_id, uint32_t initial);
+
+/* The types and the constants (emit-type.c). */
+uint32_t wgsl_emit_type(struct wgsl_emitter *emitter, uint32_t type, enum wgsl_form form);
+uint32_t wgsl_emit_vector_type(struct wgsl_emitter *emitter, uint32_t component, uint32_t count);
+uint32_t wgsl_emit_array_length(struct wgsl_emitter *emitter, uint32_t type);
+uint32_t wgsl_emit_uint(struct wgsl_emitter *emitter, uint32_t value);
+uint32_t wgsl_emit_int(struct wgsl_emitter *emitter, int32_t value);
+uint32_t wgsl_emit_float(struct wgsl_emitter *emitter, float value);
+uint32_t wgsl_emit_bool(struct wgsl_emitter *emitter, int value);
+uint32_t wgsl_emit_constant(struct wgsl_emitter *emitter, uint32_t number, uint32_t type);
+uint32_t wgsl_emit_zero(struct wgsl_emitter *emitter, uint32_t type);
+uint32_t wgsl_emit_splat(struct wgsl_emitter *emitter, uint32_t id, uint32_t type);
+uint32_t wgsl_emit_pointer_type(struct wgsl_emitter *emitter, uint32_t storage, uint32_t type_id);
+uint32_t wgsl_emit_block_type(struct wgsl_emitter *emitter, uint32_t type, enum wgsl_form form);
+
+/* The ways into memory, their loads and stores (emit-path.c). */
+void wgsl_emit_path(struct wgsl_emitter *emitter, uint32_t node, struct wgsl_path *path);
+uint32_t wgsl_emit_pointer(struct wgsl_emitter *emitter, const struct wgsl_path *path);
+enum wgsl_form wgsl_emit_form(const struct wgsl_emitter *emitter, uint32_t variable, uint32_t *storage);
+void wgsl_path_step(struct wgsl_emitter *emitter, struct wgsl_path *path, struct wgsl_step step, uint32_t type);
+uint32_t wgsl_emit_load(struct wgsl_emitter *emitter, const struct wgsl_path *path);
+void wgsl_emit_store(struct wgsl_emitter *emitter, const struct wgsl_path *path, uint32_t id);
+struct wgsl_step wgsl_emit_index(struct wgsl_emitter *emitter, uint32_t node, uint32_t length_id, uint32_t length);
+
+/* The buffers (emit-resource.c). */
+void wgsl_emit_resources(struct wgsl_emitter *emitter);
+
+/* The inputs, the outputs and the entry point (emit-stage.c). */
+void wgsl_emit_inputs(struct wgsl_emitter *emitter);
+void wgsl_emit_outputs(struct wgsl_emitter *emitter, uint32_t result);
+void wgsl_emit_entry(struct wgsl_emitter *emitter);
+
+/* The expressions (emit-expression.c) and the statements (emit-statement.c). */
+uint32_t wgsl_emit_value(struct wgsl_emitter *emitter, uint32_t node);
+void wgsl_emit_statements(struct wgsl_emitter *emitter, uint32_t first);
+
+#endif

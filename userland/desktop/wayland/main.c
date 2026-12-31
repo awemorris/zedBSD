@@ -2587,6 +2587,23 @@ kwl_perf_report(
 		    (double)perf->compose_cycles / per_ms / (double)perf->compose_frames);
 	}
 
+	/* The windows' answers to the frame callbacks, with the averages of their times (frame-pace.h). */
+	if (perf->pace.samples != 0) {
+		printf("KWL PERF pace samples=%u queued=%u slow=%u enter=%u app_ms=%.1f cpu_ms=%.1f frame_ms=%.1f lost=%u\n",
+		    perf->pace.samples,
+		    perf->pace.queued,
+		    perf->pace.slow,
+		    perf->pace.entered,
+		    (double)perf->pace.app_us / 1000.0 / (double)perf->pace.samples,
+		    (double)perf->pace.cpu_us / 1000.0 / (double)perf->pace.samples,
+		    (double)perf->pace.frame_us / 1000.0 / (double)perf->pace.samples,
+		    perf->pace.lost);
+	}
+
+	/* The glass's backdrops: blurred anew, or kept as the scene under the window had not changed. */
+	if (perf->backdrop_drawn != 0 || perf->backdrop_kept != 0)
+		printf("KWL PERF backdrop drawn=%u kept=%u\n", perf->backdrop_drawn, perf->backdrop_kept);
+
 	/* The render thread's steps of a frame, averages then longest, in milliseconds. */
 	if (perf->rec_frames != 0) {
 		printf("KWL PERF rec frames=%u copied=%u begin=%.2f encode=%.2f end=%.2f submit=%.2f present=%.2f | max end=%.2f submit=%.2f present=%.2f\n",

@@ -30,6 +30,7 @@ KEILAND_FILES_SOURCES := \
 	userland/desktop/files/mime.c \
 	userland/desktop/files/places.c \
 	userland/desktop/files/cloud.c \
+	userland/desktop/files/servers.c \
 	userland/desktop/files/devices.c \
 	userland/desktop/files/mounts.c \
 	userland/desktop/files/ui-input.c \

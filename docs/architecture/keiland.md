@@ -387,6 +387,18 @@ the time alone, so frames may come unevenly. A move of no distance
 that glides. An inner scroller of a page that snaps to its rest is left where
 the fingers held it, without the momentum made up at the lift.
 
+A finger that rests on the screen trembles by a pixel or so, and the content
+must not. `kl_scroller_drag` therefore moves the content behind the finger on
+a slack string of one logical pixel on each axis (`SCROLL_STILL` in
+`scroll.c`): within it the content stays, beyond it the content goes exactly as
+the finger does. Nothing jumps as a move starts, the content is never more than
+that pixel behind at any speed, and a turn back is followed after two pixels.
+A filter over time is not used: it only makes the trembling smaller, lags
+behind a slow finger by more, and needs the frames' times. The gesture's points
+and the speed at the lift are left as the screen reported them, so writing,
+sliders and the dragging of files do not change. A touch pad's moves are
+followed whole.
+
 Positions are logical pixels unless a program says how much of its positions
 one logical pixel is (`kl_scroller_set_scale`, `kl_scroll_set_scale`,
 `KL_VERSION` 140): every speed and distance above is then measured with it.
@@ -2256,7 +2268,12 @@ is a finger's: a touch that starts there is the swipe's, also over a window.
 The mouse has the launcher for App Home, so its press in the strip goes to the
 window under it (the frame that resizes it, or the body), and starts the swipe
 only where no window is. Over a fullscreen window the same strip takes the
-window back to a window, for a finger and the mouse alike.
+window back to a window, for a finger and the mouse alike. A press there waits
+until it tells what it is: moved up first, it is the swipe, and the window
+hears nothing of it, also when the swipe is given up; let go without moving, or
+moved across or down first, it is the window's, which hears the press at the
+point where it was made and then the rest (`unfullscreen_give`, `shell.c`). The
+other buttons are the window's at once.
 
 A swipe down from the top edge opens Wiseview: a finger's on a touch screen, or
 two fingers' on a touch pad, where two fingers up from the bottom edge open App
@@ -2851,6 +2868,19 @@ no copy: the source is renamed to the name at step 4 and is never under a hidden
 name. A copy that never takes the name is removed, only what the task itself
 made, so what another program put into its folder stays.
 
+## What a deletion does at a mount in Files
+
+No removal of `task.c` enters what is mounted in a folder (a server, a cloud
+folder, a disk). An item whose `st_dev` differs from that of the folder it is in
+is a mount: a deletion, the emptying of the Trash and the deletion of a replaced
+folder do not walk into it, tell it as `EBUSY`, and keep it and the folders above
+it. A move that has to copy copies what is in the mount too, but removes nothing
+there and tells the mount the same way. A move does not merge a mount into a
+folder of its name. This holds for a mount chosen itself as well; what is inside
+a mount, chosen by itself, is removed as anywhere else, and a link to a mount is
+only unlinked. A bind mount of the same file system has the same `st_dev` and is
+not told apart.
+
 ## Files and cloud storage badges
 
 Files (`userland/desktop/files/`) watches the `cloud` sync daemon asynchronously
@@ -2874,6 +2904,30 @@ Thumbnails, content sniffing, Quick Look previews, and Get Info skip opening
 `AWAY` files and rely on filename extensions (showing previously cached
 thumbnails when size and modification time match); the preview pane displays a
 **Download Now** button for `AWAY` files.
+
+## Files and servers
+
+Files follows Remote Files' daemon (`remote`) through a second `ol_watch`
+(`userland/desktop/files/servers.c`), apart from the cloud's so that neither
+holds the other back; `cloud.c`'s begin, tick and end drive both. While the
+daemon runs and has registrations, the sidebar has a Servers group after Cloud
+and before Locations, one row a registration in the daemon's order, under the
+name the user gave it; a mounted server is not listed again under Locations.
+Without a registration or without the daemon the group and its title are not
+shown. A row is quiet while the server is not mounted, and then takes no drop.
+Its right end shows the failed mark for a failed connection, a question or
+blocked changes, else the syncing mark while connecting or while changes wait
+to be sent; a mounted server that is offline is quiet with no mark.
+
+The daemon's list of mounts (`MOUNTS`) is put into the table of mounts
+(`mounts.c`) before the sidebar is filled, so a mounted server counts as
+served by another machine from that moment, before the desktop's next answer
+lists it, and no place, favorite or row asks its file system anything.
+`fm_mounts_server` judges, by the text of the path alone, whether a path is in
+a server's mount and whether that mount takes changes (only when the daemon
+says `writable`); a path it cannot judge, one with `.` or `..`, one inside a
+deeper mount, or any path before the desktop's first answer, is not a
+server's.
 
 ## Related documents
 

@@ -88,6 +88,8 @@ record_rate_step(
 		total_bytes += rate->past_bytes[index];
 		total_us += rate->past_us[index];
 	}
+
+	/* The average over the seconds held. */
 	average = rate_bits(total_bytes, total_us);
 
 	/* A burst raises it fastest, a high average raises it, a low one lowers it. */
@@ -102,6 +104,8 @@ record_rate_step(
 	/* Kept inside the range. */
 	if (rate->quantizer > RECORD_QUANTIZER_MAX)
 		rate->quantizer = RECORD_QUANTIZER_MAX;
+
+	/* The range has a floor too. */
 	if (rate->quantizer < RECORD_QUANTIZER_MIN)
 		rate->quantizer = RECORD_QUANTIZER_MIN;
 

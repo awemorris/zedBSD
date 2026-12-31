@@ -628,6 +628,8 @@ frame_shape(
 	/* The recording's area: moved, or a new one drawn. */
 	if (edges == KWL_CURSOR_OWN_MOVE)
 		return SHAPE_MOVE;
+
+	/* A new area drawn. */
 	if (edges == KWL_CURSOR_OWN_CROSS)
 		return SHAPE_CROSSHAIR;
 

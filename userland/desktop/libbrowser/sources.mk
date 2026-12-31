@@ -197,6 +197,13 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wgsl/uniform-expression.c \
 	$(LIBBROWSER_DIR)/wgsl/uniform-statement.c \
 	$(LIBBROWSER_DIR)/wgsl/uniform-join.c \
+	$(LIBBROWSER_DIR)/wgsl/emit.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-type.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-stage.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-expression.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-statement.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-path.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-resource.c \
 	userland/desktop/libglesv2/glsl/module.c \
 	userland/desktop/libglesv2/glsl/arena.c
 

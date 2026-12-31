@@ -344,7 +344,9 @@ test_pan_drag(void)
 
 	caught = ph_pan_press(&pan, &view, TEST_START);
 	test_expect("drag: a press at rest catches nothing", caught == 0);
-	ph_pan_drag(&pan, 100.0, 0.0);
+
+	/* The picture stays 1 px behind the finger (its trembling is not followed). */
+	ph_pan_drag(&pan, 101.0, 0.0);
 	(void)ph_pan_step(&pan, &view, TEST_START + TEST_FRAME);
 	test_close("drag: left follows", test_left(&view), -1000.0);
 	test_close("drag: top stays", test_top(&view), -840.0);
@@ -366,7 +368,7 @@ test_pan_fling(void)
 
 	test_zoomed(&view, &pan, 800.0, 600.0, 4.0);
 	(void)ph_pan_press(&pan, &view, TEST_START);
-	ph_pan_drag(&pan, 50.0, 0.0);
+	ph_pan_drag(&pan, 51.0, 0.0);
 	(void)ph_pan_step(&pan, &view, TEST_START);
 	ph_pan_release(&pan, TEST_START, 1500.0, 0.0);
 	moved = test_run(&pan, &view, TEST_START, NULL);
@@ -436,7 +438,7 @@ test_pan_fixed_axis(void)
 	test_zoomed(&view, &pan, 800.0, 200.0, 2.0);
 	test_close("fixed: top before", test_top(&view), 160.0);
 	(void)ph_pan_press(&pan, &view, TEST_START);
-	ph_pan_drag(&pan, 100.0, 100.0);
+	ph_pan_drag(&pan, 101.0, 101.0);
 	(void)ph_pan_step(&pan, &view, TEST_START);
 	test_close("fixed: across", test_left(&view), -200.0);
 	test_close("fixed: top stays", test_top(&view), 160.0);

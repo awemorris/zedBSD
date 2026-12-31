@@ -52,6 +52,7 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I. -Iapps/keiland/include -Iuserland/desktop/files \
     -pthread -Wl,--wrap=fsync -Wl,--wrap=fdatasync -Wl,--wrap=unlink \
+    -Wl,--wrap=stat -Wl,--wrap=lstat -Wl,--wrap=fstat \
     tests/files-cross-fs-safety-host-test.c \
     tests/files-run-folder.c \
     userland/desktop/files/task.c \

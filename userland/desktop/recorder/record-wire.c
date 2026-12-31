@@ -44,7 +44,9 @@ record_fit(
 	/* The size as it is, unless the limit shrinks it. */
 	seen_width = width;
 	seen_height = height;
-	if (longest != 0U && (width > longest || height > longest)) {
+	if (longest != 0U &&
+	    (width > longest ||
+	     height > longest)) {
 		if (width >= height) {
 			seen_width = longest;
 			seen_height = ((uint64_t)height * longest) / width;
@@ -126,8 +128,14 @@ record_send(
 		count = sendmsg(socket, &header, MSG_NOSIGNAL | MSG_DONTWAIT);
 		if (count < 0 && errno == EINTR)
 			continue;
-		if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+
+		/* A full socket is waited out later rather than here. */
+		if (count < 0 &&
+		    (errno == EAGAIN ||
+		     errno == EWOULDBLOCK))
 			return EAGAIN;
+
+		/* Any other failure is the caller's to report. */
 		if (count < 0)
 			return errno;
 
@@ -183,8 +191,13 @@ record_reader_fill(
 
 	/* Takes what is there; an interrupted or empty read is nothing yet. */
 	count = recvmsg(socket, &header, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
-	if (count < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
+	if (count < 0 &&
+	    (errno == EINTR ||
+	     errno == EAGAIN ||
+	     errno == EWOULDBLOCK))
 		return 0;
+
+	/* A broken socket ends the talk. */
 	if (count < 0)
 		return -1;
 
@@ -227,14 +240,20 @@ record_reader_next(
 	/* A header first. */
 	if (reader->used < sizeof(head))
 		return 0;
+
+	/* Copies the header out, which the buffer may hold at any alignment. */
 	memcpy(&head, reader->buffer.bytes, sizeof(head));
 
 	/* A message of another version, type or size ends the talk. */
 	if (head.version != RECORD_VERSION)
 		return -1;
+
+	/* The size covers the header at least and fits the room a message has. */
 	size = head.size;
 	if (size < sizeof(head) || size > RECORD_MESSAGE_MAX)
 		return -1;
+
+	/* A type this direction does not take ends the talk. */
 	fixed = record_type_size(head.type, to_recorder);
 	if (fixed == 0U)
 		return -1;
@@ -268,6 +287,8 @@ record_reader_next(
 	if (head.type == RECORD_SLOT) {
 		if (reader->held == 0U)
 			return -1;
+
+		/* The oldest descriptor goes to this SLOT, and the others move up. */
 		*descriptor = reader->descriptors[0];
 		reader->held--;
 		for (index = 0U; index < reader->held; index++)
@@ -290,6 +311,8 @@ record_reader_close(
 	/* Each descriptor held is this process's own copy. */
 	for (index = 0U; index < reader->held; index++)
 		(void)close(reader->descriptors[index]);
+
+	/* Nothing is held any more. */
 	reader->held = 0U;
 }
 
@@ -303,22 +326,36 @@ record_type_size(
 	if (to_recorder) {
 		if (type == RECORD_START)
 			return sizeof(struct record_start);
+
+		/* A picture written into a slot. */
 		if (type == RECORD_PICTURE)
 			return sizeof(struct record_picture);
+
+		/* The end of the recording. */
 		if (type == RECORD_STOP)
 			return sizeof(struct record_stop);
+
+		/* A type the compositor does not send. */
 		return 0U;
 	}
 
 	/* The recorder's messages. */
 	if (type == RECORD_SLOT)
 		return sizeof(struct record_slot);
+
+	/* The answer that the encoder is open. */
 	if (type == RECORD_READY)
 		return sizeof(struct record_ready);
+
+	/* A slot given back. */
 	if (type == RECORD_FREE)
 		return sizeof(struct record_free);
+
+	/* The recording so far. */
 	if (type == RECORD_STATUS)
 		return sizeof(struct record_status);
+
+	/* The end of the file. */
 	if (type == RECORD_DONE)
 		return sizeof(struct record_done);
 
@@ -344,6 +381,8 @@ record_keep_descriptors(
 	for (item = CMSG_FIRSTHDR(header); item != NULL; item = CMSG_NXTHDR(header, item)) {
 		if (item->cmsg_level != SOL_SOCKET || item->cmsg_type != SCM_RIGHTS)
 			continue;
+
+		/* Takes each descriptor this control message carries. */
 		data = CMSG_DATA(item);
 		count = (item->cmsg_len - CMSG_LEN(0)) / sizeof(int);
 		for (index = 0U; index < count; index++) {
