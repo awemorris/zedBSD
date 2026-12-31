@@ -28,6 +28,6 @@ FLAGS="-std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
 $CC $FLAGS \
     -no-pie -Wl,--unresolved-symbols=ignore-all \
     tests/wayland-menu-tap-host-test.c \
-    userland/desktop/wayland/touchpad.c \
+    userland/desktop/wayland/touchpad.c userland/desktop/wayland/arrange.c \
     -o "$WORK/menu-tap"
 timeout 120 "$WORK/menu-tap"
