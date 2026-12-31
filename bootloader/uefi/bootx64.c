@@ -101,10 +101,6 @@
 #define SPLASH_MODE_WIDTH		1920U
 #define SPLASH_MODE_HEIGHT		1080U
 
-/* The GOP mode a boot with Ctrl held asks for: the early console's 80x30 fills it. */
-#define TEXT_MODE_WIDTH			640U
-#define TEXT_MODE_HEIGHT		480U
-
 /* The UTF-16 storage of a file path with its leading backslash and terminator. */
 #define KERNEL_PATH_CHAR16_STORAGE	(ZBL_KERN_CONFIG_KERNEL_PATH_STORAGE_SIZE + 1U)
 
@@ -184,8 +180,6 @@ struct loader_context {
 
 	/* Control-C was typed as the loader started, before it read the settings. */
 	int command_line_early;
-	/* The display mode as it was before the boot keys chose one. */
-	UINT32 mode_before_keys;
 
 	/*
 	 * How the first screen's wait ended, and whether the menu has looked for
@@ -497,7 +491,7 @@ static void console_ascii(struct loader_context *context, const char *string);
 static void console_hold(const char *string);
 static void console_flush(struct loader_context *context);
 static enum zbl_uefi_start_end read_typed_keys(struct loader_context *context, int returns);
-static EFI_STATUS prepare_screen(struct loader_context *context, struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, unsigned held);
+static EFI_STATUS prepare_screen(struct loader_context *context, struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping);
 static unsigned first_screen(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, const struct zbl_uefi_kern_config *unchanged, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, unsigned held, int command_line_typed);
 static enum zbl_uefi_start_end first_screen_wait(struct loader_context *context, struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, int command_line_typed);
 static void first_screen_reword(struct loader_context *context, const struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop);
@@ -1251,16 +1245,16 @@ read_typed_keys(
 }
 
 /*
- * Sets the display mode the configuration and the boot keys ask for and takes
- * its framebuffer; gop is 0 on a machine without a usable screen.  Returns
- * the error of a mode the screen does not have, which is left as it was.
+ * Sets the display mode the configuration asks for and takes its
+ * framebuffer; gop is 0 on a machine without a usable screen.  Returns the
+ * error of a mode the screen does not have, which is left as it was.
  *
- * When there is no video=, a boot with Ctrl held wishes for 640x480, where
- * the early console's 80 columns fill the screen.  Any other boot wishes for
- * the monitor's own size from its EDID, and, when the firmware has no EDID
- * or no mode that fits, a boot with a logo file (logo=PATH) for the GOP's
- * 1920x1080, the boot splash's size.  logo=firmware asks for no size, as
- * changing the mode would clear the firmware's picture.
+ * When there is no video=, a boot wishes for the monitor's own size from its
+ * EDID, and, when the firmware has no EDID or no mode that fits, a boot with
+ * a logo file (logo=PATH) for the GOP's 1920x1080, the boot splash's size.
+ * logo=firmware asks for no size, as changing the mode would clear the
+ * firmware's picture.  A boot with Ctrl held chooses the same way: the boot
+ * keys have only rewritten the parameters this reads (they drop logo=).
  */
 static EFI_STATUS
 prepare_screen(
@@ -1269,8 +1263,7 @@ prepare_screen(
 	const struct zbl_uefi_kern_config *configuration,
 	EFI_GRAPHICS_OUTPUT_PROTOCOL *gop,
 	struct zbl6_framebuffer *framebuffer,
-	struct zbl_uefi_framebuffer_mapping *mapping,
-	unsigned held)
+	struct zbl_uefi_framebuffer_mapping *mapping)
 {
 	char logo_path[ZBL_LOGO_PATH_MAX + 1U];
 	EFI_STATUS status;
@@ -1297,11 +1290,7 @@ prepare_screen(
 	/* Chooses the mode to wish for when video= names none. */
 	monitor_width = 0U;
 	monitor_height = 0U;
-	if ((held & ZBL_BOOT_OVERRIDE_KMSG) != 0U) {
-		/* Ctrl: the kernel messages are read on screen. */
-		wish_width = TEXT_MODE_WIDTH;
-		wish_height = TEXT_MODE_HEIGHT;
-	} else if (logo_named > 0 && !firmware_logo) {
+	if (logo_named > 0 && !firmware_logo) {
 		gop_vertical = (gop != 0 && gop->Mode != 0 && gop->Mode->Info != 0 &&
 				gop->Mode->Info->VerticalResolution > gop->Mode->Info->HorizontalResolution);
 		if (gop_vertical) {
@@ -1322,13 +1311,11 @@ prepare_screen(
 	if (gop == 0)
 		return EFI_SUCCESS;
 
-	/* Without Ctrl, the monitor's EDID names the size that suits it best. */
-	if ((held & ZBL_BOOT_OVERRIDE_KMSG) == 0U) {
-		monitor_known = zbl_uefi_video_monitor_size(context->boot, gop, &monitor_width, &monitor_height);
-		if (!monitor_known) {
-			monitor_width = 0U;
-			monitor_height = 0U;
-		}
+	/* The monitor's EDID names the size that suits it best. */
+	monitor_known = zbl_uefi_video_monitor_size(context->boot, gop, &monitor_width, &monitor_height);
+	if (!monitor_known) {
+		monitor_width = 0U;
+		monitor_height = 0U;
 	}
 
 	/*
@@ -1413,14 +1400,12 @@ first_screen(
 	if (status != EFI_SUCCESS)
 		fail_discovered(context, discovered, "Override parameters", status);
 
-	/* A Ctrl that came late, or one taken back, chooses the mode again. */
+	/*
+	 * A Ctrl that came late, or one taken back, chooses the mode again, as
+	 * it changes whether a logo names the size.
+	 */
 	if (((now ^ held) & ZBL_BOOT_OVERRIDE_KMSG) != 0U) {
-		/* Without Ctrl the choice starts from the mode the display was in. */
-		if ((held & ZBL_BOOT_OVERRIDE_KMSG) != 0U &&
-		    gop->SetMode != 0 &&
-		    gop->Mode->Mode != context->mode_before_keys)
-			(void)gop->SetMode(gop, context->mode_before_keys);
-		status = prepare_screen(context, discovered, configuration, gop, framebuffer, mapping, now);
+		status = prepare_screen(context, discovered, configuration, gop, framebuffer, mapping);
 		if (EFI_ERROR(status))
 			fail_discovered(context, discovered, "Select configured video mode", status);
 
@@ -1896,10 +1881,6 @@ usual_start(
 	/* The menu clears the modifiers held, which the start keeps. */
 	context->keys.held = *held;
 
-	/* The mode the display is in before a boot key chooses one. */
-	if (!again && gop != 0 && gop->Mode != 0)
-		context->mode_before_keys = gop->Mode->Mode;
-
 	/*
 	 * The modifiers choose the console's kernel messages (Ctrl) and the
 	 * console login (Shift), before anything reads the parameters for the
@@ -1910,7 +1891,7 @@ usual_start(
 		fail_discovered(context, discovered, "Override parameters", status);
 
 	/* Applies the optional display request before retaining framebuffer addresses. */
-	status = prepare_screen(context, discovered, configuration, gop, framebuffer, mapping, *held);
+	status = prepare_screen(context, discovered, configuration, gop, framebuffer, mapping);
 	if (EFI_ERROR(status)) {
 		failure_set(failure, "Select configured video mode", status);
 		return START_NO_VIDEO_MODE;
@@ -2734,7 +2715,7 @@ start_chosen(
 	/* Its video mode; the menu's boot takes no boot key. */
 	if (!EFI_ERROR(status)) {
 		refusal = "This screen has no mode of that size.";
-		status = prepare_screen(context, discovered, configuration, gop, framebuffer, mapping, 0U);
+		status = prepare_screen(context, discovered, configuration, gop, framebuffer, mapping);
 	}
 
 	/* What cannot be started leaves the menu up. */
