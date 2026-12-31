@@ -10,7 +10,9 @@ Each device is a block node of \fB/dev\fR. The names, the device numbers, the tr
 .PP
 Without the answer of the kernel, the tree is drawn from the names: a device whose name is that of a whole disk followed by digits, or by \fBp\fR and digits, is taken to be a partition of it (\fBsda1\fR of \fBsda\fR, \fBnvme0n1p2\fR of \fBnvme0n1\fR). A device that matches the name of a whole disk of \fBhw.diskstats\fR itself is never taken for a partition. Children are shown in the order of their first sector when it is known, otherwise by name; names are ordered with numbers as numbers, so that \fBsda2\fR comes before \fBsda10\fR.
 .PP
-The default columns are \fBNAME\fR, \fBMAJ:MIN\fR, \fBRM\fR, \fBSIZE\fR, \fBRO\fR, \fBTYPE\fR and \fBMOUNTPOINTS\fR. \fBTRAN\fR names the transport reported by the kernel: \fBnvme\fR, \fBusb\fR, \fBata\fR, \fBmmc\fR or \fBscsi\fR. The value \fBata\fR also covers a SATA disk behind an AHCI controller. A device the kernel does not name a transport for has none. There are no columns for the model, the serial number, the partition table type or the partition type, nor for the rotational flag; they are not available.
+The default columns are \fBNAME\fR, \fBMAJ:MIN\fR, \fBRM\fR, \fBSIZE\fR, \fBRO\fR, \fBTYPE\fR and \fBMOUNTPOINTS\fR. \fBTRAN\fR names the transport reported by the kernel: \fBnvme\fR, \fBusb\fR, \fBata\fR, \fBmmc\fR or \fBscsi\fR. The value \fBata\fR also covers a SATA disk behind an AHCI controller. A device the kernel does not name a transport for has none. There are no columns for the partition type or for the rotational flag; they are not available.
+.PP
+\fBVENDOR\fR, \fBMODEL\fR and \fBSERIAL\fR name a disk's hardware, and \fBPTTYPE\fR the kind of partition table found on it: \fBgpt\fR, \fBdos\fR (an MBR), \fBmac\fR or \fBsun\fR. All four are read from the kernel's block table, so any user sees them. An NVMe disk names its model and serial number but no vendor; the vendor of a SATA disk on an AHCI controller is \fBATA\fR; a USB disk names its SCSI vendor and product and the serial number string of the USB device. Other disks, and loop devices, leave the columns empty. A partition has no hardware names, and its \fBPTTYPE\fR is that of its disk. A disk with no partition table, or one whose MBR holds no usable entry, has an empty \fBPTTYPE\fR. A byte of a name that cannot be printed is shown as \fB?\fR. On an older kernel the columns are empty.
 .SH OPTIONS
 .TP
 \fB\-b\fR, \fB\-\-bytes\fR
@@ -59,7 +61,7 @@ With \fIdevice\fR operands, only those devices (written as \fB/dev/\fR\fIname\fR
 The block device nodes that are listed.
 .TP
 /dev/system
-Read for the table of mounts.
+Read for the table of mounts and for the block table.
 .SH EXIT STATUS
 .TP
 0
