@@ -186,6 +186,8 @@ main(
 	run_thread_checks();
 	run_sets_checks();
 	run_compute_checks();
+	run_texture_checks();
+	run_copy_checks();
 
 	/* The GPU. */
 	memset(&options, 0, sizeof(options));

@@ -431,6 +431,17 @@ struct bind_scroll_pending {
 /* How many window states told by the program wait for the hook (PAGE then NONE at once are both given). */
 #define BIND_FULLSCREEN_TOLD 4
 
+/* The fragment directive of a window's document (text-target.c). */
+struct bind_text_target {
+	char *arrived;			/* what the document was loaded with (NULL: it came with none) */
+	char *directive;		/* what is to be put to the document (NULL: the marks are taken away) */
+	int pending;			/* it has not been put to the document yet */
+	int allowed;			/* it may scroll to what it names */
+	int seek;			/* the load's next search scrolls to the first range again */
+	struct vm_cell **ranges;	/* live Ranges of the text it named, in its order (the window traces them) */
+	size_t range_count;
+};
+
 /*
  * The window of a page: the realm whose global object it is, the
  * document, the host, the prototypes of the interfaces, the window's own
@@ -447,14 +458,6 @@ struct bind_scroll_pending {
  * are the window's Storage objects, made when a script first asks for them
  * (NULL until then).
  */
-/* The fragment directive of a window's document (text-target.c). */
-struct bind_text_target {
-	char *arrived;			/* what the document was loaded with (NULL: it came with none) */
-	char *directive;		/* what is to be put to the document (NULL: the marks are taken away) */
-	int pending;			/* it has not been put to the document yet */
-	int allowed;			/* it may scroll to what it names */
-};
-
 struct bind_window {
 	struct vm_realm *realm;
 	/*
@@ -2256,7 +2259,7 @@ int bind_custom_concerns(const struct dom_element *element, const struct vm_stri
 int bind_mutation_adopted(struct dom_document *origin, struct dom_node *node);
 int bind_mutation_moved(struct dom_node *node);
 int bind_mutation_made(struct bind_window *caller, struct dom_node *root);
-int bind_custom_parsed(struct vm_cover cover, struct dom_document *document, int step, struct vm_string *name, struct dom_element **element);
+int bind_custom_parsed(struct vm_cover cover, struct dom_document *document, int step, struct vm_string *name, struct vm_object *registry, struct dom_element **element);
 int bind_mutation_forms_children(struct bind_window *window, struct dom_node *parent, struct dom_node *const *nodes, size_t count);
 int bind_mutation_forms_attribute(struct bind_window *window, struct dom_element *element, struct vm_string *name, int ns);
 int bind_mutation_forms_reset(struct bind_window *window, struct dom_element *form);
@@ -2725,6 +2728,10 @@ int bind_navigation_refusal(struct vm_realm *realm, vm_value this_value, const v
 /* The directive to be put to a window's document (text-target.c): sets it (NULL: takes the marks away), and releases the record. */
 int bind_window_set_text_directive(struct bind_window *window, const char *directive, int allowed);
 void bind_window_release_text_target(struct bind_window *window);
+void bind_text_target_trace(struct vm_heap *heap, struct bind_window *window);
+int bind_element_style(struct bind_window *window, struct dom_element *element, struct css_style *style);
+int bind_range_between(struct bind_window *window, struct dom_node *start, uint32_t start_offset, struct dom_node *end, uint32_t end_offset, vm_value *result);
+void bind_scroll_range_into_view(struct bind_window *window, struct dom_node *node, uint32_t offset, struct dom_node *end, uint32_t end_offset, int stay);
 /* The natives of cookieStore (document.c): the cookies of the window's document, and one written to it. */
 int bind_cookie_list(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_cookie_write(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

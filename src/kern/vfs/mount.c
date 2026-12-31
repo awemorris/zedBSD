@@ -15,7 +15,8 @@
  * mounts re-expose an inode of another mount under a new path.
  *
  * The unmount of a volume that stopped taking writes fails once, to say so,
- * and the next one goes on.
+ * and the next one goes on.  Each of them writes what the volume left in the
+ * buffer cache, and what the disk does not take is discarded with the mount.
  */
 
 #include "kern/mount.h"
@@ -25,6 +26,7 @@
 #include "kern/sched.h"
 #include "kern/thread.h"
 #include "kern/writeback.h"
+#include "kern/buf.h"
 #include "kern/readahead.h"
 #include "kern/backing-claim.h"
 #include "kern/file.h"
@@ -80,6 +82,15 @@ struct mount_io_boundary {
 	struct readahead_boundary readahead;
 };
 
+/* What an unmount knows of the lines its volume left unwritten. */
+struct unmount_left {
+	/* What the last writes and the discard met. */
+	struct buf_left buf;
+
+	/* The last writes were tried. */
+	int written;
+};
+
 extern int readahead_boundary_begin(struct readahead_boundary *, struct mount *) __attribute__((weak));
 extern void readahead_boundary_end(struct readahead_boundary *) __attribute__((weak));
 extern int writeback_unmount_begin(struct mount *, struct writeback_unmount *) __attribute__((weak));
@@ -92,6 +103,10 @@ extern int vm_object_sync_mount_buffer(struct mount *, void *, size_t) __attribu
 extern int vm_object_writeback_mount(struct mount *, void *, size_t) __attribute__((weak));
 extern int vm_object_discard_mount_refs(struct mount *, struct inode *, unsigned *) __attribute__((weak));
 extern int vm_object_discard_mount(struct mount *, uint64_t *) __attribute__((weak));
+
+/* The block cache, which a kernel without a disk leaves out. */
+extern void buf_write_left(struct disk *, uint64_t, struct buf_left *) __attribute__((weak));
+extern int buf_discard_dirty(struct disk *, struct buf_left *) __attribute__((weak));
 
 extern void io_error_record(struct io_error_state *, int) __attribute__((weak));
 extern void io_error_snapshot(struct io_error_state *, struct io_error_snapshot *) __attribute__((weak));
@@ -136,11 +151,14 @@ static int mount_failed_before(struct mount *mountp);
 static void mount_leave_behind(struct mount *mountp, int medium_gone);
 static int mount_adopt_private(const char *type_name, int flags, void *data, const struct path *parent, const char *name);
 static void unlink_child(struct mount *mountp);
-static int prepare_filesystem_destroy(struct mount *mountp, unsigned expected_refs);
-static void finalize_filesystem_destroy(struct mount *mountp);
+static int prepare_filesystem_destroy(struct mount *mountp, unsigned expected_refs, struct unmount_left *left);
+static void finalize_filesystem_destroy(struct mount *mountp, struct unmount_left *left);
 static int sync_pages(struct mount *mountp);
 static int unmount_failed(struct mount *mountp, int error);
 static int unmount_tell(struct mount *mountp);
+static int write_left(struct mount *mountp, struct disk *disk, struct unmount_left *left);
+static int write_last(struct mount *mountp, struct unmount_left *left);
+static void discard_left(struct mount *mountp, struct disk *disk, struct unmount_left *left, const char *why);
 static void detach_mount(struct mount *mountp);
 static void mount_writeback_default(struct mount *mountp);
 static int reserve_mount(struct mount *mountp, const struct path *directory, const char *name, const struct inode *expected);
@@ -2097,6 +2115,7 @@ unmount_private(
 	struct mount *mountp)
 {
 	struct mount_io_boundary boundary = { 0 };
+	struct unmount_left left = { 0 };
 	unsigned expected_refs;
 	unsigned long irq;
 	int error, entered;
@@ -2143,7 +2162,7 @@ unmount_private(
 
 	if (entered)
 		namespace_gate_leave();
-	error = prepare_filesystem_destroy(mountp, expected_refs);
+	error = prepare_filesystem_destroy(mountp, expected_refs, &left);
 	if (error != 0) {
 		irq = spin_lock_irqsave(&namespace_lock);
 		mountp->m_state = MOUNT_STATE_LIVE;
@@ -2153,7 +2172,7 @@ unmount_private(
 	}
 
 	mount_io_finish(&boundary, 1);
-	finalize_filesystem_destroy(mountp);
+	finalize_filesystem_destroy(mountp, &left);
 	mount_free(mountp);
 
 	/* Reports the unmounted filesystem. */
@@ -3429,12 +3448,115 @@ unmount_tell(
 	return 0;
 }
 
+/*
+ * Writes what a volume left in the cache, for a bounded time.  Returns ENOMEM
+ * when a want of memory alone kept some of it from the disk, and 0 otherwise:
+ * what the disk did not take is the caller's to discard.
+ */
+static int
+write_left(
+	struct mount *mountp,
+	struct disk *disk,
+	struct unmount_left *left)
+{
+	/* Starts the account of the last writes. */
+	kern_memset(left, 0, sizeof(*left));
+	left->written = 1;
+	if (buf_write_left == NULL)
+		return 0;
+
+	/* Writes the lines, and names a flush that failed after them. */
+	buf_write_left(disk, BUF_LAST_WRITE_MS, &left->buf);
+	if (left->buf.flush_error != 0) {
+		kern_logf("mount: %s: %s failed the cache flush after the last writes (error %d)\n",
+			  mountp->m_path, disk->d_name, left->buf.flush_error);
+	}
+
+	/* A want of memory is worth another try later. */
+	if (left->buf.no_memory)
+		return ENOMEM;
+
+	/* Succeeded, or the disk took no more. */
+	return 0;
+}
+
+/*
+ * Writes what a stopped volume left, and its closed transaction when the disk
+ * took all of that.  Returns ENOMEM when memory was short, and 0 otherwise.
+ */
+static int
+write_last(
+	struct mount *mountp,
+	struct unmount_left *left)
+{
+	int error;
+
+	/* Writes the lines. */
+	error = write_left(mountp, mountp->m_disk, left);
+
+	/* Seals the transaction only behind lines the disk took, every one. */
+	if (error == 0 &&
+	    left->buf.ended == 0 &&
+	    left->buf.failed == 0 &&
+	    left->buf.flush_error == 0) {
+		mountp->m_unmount_last = UNMOUNT_LAST_JOURNAL;
+		error = mount_sync_backend(mountp);
+		mountp->m_unmount_last = 0;
+	}
+
+	/* What the disk refused is discarded with the mount. */
+	if (error != ENOMEM)
+		return 0;
+
+	/* Keeps the volume mounted: the disk may take the rest once there is memory. */
+	kern_logf("mount: %s: memory was short for the last writes; the volume stays mounted\n",
+		  mountp->m_path);
+	return ENOMEM;
+}
+
+/* Gives up what a volume that goes away left unwritten, and says how much. */
+static void
+discard_left(
+	struct mount *mountp,
+	struct disk *disk,
+	struct unmount_left *left,
+	const char *why)
+{
+	uint64_t metadata;
+	int error;
+
+	/* A kernel without the block cache has nothing to give up. */
+	if (buf_discard_dirty == NULL)
+		return;
+
+	/* Takes the lines out of the cache's unwritten ones. */
+	error = buf_discard_dirty(disk, &left->buf);
+	if (error != 0) {
+		kern_logf("mount: %s: what %s had not taken could not be discarded (error %d)\n",
+			  mountp->m_path, disk->d_name, error);
+	}
+
+	/* Says how much was lost; a journal's own copies are metadata. */
+	metadata = left->buf.metadata + left->buf.journal;
+	if (left->buf.content != 0 || metadata != 0) {
+		kern_logf("mount: %s: at least %llu bytes of files and %llu of metadata that %s had not taken are discarded, as %s\n",
+			  mountp->m_path,
+			  (unsigned long long)left->buf.content,
+			  (unsigned long long)metadata,
+			  disk->d_name,
+			  why);
+	}
+}
+
 /* Checks that a mount can be destroyed and asks its filesystem to prepare. */
 static int
 prepare_filesystem_destroy(
 	struct mount *mountp,
-	unsigned expected_refs)
+	unsigned expected_refs,
+	struct unmount_left *left)
 {
+	int stopped;
+	int status;
 	int error;
 
 	/* Children or extra references keep the mount busy. */
@@ -3449,17 +3571,37 @@ prepare_filesystem_destroy(
 	if (error != 0)
 		return error;
 
-	/* Syncs the mount. */
+	/* Syncs the mount; a volume that had stopped leaves its disk to the writes below. */
+	stopped = mount_stopped(mountp);
+	if (stopped)
+		mountp->m_unmount_last = UNMOUNT_LAST_QUIET;
 	error = mount_sync(mountp);
+	mountp->m_unmount_last = 0;
+
+	/*
+	 * Writes what a stopped volume left, before its journal goes away: the
+	 * closed transaction cannot be sealed any more after that.  An unmount
+	 * that fails below has written it too, for a user who takes the medium
+	 * away then.
+	 */
+	status = 0;
+	if (stopped)
+		status = write_last(mountp, left);
+
+	/* Reports the failure of the sync. */
 	if (error != 0) {
 		error = unmount_failed(mountp, error);
 		return error;
 	}
 
-	/* A stopped volume fails one unmount. */
+	/* A stopped volume fails one unmount, whatever the disk took just now. */
 	error = unmount_tell(mountp);
 	if (error != 0)
 		return error;
+
+	/* Keeps the volume mounted while memory alone is short. */
+	if (status != 0)
+		return status;
 
 	/* Lets the filesystem refuse. */
 	if (mountp->m_type != NULL && mountp->m_type->prepare_unmount != NULL)
@@ -3478,6 +3620,14 @@ prepare_filesystem_destroy(
 	if (error != 0)
 		return error;
 
+	/* A private mount goes on at once, so what it left is written here. */
+	stopped = mount_stopped(mountp);
+	if (stopped && !left->written) {
+		error = write_last(mountp, left);
+		if (error != 0)
+			return error;
+	}
+
 	/* Succeeded. */
 	return 0;
 }
@@ -3485,8 +3635,12 @@ prepare_filesystem_destroy(
 /* Releases a mount's root inode, inodes, filesystem, and disk. */
 static void
 finalize_filesystem_destroy(
-	struct mount *mountp)
+	struct mount *mountp,
+	struct unmount_left *left)
 {
+	int stopped;
+	int status;
+
 	/* No refusal remains: drop filesystem directory owners before inode purge. */
 	inode_cache_retire_namespace(mountp);
 
@@ -3496,9 +3650,26 @@ finalize_filesystem_destroy(
 	}
 
 	inode_cache_purge_mount(mountp);
+
+	/* Asks before the file system frees the state that answers. */
+	stopped = mount_stopped(mountp);
 	if (mountp->m_type != NULL && mountp->m_type->unmount != NULL)
 		mountp->m_type->unmount(mountp);
 	if (mountp->m_disk != NULL) {
+		/*
+		 * Gives up what the disk did not take while the disk is still
+		 * open: its partition cannot go away, nor another mount take
+		 * the range.  No refusal is possible here, so a volume that
+		 * stopped only now has its last writes tried once.
+		 */
+		status = disk_media_status(mountp->m_disk);
+		if (status != 0) {
+			discard_left(mountp, mountp->m_disk, left, "its medium is gone");
+		} else if (stopped) {
+			if (!left->written)
+				(void)write_left(mountp, mountp->m_disk, left);
+			discard_left(mountp, mountp->m_disk, left, "the volume had stopped");
+		}
 		disk_close(mountp->m_disk);
 		mountp->m_disk = NULL;
 	}
@@ -3814,6 +3985,7 @@ unmount_revoked_owned(
 	struct mount *mountp)
 {
 	struct mount_io_boundary boundary = { 0 };
+	struct unmount_left left = { 0 };
 	unsigned long irq;
 	unsigned expected;
 	unsigned vm_refs;
@@ -3895,9 +4067,9 @@ unmount_revoked_owned(
 	kern_logf("unmount: %s: revoked medium discarded; VM dirty bytes=%llu, dirty inodes=%u\n",
 	    mountp->m_path, (unsigned long long)dirty_bytes, dirty_inodes);
 
-	/* The disk retirement owner later disposes shared physical buffers. */
+	/* The clean lines of the disk go with the disk. */
 	mount_io_finish(&boundary, 1);
-	finalize_filesystem_destroy(mountp);
+	finalize_filesystem_destroy(mountp, &left);
 	entered = namespace_gate_join();
 	inode_dir_changed(mountp->m_cover.p_inode);
 	detach_mount(mountp);
@@ -3927,6 +4099,7 @@ unmount_owned(
 	struct mount *mountp)
 {
 	struct mount_io_boundary boundary = { 0 };
+	struct unmount_left left = { 0 };
 	unsigned expected_refs;
 	unsigned long irq;
 	int error;
@@ -3994,7 +4167,7 @@ unmount_owned(
 	 * Sync and teardown may call back through an overlay into the VFS.
 	 */
 	if ((mountp->m_internal_flags & MOUNT_BIND_INTERNAL) == 0) {
-		error = prepare_filesystem_destroy(mountp, expected_refs);
+		error = prepare_filesystem_destroy(mountp, expected_refs, &left);
 		if (error != 0) {
 			entered = namespace_gate_join();
 			irq = spin_lock_irqsave(&namespace_lock);
@@ -4008,7 +4181,7 @@ unmount_owned(
 		}
 
 		mount_io_finish(&boundary, 1);
-		finalize_filesystem_destroy(mountp);
+		finalize_filesystem_destroy(mountp, &left);
 	}
 
 	mount_io_finish(&boundary, 1);

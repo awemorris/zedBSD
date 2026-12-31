@@ -11,6 +11,21 @@
  *   told-pages       a want of memory for the pages passes; their refusal tells
  *   told-private     a private mount, with nobody to tell, goes at once
  *   told-read-only   a read-only mount has not stopped
+ *   left-written     what is left is written, but for the bad blocks, which are given up
+ *   left-first       the unmount that fails for the stop has written what it could
+ *   left-late        a volume that stops as its inodes go still writes its lines
+ *   left-limit       failing writes end after a minute, and the unmount with them
+ *   left-long        one command of a minute and a half ends the writes of an unmount
+ *   left-reseal      the closed transaction goes to a disk that works again
+ *   left-uncommitted what was never committed does not reach the disk
+ *   left-gone        a removed medium takes nothing, and nothing waits for it
+ *   left-neighbour   the lines before and after a partition stay
+ *   left-healthy     a healthy unmount gives up nothing
+ *   short-keeps      a want of memory keeps the volume mounted and its lines
+ *   short-mixed      the same beside blocks that are bad
+ *   short-slow       the same when each write takes seconds to find no memory
+ *   short-once       one write short of memory, at each place, loses nothing
+ *   short-reseal     memory short for the closed transaction alone
  *
  * Build and run it with tests/ufs-umount-host-test.sh.  The last line of a
  * scenario that passes is "NAME: PASS".
@@ -26,8 +41,17 @@
 /* The blocks of a line. */
 #define TEST_LINE_BLOCKS	8U
 
-/* The lines of the log that say that an unmount fails for the stop. */
+/* The lines written beside the volume in one scenario, and what the first of them hold. */
+#define TEST_LINES		12U
+#define TEST_VALUE		0x61U
+
+/* The lines of the log that say that an unmount fails for the stop, that lines are given up, and that memory was short. */
 static unsigned told_said;
+static unsigned discarded_said;
+static unsigned memory_said;
+
+/* Whether the volume stops as its inodes are let go, with new lines in the cache. */
+static int stop_late;
 
 /* What the page phase of a stopped volume answers, once, and how often it ran. */
 static int pages_answer;
@@ -40,9 +64,31 @@ static void scenario_told_busy(void);
 static void scenario_told_pages(void);
 static void scenario_told_private(void);
 static void scenario_told_read_only(void);
+static void scenario_left_written(void);
+static void scenario_left_first(void);
+static void scenario_left_late(void);
+static void scenario_left_limit(void);
+static void scenario_left_long(void);
+static void scenario_left_reseal(void);
+static void scenario_left_uncommitted(void);
+static void scenario_left_gone(void);
+static void scenario_left_neighbour(void);
+static void scenario_left_healthy(void);
+static void scenario_short_keeps(void);
+static void scenario_short_mixed(void);
+static void scenario_short_slow(void);
+static void scenario_short_once(void);
+static void scenario_short_reseal(void);
+static void late_flush(void);
 static void read_log(const char *line);
 static int volume_mount_error(int flags);
 static uint64_t dirty_bytes(void);
+static unsigned lines_there(unsigned count, uint8_t value);
+static void memory_short(int is);
+static void nothing_left(uint64_t clean);
+static void fail_commit(void);
+void __real_inode_cache_purge_mount(struct mount *mountp);
+void __wrap_inode_cache_purge_mount(struct mount *mountp);
 static void volume_mount(int flags);
 static void stop_volume(void);
 static void make_directory(const char *name);
@@ -57,7 +103,22 @@ static const struct scenario scenarios[] = {
 	{ "told-busy", scenario_told_busy },
 	{ "told-pages", scenario_told_pages },
 	{ "told-private", scenario_told_private },
-	{ "told-read-only", scenario_told_read_only }
+	{ "told-read-only", scenario_told_read_only },
+	{ "left-written", scenario_left_written },
+	{ "left-first", scenario_left_first },
+	{ "left-late", scenario_left_late },
+	{ "left-limit", scenario_left_limit },
+	{ "left-long", scenario_left_long },
+	{ "left-reseal", scenario_left_reseal },
+	{ "left-uncommitted", scenario_left_uncommitted },
+	{ "left-gone", scenario_left_gone },
+	{ "left-neighbour", scenario_left_neighbour },
+	{ "left-healthy", scenario_left_healthy },
+	{ "short-keeps", scenario_short_keeps },
+	{ "short-mixed", scenario_short_mixed },
+	{ "short-slow", scenario_short_slow },
+	{ "short-once", scenario_short_once },
+	{ "short-reseal", scenario_short_reseal }
 };
 
 /* Runs the scenario its first argument names on the image its second names. */
@@ -67,6 +128,12 @@ main(
 	char **argv)
 {
 	int status;
+
+	/* One scenario has a volume that shares its first and last line with a neighbour. */
+	if (argc > 1 && kern_strcmp(argv[1], "left-neighbour") == 0) {
+		partition_shift = 4;
+		partition_tail = 4;
+	}
 
 	during_log = read_log;
 	status = run_scenarios(scenarios, sizeof(scenarios) / sizeof(scenarios[0]), argc, argv);
@@ -202,6 +269,386 @@ scenario_told_read_only(void)
 	CHECK(told_said == 0);
 }
 
+/*
+ * The second unmount of a stopped volume writes the lines the disk takes and
+ * gives up those of the bad blocks: nothing of the volume waits any more.
+ */
+static void
+scenario_left_written(void)
+{
+	uint64_t clean;
+	unsigned flags;
+
+	/* With a journal and without one. */
+	for (flags = 0; flags < 2; flags++) {
+		clean = dirty_bytes();
+		volume_mount(flags == 0 ? 0 : MOUNT_NO_JOURNAL);
+		ANSWER(mount_sync_all(), 0);
+		stop_volume();
+		dirty_lines(TEST_LINES, (uint8_t)(TEST_VALUE + flags));
+		bad_sectors[TEST_LINE] = 1;
+		bad_sectors[TEST_LINE + 5U * TEST_LINE_BLOCKS] = 1;
+		ANSWER(unmount("/vol", 0), EIO);
+		CHECK(discarded_said == flags);
+		ANSWER(unmount("/vol", 0), 0);
+		CHECK(discarded_said == flags + 1U);
+		CHECK(lines_there(TEST_LINES, (uint8_t)(TEST_VALUE + flags)) == TEST_LINES - 2U);
+		bad_sectors[TEST_LINE] = 0;
+		bad_sectors[TEST_LINE + 5U * TEST_LINE_BLOCKS] = 0;
+		nothing_left(clean);
+	}
+}
+
+/* The unmount that fails to tell of the stop has written the lines: a user who takes the medium away loses none. */
+static void
+scenario_left_first(void)
+{
+	volume_mount(0);
+	ANSWER(mount_sync_all(), 0);
+	stop_volume();
+	dirty_lines(TEST_LINES, TEST_VALUE);
+	ANSWER(unmount("/vol", 0), EIO);
+	CHECK(lines_there(TEST_LINES, TEST_VALUE) == TEST_LINES);
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(discarded_said == 0);
+}
+
+/* The volume stops when nothing can refuse the unmount any more, with lines that were never tried. */
+static void
+scenario_left_late(void)
+{
+	uint64_t clean;
+
+	clean = dirty_bytes();
+	volume_mount(0);
+	ANSWER(mount_sync_all(), 0);
+	stop_late = 1;
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(stop_late == 0);
+	CHECK(lines_there(TEST_LINES, TEST_VALUE) == TEST_LINES);
+	CHECK(discarded_said == 0);
+	nothing_left(clean);
+}
+
+/* Writes that fail after a long wait end after a minute of it: the unmount gives up the rest. */
+static void
+scenario_left_limit(void)
+{
+	uint64_t clean;
+	uint64_t start;
+
+	clean = dirty_bytes();
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	stop_volume();
+	dirty_lines(100, TEST_VALUE);
+	write_error = EIO;
+	fail_cost = kern_ms_to_ticks(6000);
+	ANSWER(unmount("/vol", 0), EIO);
+	start = ticks;
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(ticks - start >= kern_ms_to_ticks(60000));
+	CHECK(ticks - start < kern_ms_to_ticks(70000));
+	CHECK(discarded_said == 1);
+	write_error = 0;
+	nothing_left(clean);
+}
+
+/* A disk that fails each command after 90 seconds, with changes in the journal too: one command an unmount. */
+static void
+scenario_left_long(void)
+{
+	uint64_t clean;
+	uint64_t start;
+	unsigned n;
+
+	clean = dirty_bytes();
+	volume_mount(0);
+	ANSWER(mount_sync_all(), 0);
+	make_directory("lost");
+	fail_commit();
+	dirty_lines(TEST_LINES, TEST_VALUE);
+	write_error = EIO;
+	fail_cost = kern_ms_to_ticks(90000);
+	for (n = 0; n < 2; n++) {
+		start = ticks;
+		ANSWER(unmount("/vol", 0), n == 0 ? EIO : 0);
+		CHECK(ticks - start < kern_ms_to_ticks(91000));
+	}
+	CHECK(discarded_said == 1);
+	write_error = 0;
+	nothing_left(clean);
+}
+
+/* The transaction whose seal failed reaches the disk when that works again before the unmount. */
+static void
+scenario_left_reseal(void)
+{
+	volume_mount(0);
+	ANSWER(mount_sync_all(), 0);
+	make_directory("saved");
+	fail_commit();
+	ANSWER(unmount("/vol", 0), EIO);
+	ANSWER(unmount("/vol", 0), 0);
+	volume_mount(0);
+	CHECK(have_directory("saved"));
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* The homes of a transaction the journal never held stay as they were: the next mount shows the state before it. */
+static void
+scenario_left_uncommitted(void)
+{
+	uint64_t clean;
+
+	clean = dirty_bytes();
+	volume_mount(0);
+	make_directory("before");
+	ANSWER(mount_sync_all(), 0);
+	make_directory("lost");
+	write_error = EIO;
+	(void)mount_sync_backend(volume);
+	CHECK(stops_said == 1);
+	ANSWER(unmount("/vol", 0), EIO);
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(discarded_said == 1);
+	write_error = 0;
+	nothing_left(clean);
+	volume_mount(0);
+	CHECK(have_directory("before"));
+	CHECK(!have_directory("lost"));
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* A medium taken away from a stopped volume gets no request, and the cache keeps nothing for it. */
+static void
+scenario_left_gone(void)
+{
+	uint64_t clean;
+	unsigned writes;
+
+	clean = dirty_bytes();
+	volume_mount(0);
+	ANSWER(mount_sync_all(), 0);
+	make_directory("lost");
+	dirty_lines(TEST_LINES, TEST_VALUE);
+	stop_volume();
+	disk_media_revoke(volume_disk);
+	writes = write_requests;
+	ANSWER(unmount("/vol", 0), EIO);
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(write_requests == writes);
+	CHECK(discarded_said == 1);
+	CHECK(dirty_bytes() == clean);
+}
+
+/* The blocks the volume's first and last line share with a neighbour are not the volume's to give up. */
+static void
+scenario_left_neighbour(void)
+{
+	static uint8_t data[TEST_SECTOR];
+	struct io_context context;
+	struct disk *whole;
+	uint64_t last;
+	unsigned n;
+
+	whole = volume_disk->d_parent;
+	last = partition_shift + volume_disk->d_block_count;
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	stop_volume();
+	kern_memset(data, TEST_VALUE, sizeof(data));
+	kern_memset(&context, 0, sizeof(context));
+	ANSWER(disk_write_context(whole, 0, 1, data, &context), 0);
+	ANSWER(disk_write_context(whole, last, 1, data, &context), 0);
+	write_error = EIO;
+	dirty_lines(TEST_LINES, TEST_VALUE);
+	ANSWER(unmount("/vol", 0), EIO);
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(discarded_said == 1);
+
+	/* The disk works again: the neighbour's blocks are written, the volume's are not. */
+	write_error = 0;
+	ticks += kern_ms_to_ticks(60000);
+	for (n = 0; n < 3; n++)
+		(void)buf_sync(whole);
+	CHECK(image[-(long)(partition_shift * TEST_SECTOR)] == TEST_VALUE);
+	CHECK(image[volume_disk->d_block_count * TEST_SECTOR] == TEST_VALUE);
+	CHECK(lines_there(TEST_LINES, TEST_VALUE) == 0);
+}
+
+/* What waits in the cache when a healthy volume goes is written later, as ever. */
+static void
+scenario_left_healthy(void)
+{
+	volume_mount(0);
+	ANSWER(mount_sync_all(), 0);
+	during_flush_number = flushes + 1U;
+	during_flush = late_flush;
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(during_flush == NULL);
+	CHECK(discarded_said == 0);
+	ANSWER(buf_sync(volume_disk), 0);
+	CHECK(lines_there(TEST_LINES, TEST_VALUE) == TEST_LINES);
+}
+
+/* Memory runs out for the last writes: nothing is given up, and the unmount after it is back writes them all. */
+static void
+scenario_short_keeps(void)
+{
+	uint64_t clean;
+
+	clean = dirty_bytes();
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	stop_volume();
+	dirty_lines(TEST_LINES, TEST_VALUE);
+	memory_short(1);
+	ANSWER(unmount("/vol", 0), EIO);
+	ANSWER(unmount("/vol", 0), ENOMEM);
+	ANSWER(unmount("/vol", 0), ENOMEM);
+	CHECK(memory_said == 3);
+	memory_short(0);
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(discarded_said == 0);
+	CHECK(lines_there(TEST_LINES, TEST_VALUE) == TEST_LINES);
+	nothing_left(clean);
+}
+
+/* The same with two bad blocks among them, which alone are given up. */
+static void
+scenario_short_mixed(void)
+{
+	uint64_t clean;
+
+	clean = dirty_bytes();
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	stop_volume();
+	dirty_lines(TEST_LINES, TEST_VALUE);
+	bad_sectors[TEST_LINE] = 1;
+	bad_sectors[TEST_LINE + TEST_LINE_BLOCKS] = 1;
+	memory_short(1);
+	nomem_from = TEST_LINE + 2U * TEST_LINE_BLOCKS;
+	ANSWER(unmount("/vol", 0), EIO);
+	ANSWER(unmount("/vol", 0), ENOMEM);
+	memory_short(0);
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(discarded_said == 1);
+	CHECK(lines_there(TEST_LINES, TEST_VALUE) == TEST_LINES - 2U);
+	bad_sectors[TEST_LINE] = 0;
+	bad_sectors[TEST_LINE + TEST_LINE_BLOCKS] = 0;
+	nothing_left(clean);
+}
+
+/* Each write waits seven seconds for memory: the unmount ends after a minute and still gives up nothing. */
+static void
+scenario_short_slow(void)
+{
+	uint64_t start;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	stop_volume();
+	dirty_lines(TEST_LINES * 4U, TEST_VALUE);
+	memory_short(1);
+	fail_cost = kern_ms_to_ticks(7000);
+	ANSWER(unmount("/vol", 0), EIO);
+	start = ticks;
+	ANSWER(unmount("/vol", 0), ENOMEM);
+	CHECK(ticks - start < kern_ms_to_ticks(75000));
+	memory_short(0);
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(discarded_said == 0);
+	CHECK(lines_there(TEST_LINES * 4U, TEST_VALUE) == TEST_LINES * 4U);
+}
+
+/* One write of the last ones finds no memory, whichever it is: the directory is there afterwards. */
+static void
+scenario_short_once(void)
+{
+	char name[4];
+	unsigned place;
+	unsigned tries;
+	int error;
+
+	for (place = 0; place < 26U; place++) {
+		name[0] = 's';
+		name[1] = (char)('a' + place);
+		name[2] = '\0';
+		volume_mount(0);
+		ANSWER(mount_sync_all(), 0);
+		make_directory(name);
+		fail_commit();
+		nomem_after = (int)place;
+		error = EIO;
+		for (tries = 0; tries < 4U && error != 0; tries++) {
+			error = unmount("/vol", 0);
+			CHECK(error == 0 || error == EIO || error == ENOMEM);
+		}
+		CHECK(error == 0);
+		nomem_after = -1;
+		volume_mount(0);
+		CHECK(have_directory(name));
+		ANSWER(unmount("/vol", 0), 0);
+	}
+}
+
+/* Memory is short only for the closed transaction: that alone keeps the volume mounted. */
+static void
+scenario_short_reseal(void)
+{
+	struct buf_left left;
+	uint64_t journal;
+
+	volume_mount(0);
+	ANSWER(mount_sync_all(), 0);
+	for (journal = 0; journal < image_bytes / TEST_SECTOR; journal++) {
+		if (kern_memcmp(image + journal * TEST_SECTOR, "ZUJ3", 4) == 0)
+			break;
+	}
+	CHECK(journal < image_bytes / TEST_SECTOR);
+	make_directory("saved");
+	fail_commit();
+
+	/* The lines that can go have gone before memory runs out. */
+	ticks += kern_ms_to_ticks(60000);
+	flusher_pass();
+	memory_short(1);
+	nomem_from = journal;
+	nomem_end = journal + 8192U;
+	kern_memset(&left, 0, sizeof(left));
+	buf_write_left(volume_disk, BUF_LAST_WRITE_MS, &left);
+	CHECK(left.no_memory == 0 && left.failed == 0 && left.ended == 0);
+	ANSWER(unmount("/vol", 0), EIO);
+	ANSWER(unmount("/vol", 0), ENOMEM);
+	memory_short(0);
+	ANSWER(unmount("/vol", 0), 0);
+	volume_mount(0);
+	CHECK(have_directory("saved"));
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* Dirties lines beside the volume while its last flush runs. */
+static void
+late_flush(void)
+{
+	dirty_lines(TEST_LINES, TEST_VALUE);
+}
+
+/* Lets the inodes go, and then stops the volume with new lines in the cache when a scenario asks for it. */
+void
+__wrap_inode_cache_purge_mount(
+	struct mount *mountp)
+{
+	__real_inode_cache_purge_mount(mountp);
+	if (!stop_late || mountp != volume)
+		return;
+	stop_late = 0;
+	dirty_lines(TEST_LINES, TEST_VALUE);
+	stop_volume();
+}
+
 /* Counts the lines of the log about an unmount. */
 static void
 read_log(
@@ -209,6 +656,10 @@ read_log(
 {
 	if (strstr(line, "the unmount fails once to say so") != NULL)
 		told_said++;
+	if (strstr(line, "had not taken are discarded") != NULL)
+		discarded_said++;
+	if (strstr(line, "memory was short for the last writes") != NULL)
+		memory_said++;
 }
 
 /* The page cache of a stopped volume, which answers what a scenario asked for, once. */
@@ -362,6 +813,25 @@ dirty_lines(
 	volume_disk->d_flags = flags;
 }
 
+/* How many of the lines are on the disk with a value. */
+static unsigned
+lines_there(
+	unsigned count,
+	uint8_t value)
+{
+	uint64_t at;
+	unsigned there;
+	unsigned n;
+
+	there = 0;
+	for (n = 0; n < count; n++) {
+		at = (TEST_LINE + (uint64_t)n * TEST_LINE_BLOCKS) * TEST_SECTOR;
+		if (image[at] == value)
+			there++;
+	}
+	return there;
+}
+
 /* The bytes the cache holds dirty. */
 static uint64_t
 dirty_bytes(void)
@@ -370,4 +840,44 @@ dirty_bytes(void)
 
 	buf_get_stats(&stats);
 	return stats.dirty_bytes;
+}
+
+/* Takes the memory of every write away, or gives it back. */
+static void
+memory_short(
+	int is)
+{
+	nomem_from = 0;
+	nomem_end = UINT64_MAX;
+	nomem_left = 0;
+	if (is)
+		nomem_left = 1000000U;
+}
+
+/* The volume that went left no line behind: the disk that works now gets nothing, and can be emptied. */
+static void
+nothing_left(
+	uint64_t clean)
+{
+	unsigned writes;
+
+	CHECK(dirty_bytes() == clean);
+	writes = write_requests;
+	ticks += kern_ms_to_ticks(60000);
+	flusher_pass();
+	CHECK(write_requests == writes);
+	ANSWER(buf_invalidate_disk(volume_disk, 0), 0);
+}
+
+/* Fails the seal of what was changed, which stops the volume; the disk writes again after that. */
+static void
+fail_commit(void)
+{
+	unsigned said;
+
+	said = stops_said;
+	write_error = EIO;
+	(void)mount_sync_backend(volume);
+	write_error = 0;
+	CHECK(stops_said == said + 1U);
 }

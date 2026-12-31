@@ -1863,6 +1863,28 @@ computed_shown(
 	return 0;
 }
 
+/*
+ * Computes an element's style by the cascade alone where the host can, as
+ * the text a directive is looked for in is judged.  ENOENT when the element
+ * has none.
+ */
+int
+bind_element_style(
+	struct bind_window *window,
+	struct dom_element *element,
+	struct css_style *style)
+{
+	int error;
+
+	/* The same style the engine's own questions read. */
+	error = computed_cascaded_style(window, element, style);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the style. */
+	return 0;
+}
+
 /* skipsContent(element): whether content-visibility skips the content of an element now (the prelude's innerText asks). */
 int
 bind_skips_content(

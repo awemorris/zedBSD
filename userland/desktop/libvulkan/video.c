@@ -6,9 +6,10 @@
  */
 
 /*
- * Carries Vulkan Video H.264 and H.265 decode (VK_KHR_video_queue,
- * VK_KHR_video_decode_queue, VK_KHR_video_decode_h264 and
- * VK_KHR_video_decode_h265) to the native renderer.
+ * Carries Vulkan Video H.264, H.265 and VP9 decode (VK_KHR_video_queue,
+ * VK_KHR_video_decode_queue, VK_KHR_video_decode_h264,
+ * VK_KHR_video_decode_h265 and VK_KHR_video_decode_vp9) to the native
+ * renderer.
  *
  * The renderer is the authority on sessions, parameters and decoding; this
  * file checks what can be checked without it (the supported profiles, the
@@ -25,6 +26,8 @@
  * 32-bit word for each.  The H.264 sequence parameter set drops its VUI; the
  * H.265 structures are carried whole, VUI, HRD and sub-layers included, as
  * a renderer that rebuilds or reads the parameter sets may need any of them.
+ * VP9 has no parameter sets; the arrays of its structures have fixed sizes
+ * and are sent element by element without a count.
  */
 
 #include <string.h>
@@ -142,6 +145,15 @@ static uint32_t video_h265_short_term_flags(const StdVideoH265ShortTermRefPicSet
 static uint32_t video_h265_pps_flags(const StdVideoH265PpsFlags *flags);
 static uint32_t video_h265_picture_flags(const StdVideoDecodeH265PictureInfoFlags *flags);
 static uint32_t video_h265_reference_flags(const StdVideoDecodeH265ReferenceInfoFlags *flags);
+static void video_encode_vp9_picture(struct vulkan_writer *writer, const VkVideoDecodeVP9PictureInfoKHR *record);
+static void video_encode_vp9_std_picture(struct vulkan_writer *writer, const StdVideoDecodeVP9PictureInfo *record);
+static void video_encode_vp9_color(struct vulkan_writer *writer, const StdVideoVP9ColorConfig *record);
+static void video_encode_vp9_filter(struct vulkan_writer *writer, const StdVideoVP9LoopFilter *record);
+static void video_encode_vp9_segmentation(struct vulkan_writer *writer, const StdVideoVP9Segmentation *record);
+static uint32_t video_vp9_picture_flags(const StdVideoDecodeVP9PictureInfoFlags *flags);
+static uint32_t video_vp9_color_flags(const StdVideoVP9ColorConfigFlags *flags);
+static uint32_t video_vp9_filter_flags(const StdVideoVP9LoopFilterFlags *flags);
+static uint32_t video_vp9_segmentation_flags(const StdVideoVP9SegmentationFlags *flags);
 static void video_encode_output_request(struct vulkan_writer *writer, VkBaseOutStructure *record);
 static void video_decode_output(struct vulkan_reader *reader, VkBaseOutStructure *record);
 static void video_decode_next(struct vulkan_reader *reader, VkBaseOutStructure *chain);
@@ -171,7 +183,7 @@ static uint32_t video_h264_encode_ref_lists_flags(const StdVideoEncodeH264Refere
 static void video_destroy(VkDevice device, uint64_t handle, uint32_t opcode, const VkAllocationCallbacks *allocator);
 
 /*
- * Checks that every profile of an image or format query is a supported H.264 or H.265 decode profile.
+ * Checks that every profile of an image or format query is a supported H.264, H.265 or VP9 decode profile.
  */
 VkResult
 vulkan_video_profile_list_check(
@@ -211,7 +223,7 @@ vkGetPhysicalDeviceVideoCapabilitiesKHR(
 	VkResult status;
 	VkBool32 present;
 
-	/* Refuses a profile other than H.264 or H.265 decode with the standard reason. */
+	/* Refuses a profile this library does not implement with the standard reason. */
 	physical = vulkan_physical_device(physicalDevice);
 	status = video_profile_check(physical, pVideoProfile);
 	if (status != VK_SUCCESS)
@@ -990,7 +1002,7 @@ vkCmdEncodeVideoKHR(
 	return;
 }
 
-/* Checks that a profile is an H.264 or H.265 decode profile this library implements. */
+/* Checks that a profile is a video profile this library implements. */
 static VkResult
 video_profile_check(
 	struct VkPhysicalDevice_T *physical,
@@ -999,15 +1011,20 @@ video_profile_check(
 	const VkVideoDecodeH264ProfileInfoKHR *h264;
 	const VkVideoEncodeH264ProfileInfoKHR *h264_enc;
 	const VkVideoDecodeH265ProfileInfoKHR *h265;
+	const VkVideoDecodeVP9ProfileInfoKHR *vp9;
 
-	/* H.264 and H.265 decode and H.264 encode are the codec operations. */
-	switch (profile->videoCodecOperation) {
+	/* H.264, H.265 and VP9 decode and H.264 encode are the codec operations. */
+	switch ((uint32_t)profile->videoCodecOperation) {
 	case VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR:
 		if ((physical->supported_extensions & VULKAN_DEVICE_VIDEO_DECODE_H264) == 0)
 			return VK_ERROR_VIDEO_PROFILE_OPERATION_NOT_SUPPORTED_KHR;
 		break;
 	case VK_VIDEO_CODEC_OPERATION_DECODE_H265_BIT_KHR:
 		if ((physical->supported_extensions & VULKAN_DEVICE_VIDEO_DECODE_H265) == 0)
+			return VK_ERROR_VIDEO_PROFILE_OPERATION_NOT_SUPPORTED_KHR;
+		break;
+	case VK_VIDEO_CODEC_OPERATION_DECODE_VP9_BIT_KHR:
+		if ((physical->supported_extensions & VULKAN_DEVICE_VIDEO_DECODE_VP9) == 0)
 			return VK_ERROR_VIDEO_PROFILE_OPERATION_NOT_SUPPORTED_KHR;
 		break;
 	case VK_VIDEO_CODEC_OPERATION_ENCODE_H264_BIT_KHR:
@@ -1049,6 +1066,20 @@ video_profile_check(
 			return VK_ERROR_VIDEO_PROFILE_CODEC_NOT_SUPPORTED_KHR;
 
 		/* Succeeded: the H.265 profile is supported. */
+		return VK_SUCCESS;
+	}
+
+	/* A VP9 profile names its VP9 profile in a chained record. */
+	if (profile->videoCodecOperation == VK_VIDEO_CODEC_OPERATION_DECODE_VP9_BIT_KHR) {
+		vp9 = (const VkVideoDecodeVP9ProfileInfoKHR *)video_find_input(profile->pNext, VK_STRUCTURE_TYPE_VIDEO_DECODE_VP9_PROFILE_INFO_KHR);
+		if (vp9 == NULL)
+			return VK_ERROR_VIDEO_PROFILE_CODEC_NOT_SUPPORTED_KHR;
+
+		/* Profile 0 (8-bit 4:2:0) is the VP9 profile the decoders take. */
+		if (vp9->stdProfile != STD_VIDEO_VP9_PROFILE_0)
+			return VK_ERROR_VIDEO_PROFILE_CODEC_NOT_SUPPORTED_KHR;
+
+		/* Succeeded: the VP9 profile is supported. */
 		return VK_SUCCESS;
 	}
 
@@ -1121,6 +1152,8 @@ video_known_input(
 	case VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_SESSION_PARAMETERS_ADD_INFO_KHR:
 	case VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_DPB_SLOT_INFO_KHR:
 	case VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_PICTURE_INFO_KHR:
+	case VK_STRUCTURE_TYPE_VIDEO_DECODE_VP9_PROFILE_INFO_KHR:
+	case VK_STRUCTURE_TYPE_VIDEO_DECODE_VP9_PICTURE_INFO_KHR:
 	case VK_STRUCTURE_TYPE_VIDEO_ENCODE_USAGE_INFO_KHR:
 	case VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_PROFILE_INFO_KHR:
 	case VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_CREATE_INFO_KHR:
@@ -1221,6 +1254,7 @@ video_encode_fields(
 	const VkVideoDecodeH265ProfileInfoKHR *h265_profile;
 	const VkVideoDecodeH265SessionParametersCreateInfoKHR *h265_parameters;
 	const VkVideoDecodeH265DpbSlotInfoKHR *h265_dpb;
+	const VkVideoDecodeVP9ProfileInfoKHR *vp9_profile;
 	const VkVideoEndCodingInfoKHR *end;
 	const VkVideoCodingControlInfoKHR *control;
 	const VkVideoEncodeUsageInfoKHR *encode_usage;
@@ -1375,6 +1409,15 @@ video_encode_fields(
 	case VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_PICTURE_INFO_KHR:
 		/* The H.265 picture information and the slice segment offsets. */
 		video_encode_h265_picture(writer, (const VkVideoDecodeH265PictureInfoKHR *)record);
+		break;
+	case VK_STRUCTURE_TYPE_VIDEO_DECODE_VP9_PROFILE_INFO_KHR:
+		/* The VP9 profile. */
+		vp9_profile = (const VkVideoDecodeVP9ProfileInfoKHR *)record;
+		vulkan_write_u32(writer, (uint32_t)vp9_profile->stdProfile);
+		break;
+	case VK_STRUCTURE_TYPE_VIDEO_DECODE_VP9_PICTURE_INFO_KHR:
+		/* The VP9 picture information, the reference slots and the header offsets. */
+		video_encode_vp9_picture(writer, (const VkVideoDecodeVP9PictureInfoKHR *)record);
 		break;
 	case VK_STRUCTURE_TYPE_VIDEO_ENCODE_USAGE_INFO_KHR:
 		/* The application's hints about how encoded streams are used. */
@@ -2495,6 +2538,222 @@ video_write_word_array(
 	return;
 }
 
+/* Encodes the fields of one VP9 picture record. */
+static void
+video_encode_vp9_picture(
+	struct vulkan_writer *writer,
+	const VkVideoDecodeVP9PictureInfoKHR *record)
+{
+	uint32_t index;
+
+	/* The VP9 picture information. */
+	vulkan_write_pointer(writer, record->pStdPictureInfo);
+	if (record->pStdPictureInfo != NULL)
+		video_encode_vp9_std_picture(writer, record->pStdPictureInfo);
+
+	/* The DPB slot of the last, golden and altref reference, -1 for none. */
+	for (index = 0; index < VK_MAX_VIDEO_VP9_REFERENCES_PER_FRAME_KHR; index++)
+		vulkan_write_u32(writer, (uint32_t)record->referenceNameSlotIndices[index]);
+
+	/* Where the two headers and the tiles start within the bitstream range. */
+	vulkan_write_u32(writer, record->uncompressedHeaderOffset);
+	vulkan_write_u32(writer, record->compressedHeaderOffset);
+	vulkan_write_u32(writer, record->tilesOffset);
+
+	/* Succeeded: the fields are encoded or the writer keeps its first error. */
+	return;
+}
+
+/* Encodes the VP9 information of the picture being decoded. */
+static void
+video_encode_vp9_std_picture(
+	struct vulkan_writer *writer,
+	const StdVideoDecodeVP9PictureInfo *record)
+{
+	/* The flags and the profile and type of the frame. */
+	vulkan_write_u32(writer, video_vp9_picture_flags(&record->flags));
+	vulkan_write_u32(writer, (uint32_t)record->profile);
+	vulkan_write_u32(writer, (uint32_t)record->frame_type);
+
+	/* The frame context, the references the picture refreshes and the filter. */
+	vulkan_write_u32(writer, record->frame_context_idx);
+	vulkan_write_u32(writer, record->reset_frame_context);
+	vulkan_write_u32(writer, record->refresh_frame_flags);
+	vulkan_write_u32(writer, record->ref_frame_sign_bias_mask);
+	vulkan_write_u32(writer, (uint32_t)record->interpolation_filter);
+
+	/* The quantizer and its three offsets, widened with their sign. */
+	vulkan_write_u32(writer, record->base_q_idx);
+	vulkan_write_u32(writer, (uint32_t)(int32_t)record->delta_q_y_dc);
+	vulkan_write_u32(writer, (uint32_t)(int32_t)record->delta_q_uv_dc);
+	vulkan_write_u32(writer, (uint32_t)(int32_t)record->delta_q_uv_ac);
+
+	/* The tiles. */
+	vulkan_write_u32(writer, record->tile_cols_log2);
+	vulkan_write_u32(writer, record->tile_rows_log2);
+
+	/* The color configuration, the loop filter and the segmentation, each if present. */
+	vulkan_write_pointer(writer, record->pColorConfig);
+	if (record->pColorConfig != NULL)
+		video_encode_vp9_color(writer, record->pColorConfig);
+	vulkan_write_pointer(writer, record->pLoopFilter);
+	if (record->pLoopFilter != NULL)
+		video_encode_vp9_filter(writer, record->pLoopFilter);
+	vulkan_write_pointer(writer, record->pSegmentation);
+	if (record->pSegmentation != NULL)
+		video_encode_vp9_segmentation(writer, record->pSegmentation);
+
+	/* Succeeded: the information is encoded or the writer keeps its first error. */
+	return;
+}
+
+/* Encodes one VP9 color configuration. */
+static void
+video_encode_vp9_color(
+	struct vulkan_writer *writer,
+	const StdVideoVP9ColorConfig *record)
+{
+	/* The range, the depth, the chroma subsampling and the color space. */
+	vulkan_write_u32(writer, video_vp9_color_flags(&record->flags));
+	vulkan_write_u32(writer, record->BitDepth);
+	vulkan_write_u32(writer, record->subsampling_x);
+	vulkan_write_u32(writer, record->subsampling_y);
+	vulkan_write_u32(writer, (uint32_t)record->color_space);
+
+	/* Succeeded: the configuration is encoded or the writer keeps its first error. */
+	return;
+}
+
+/* Encodes one VP9 loop filter record. */
+static void
+video_encode_vp9_filter(
+	struct vulkan_writer *writer,
+	const StdVideoVP9LoopFilter *record)
+{
+	uint32_t index;
+
+	/* The delta flags, the level and the sharpness. */
+	vulkan_write_u32(writer, video_vp9_filter_flags(&record->flags));
+	vulkan_write_u32(writer, record->loop_filter_level);
+	vulkan_write_u32(writer, record->loop_filter_sharpness);
+
+	/* Which reference deltas this frame changes, then every current value. */
+	vulkan_write_u32(writer, record->update_ref_delta);
+	for (index = 0; index < STD_VIDEO_VP9_MAX_REF_FRAMES; index++)
+		vulkan_write_u32(writer, (uint32_t)(int32_t)record->loop_filter_ref_deltas[index]);
+
+	/* The same for the mode deltas. */
+	vulkan_write_u32(writer, record->update_mode_delta);
+	for (index = 0; index < STD_VIDEO_VP9_LOOP_FILTER_ADJUSTMENTS; index++)
+		vulkan_write_u32(writer, (uint32_t)(int32_t)record->loop_filter_mode_deltas[index]);
+
+	/* Succeeded: the record is encoded or the writer keeps its first error. */
+	return;
+}
+
+/* Encodes one VP9 segmentation record. */
+static void
+video_encode_vp9_segmentation(
+	struct vulkan_writer *writer,
+	const StdVideoVP9Segmentation *record)
+{
+	uint32_t segment;
+	uint32_t index;
+
+	/* What this frame updates and how the values apply. */
+	vulkan_write_u32(writer, video_vp9_segmentation_flags(&record->flags));
+
+	/* The probabilities the segment map and its prediction are coded with. */
+	for (index = 0; index < STD_VIDEO_VP9_MAX_SEGMENTATION_TREE_PROBS; index++)
+		vulkan_write_u32(writer, record->segmentation_tree_probs[index]);
+	for (index = 0; index < STD_VIDEO_VP9_MAX_SEGMENTATION_PRED_PROB; index++)
+		vulkan_write_u32(writer, record->segmentation_pred_prob[index]);
+
+	/* Which features each segment has. */
+	for (segment = 0; segment < STD_VIDEO_VP9_MAX_SEGMENTS; segment++)
+		vulkan_write_u32(writer, record->FeatureEnabled[segment]);
+
+	/* The value of each feature of each segment, widened with its sign. */
+	for (segment = 0; segment < STD_VIDEO_VP9_MAX_SEGMENTS; segment++) {
+		for (index = 0; index < STD_VIDEO_VP9_SEG_LVL_MAX; index++)
+			vulkan_write_u32(writer, (uint32_t)(int32_t)record->FeatureData[segment][index]);
+	}
+
+	/* Succeeded: the record is encoded or the writer keeps its first error. */
+	return;
+}
+
+/* Packs the VP9 picture's flags, the first declared flag in bit 0. */
+static uint32_t
+video_vp9_picture_flags(
+	const StdVideoDecodeVP9PictureInfoFlags *flags)
+{
+	uint32_t word;
+
+	/* Each one-bit field moves to its position in declaration order. */
+	word = 0;
+	word |= (uint32_t)flags->error_resilient_mode << 0;
+	word |= (uint32_t)flags->intra_only << 1;
+	word |= (uint32_t)flags->allow_high_precision_mv << 2;
+	word |= (uint32_t)flags->refresh_frame_context << 3;
+	word |= (uint32_t)flags->frame_parallel_decoding_mode << 4;
+	word |= (uint32_t)flags->segmentation_enabled << 5;
+	word |= (uint32_t)flags->show_frame << 6;
+	word |= (uint32_t)flags->UsePrevFrameMvs << 7;
+
+	/* Succeeded: reports the packed word. */
+	return word;
+}
+
+/* Packs the VP9 color configuration's flags, the first declared flag in bit 0. */
+static uint32_t
+video_vp9_color_flags(
+	const StdVideoVP9ColorConfigFlags *flags)
+{
+	uint32_t word;
+
+	/* The one flag is the full range of the samples. */
+	word = 0;
+	word |= (uint32_t)flags->color_range << 0;
+
+	/* Succeeded: reports the packed word. */
+	return word;
+}
+
+/* Packs the VP9 loop filter's flags, the first declared flag in bit 0. */
+static uint32_t
+video_vp9_filter_flags(
+	const StdVideoVP9LoopFilterFlags *flags)
+{
+	uint32_t word;
+
+	/* Each one-bit field moves to its position in declaration order. */
+	word = 0;
+	word |= (uint32_t)flags->loop_filter_delta_enabled << 0;
+	word |= (uint32_t)flags->loop_filter_delta_update << 1;
+
+	/* Succeeded: reports the packed word. */
+	return word;
+}
+
+/* Packs the VP9 segmentation's flags, the first declared flag in bit 0. */
+static uint32_t
+video_vp9_segmentation_flags(
+	const StdVideoVP9SegmentationFlags *flags)
+{
+	uint32_t word;
+
+	/* Each one-bit field moves to its position in declaration order. */
+	word = 0;
+	word |= (uint32_t)flags->segmentation_update_map << 0;
+	word |= (uint32_t)flags->segmentation_temporal_update << 1;
+	word |= (uint32_t)flags->segmentation_update_data << 2;
+	word |= (uint32_t)flags->segmentation_abs_or_delta_update << 3;
+
+	/* Succeeded: reports the packed word. */
+	return word;
+}
+
 /* Packs the H.265 video parameter set flags, the first declared flag in bit 0. */
 static uint32_t
 video_h265_vps_flags(
@@ -2745,6 +3004,7 @@ video_encode_output_request(
 	       next->sType != VK_STRUCTURE_TYPE_VIDEO_DECODE_CAPABILITIES_KHR &&
 	       next->sType != VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_CAPABILITIES_KHR &&
 	       next->sType != VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_CAPABILITIES_KHR &&
+	       next->sType != VK_STRUCTURE_TYPE_VIDEO_DECODE_VP9_CAPABILITIES_KHR &&
 	       next->sType != VK_STRUCTURE_TYPE_VIDEO_ENCODE_CAPABILITIES_KHR &&
 	       next->sType != VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_CAPABILITIES_KHR &&
 	       next->sType != VK_STRUCTURE_TYPE_VIDEO_ENCODE_QUALITY_LEVEL_PROPERTIES_KHR &&
@@ -2833,6 +3093,7 @@ video_decode_fields(
 	VkVideoDecodeCapabilitiesKHR *decode;
 	VkVideoDecodeH264CapabilitiesKHR *h264;
 	VkVideoDecodeH265CapabilitiesKHR *h265;
+	VkVideoDecodeVP9CapabilitiesKHR *vp9;
 	VkVideoFormatPropertiesKHR *format;
 	VkVideoSessionMemoryRequirementsKHR *binding;
 	VkVideoEncodeCapabilitiesKHR *encode_caps;
@@ -2876,6 +3137,11 @@ video_decode_fields(
 		/* The highest H.265 level the decoder takes. */
 		h265 = (VkVideoDecodeH265CapabilitiesKHR *)record;
 		h265->maxLevelIdc = (StdVideoH265LevelIdc)vulkan_read_u32(reader);
+		break;
+	case VK_STRUCTURE_TYPE_VIDEO_DECODE_VP9_CAPABILITIES_KHR:
+		/* The highest VP9 level the decoder takes. */
+		vp9 = (VkVideoDecodeVP9CapabilitiesKHR *)record;
+		vp9->maxLevel = (StdVideoVP9Level)vulkan_read_u32(reader);
 		break;
 	case VK_STRUCTURE_TYPE_VIDEO_FORMAT_PROPERTIES_KHR:
 		/* One format a profile decodes into and how its pictures may be created. */

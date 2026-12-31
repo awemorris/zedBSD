@@ -946,6 +946,8 @@ struct bind_clipboard_calls {
 #define BIND_FOCUS_MOUSE	7
 /* Or the element a fragment navigation just reached: it takes the focus when it can, else the focus goes and Tab starts from it. */
 #define BIND_FOCUS_FRAGMENT	8
+/* Or the element around a text a URL names: only Tab's starting point moves there; the focus stays where it is. */
+#define BIND_FOCUS_START	9
 /* Or-ed into a focus()'s how: the scroll stays (preventScroll); otherwise the element is brought into view. */
 #define BIND_FOCUS_KEEP_SCROLL	0x100
 
@@ -1466,7 +1468,7 @@ struct bind_host {
 	 * leaves the element if it has it), or moves it into a dialog or a popover that was just shown (BIND_FOCUS_DIALOG,
 	 * _POPOVER: to the element of it that takes it, which settles the document's autofocus), or into the element's
 	 * document as its window's focus() does (BIND_FOCUS_WINDOW), or to where a fragment navigation went
-	 * (BIND_FOCUS_FRAGMENT).  Nothing happens for an element that cannot be
+	 * (BIND_FOCUS_FRAGMENT), or only moves Tab's starting point (BIND_FOCUS_START).  Nothing happens for an element that cannot be
 	 * focused; the events run before focus returns.
 	 */
 	struct dom_element *(*focused)(void *context, struct dom_document *document);
@@ -1939,8 +1941,8 @@ void bind_window_set_load_ended(struct bind_window *window);
 /* Tells a window's queued refresh that the load has completed; drops the refresh of a document that is left or stopped. */
 int bind_refresh_loaded(struct bind_window *window);
 void bind_window_drop_refresh(struct bind_window *window);
-/* Scrolls to the fragment of the document's URL after its parse (environment.c). */
-int bind_scroll_to_url_fragment(struct bind_window *window, int *present);
+/* Scrolls to the text its directive names or else the fragment of the document's URL, after its parse (environment.c). */
+int bind_scroll_to_url_fragment(struct bind_window *window, int last, int *present);
 void bind_window_set_unloading(struct bind_window *window);
 /* Records that the window's page was left or is shown again, firing visibilitychange at its document when the visibility state ("hidden" or "visible") changes. */
 int bind_window_set_hidden(struct bind_window *window, int hidden);
@@ -2490,6 +2492,14 @@ struct bind_highlight_range {
 	uint32_t start_offset;
 	uint32_t end_offset;
 };
+
+/*
+ * The text a URL's text directive named, marked on the window (text-target.c): bind_text_target_apply puts a waiting
+ * directive to the document, saying whether to scroll to the first place; the marked places are read by number.
+ */
+int bind_text_target_apply(struct bind_window *window, int last, int *scroll);
+size_t bind_text_target_count(const struct bind_window *window);
+int bind_text_target_range(struct bind_window *window, size_t index, struct bind_highlight_range *out);
 
 int bind_highlights_stale(const struct bind_window *window);
 void bind_highlights_moved(struct bind_window *window);
