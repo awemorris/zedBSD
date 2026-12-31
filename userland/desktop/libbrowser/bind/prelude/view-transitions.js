@@ -75,6 +75,17 @@
     function skip(t, reason) {
       var wasPending = t._phase === 'pending-capture';
       t._phase = 'done';
+      // The transition of a document being left has no callback: its promises settle at once, as no task of the page runs again.
+      if (t._outbound) {
+        if (current === t) {
+          current = null;
+          native.viewTransitionActive(0, []);
+        }
+        t._done.resolve(undefined);
+        t._ready.reject(reason);
+        t._finished.resolve(undefined);
+        return;
+      }
       hold(t, false);
       if (current === t) {
         current = null;
@@ -212,21 +223,72 @@
     tag(PageRevealEvent, 'PageRevealEvent');
     def(g, 'PageSwapEvent', PageSwapEvent);
     def(g, 'PageRevealEvent', PageRevealEvent);
-    // The engine's calls around a change of document: (0, entry, type) before the page leaves, pageswap, and (1) at a
-    // document's first rendering update, pagereveal.  (2) The shown transition cannot go on: it is skipped.
+    // A view transition across documents of the engine's types: its callback is done as it is made.
+    function crossing(types) {
+      var t = new ViewTransition(VT), i;
+      for (i = 0; i < types.length; i++) t._types.add(String(types[i]));
+      t._phase = 'update-callback-called';
+      t._updated = true;
+      t._updateDone = 1;
+      return t;
+    }
+    // The engine's calls around a change of document: (0, entry, type, types, heard) before the page leaves, pageswap,
+    // which answers whether its view transition (types not null) is still to be made; (3, null, failed) once the old state
+    // is taken or could not be; (1, null, 0, types) at a document's first rendering update, pagereveal, with a view
+    // transition carried to it when types is not null, and (4) then its animations.  (2) The shown transition cannot go
+    // on: it is skipped.
     if (typeof native.setPageHook === 'function') {
-      native.setPageHook(function (op, record, type) {
-        var activation;
+      var outbound = null, inbound = null;
+      native.setPageHook(function (op, record, type, types, heard) {
+        var activation, t = null;
         if (op === 1) {
-          native.fire(g, new PageRevealEvent('pagereveal'), 'pagereveal');
+          if (types !== null && types !== undefined) {
+            if (current) {
+              native.viewTransition(0);
+            } else {
+              t = crossing(types);
+              t._done.resolve(undefined);
+              current = t;
+              native.viewTransitionActive(1, Array.from(t._types));
+            }
+          }
+          inbound = t;
+          native.fire(g, new PageRevealEvent('pagereveal', { __proto__: null, viewTransition: t }), 'pagereveal');
           return;
         }
         if (op === 2) {
           if (current) skip(current, new DOMException('Skipped view transition due to an invalid state.', 'InvalidStateError'));
           return;
         }
-        activation = PAGE_SWAP_ACTIVATION === null ? null : PAGE_SWAP_ACTIVATION(record, type);
-        native.fire(g, new PageSwapEvent('pageswap', { __proto__: null, activation: activation }), 'pageswap');
+        if (op === 3) {
+          t = outbound;
+          outbound = null;
+          if (t && t._phase !== 'done') {
+            skip(t, type ? new DOMException('Skipped view transition due to an invalid state.', 'InvalidStateError') :
+              new DOMException('Skipped view transition due to a navigation.', 'AbortError'));
+          }
+          return;
+        }
+        if (op === 4) {
+          t = inbound;
+          inbound = null;
+          if (t && t._phase !== 'done') activate(t);
+          return;
+        }
+        // A transition of the page still running is skipped before the page leaves it.
+        if (current) skip(current, new DOMException('Skipped view transition due to a navigation.', 'AbortError'));
+        if (types !== null && types !== undefined) {
+          t = crossing(types);
+          t._outbound = true;
+          current = t;
+          native.viewTransitionActive(1, Array.from(t._types));
+        }
+        outbound = t;
+        if (heard) {
+          activation = PAGE_SWAP_ACTIVATION === null ? null : PAGE_SWAP_ACTIVATION(record, type);
+          native.fire(g, new PageSwapEvent('pageswap', { __proto__: null, activation: activation, viewTransition: t }), 'pageswap');
+        }
+        return t !== null && t._phase !== 'done';
       });
     }
   })();

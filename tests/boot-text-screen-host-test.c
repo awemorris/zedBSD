@@ -770,7 +770,7 @@ write_sheets(
 		{ 3U, 8U, "zedBSD Boot 1.0, 16384 MB memory installed.", ZBL_TEXT_NO_CURSOR },
 		{ 4U, 8U, "Ethernet address 0:0:5e:0:53:1a.", ZBL_TEXT_NO_CURSOR },
 		{ 7U, 0U, "Boot device: disk0:3  File and args: /boot/vmunix login=graphical", ZBL_TEXT_NO_CURSOR },
-		{ 9U, 0U, "Return: command line    Any other key: menu", ZBL_TEXT_NO_CURSOR },
+		{ 9U, 0U, "Return: start now    Control-C: command line", ZBL_TEXT_NO_CURSOR },
 		{ 10U, 0U, "....", 4 }
 	};
 	static const struct sheet_line command_line[] = {

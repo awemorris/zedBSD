@@ -766,6 +766,35 @@ scene_snapshot(
 	snapshot_check(1920U, 1080U, 166U + 34U * 22U, "snapshot: the screen's size");
 }
 
+/*
+ * A row that starts with a coloured character scrolls up: the new row at the
+ * bottom is plain, not in that colour.
+ */
+static void
+scene_colour(void)
+{
+	unsigned rows;
+	unsigned columns;
+	unsigned column;
+	unsigned coloured;
+
+	screen_make(1920U, 1080U, SPARE);
+	drv_pcat_text_init();
+	drv_pcat_text_get_size(&columns, &rows);
+	put_messy(60U);
+	drv_pcat_text_write(rows - 1U, 0U, 0x4fU, "error");
+	drv_pcat_text_set_cursor(rows - 1U, 5U);
+	put_text("\n");
+	drv_pcat_text_update_cursor();
+	coloured = 0;
+	for (column = 0; column < columns; column++) {
+		if (text_cells[(rows - 1U) * text_columns + column] != 0x0720U)
+			coloured++;
+	}
+	expect(coloured == 0U, "colour: the new row is plain");
+	screen_is_cells(fb, 1, "colour: the screen is the cells");
+}
+
 /* VGA text memory: the cells and attributes as they are, scrolled at 25 rows. */
 static void
 scene_vga(void)
@@ -794,6 +823,13 @@ scene_vga(void)
 	drv_pcat_text_suspend();
 	drv_pcat_text_resume();
 	expect(vram[2U * 80U + 4U] == (0x1e00U | 'a'), "vga: after a resume");
+
+	/* A coloured first cell of the last row does not colour the new one. */
+	drv_pcat_text_write(24U, 0U, 0x4fU, "error");
+	drv_pcat_text_set_cursor(24U, 5U);
+	put_text("\n");
+	drv_pcat_text_update_cursor();
+	expect(vram[24U * 80U] == 0x0720U && vram[24U * 80U + 79U] == 0x0720U, "vga: the new row is plain");
 }
 
 int
@@ -849,6 +885,8 @@ main(
 		scene_unmapped(strcmp(arg1, "fatal") == 0);
 	else if (strcmp(scene, "snapshot") == 0)
 		scene_snapshot(arg1);
+	else if (strcmp(scene, "colour") == 0)
+		scene_colour();
 	else if (strcmp(scene, "vga") == 0)
 		scene_vga();
 	else {
