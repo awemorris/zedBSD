@@ -1875,8 +1875,11 @@ network configuration without manual user intervention.
   "the Wi-Fi device failed while joining, the key was not checked and no key
   was saved", and `networkd` slows its attempts down as above.
 - **Diagnostics**:
-  The daemon's diagnostic lines go to syslog (`/var/log/messages`). The record
-  of each client admission stays on the standard error it was started with.
+  Every line of the daemon, and every line that `dhcpc` writes when the daemon
+  runs it, goes to syslog (`/var/log/messages`) and none to the console, where
+  it would run into the login prompt. The console has only what `init` says of
+  the service: that it started, or why it did not. A client whose credentials
+  cannot be read is logged; the admitted ones are not.
 - **Dynamic DNS Resolver**:
   Consolidates name servers and domain search lists from DHCPv4 (option 6, and
   option 119 or option 15 when 119 is absent), IPv6 Router Advertisements

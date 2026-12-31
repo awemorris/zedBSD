@@ -352,8 +352,9 @@ succeeds, and when Wi-Fi is turned off.
   been normalized (disconnect, scan stop, interface down); normal exit repeats
   that. A normalization failure prevents a clean readiness or exit.
 
-`dhcpc` writes first-offer, bound and failure events to `/dev/console`. An offer
-is progress, not a lease: check `net wifi list` and the interface address
+`dhcpc` writes first-offer and bound events to its standard output and failures
+to its standard error; run by `networkd`, they are in `/var/log/messages`. An
+offer is progress, not a lease: check `net wifi list` and the interface address
 before concluding the connection works.
 
 ### Failures

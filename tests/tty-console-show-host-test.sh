@@ -27,7 +27,7 @@ text = open(os.environ["TTY_C"]).read()
 out = []
 
 # A definition starts at the type line before "name(" and ends at the first "}" in column 0.
-for name in ("tty_render_is_text", "tty_render", "tty_show_pending", "tty_echo", "tty_vt_activate"):
+for name in ("tty_render_is_text", "tty_render_control", "tty_render", "tty_show_pending", "tty_echo", "tty_vt_activate"):
     marker = "\n" + name + "(\n"
     begin = text.find(marker)
     if begin < 0:

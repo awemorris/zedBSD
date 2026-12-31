@@ -126,7 +126,7 @@ When the kernel was not started with
 .RB ( zedbsd.cfg (5)),
 the services that are not marked
 .B late
-start first, so that the login appears early.
+start first, so that the graphical login appears early.
 The late services start afterwards, when the desktop has taken the display
 (the file
 .IR /run/desktop\-shown ),
@@ -134,6 +134,9 @@ when no desktop service remains, or after 30 seconds.
 A boot with
 .B kmsg=console
 starts everything at once in the order of the dependencies.
+In every boot the login of the console, which is marked
+.BR last ,
+is started when all the other services have been.
 .SS Controlling services
 .BR service (8)
 talks to

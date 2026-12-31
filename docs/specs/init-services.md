@@ -120,6 +120,7 @@ are loaded, each with at most 16 argument fields.
 | `replaces` | A service this one stands in for. While this one is enabled the other is not started (it shows as skipped); when this one ends and is not restarted, the other starts. Not applied while the system is stopping. The graphical login `greeter` replaces `getty_console` |
 | `desktop` | `yes` for the service that shows the desktop (`greeter`) |
 | `late` | `yes` for a service the login does not need at once (network, sound, Bluetooth, removable media, sshd, cron, the clock, `homes`) |
+| `last` | `yes` for the console's login (`getty_console`): it is started when every other service has been started. No service can be ordered after it |
 
 Daemons must stay in the foreground: init tracks the child PID directly, and
 pidfiles and double-forking are not used. `service reload` reloads the YAML
@@ -130,10 +131,10 @@ The definitions shipped in the base system are under
 ## Boot order
 
 Unless the boot asks for the kernel's messages on the console
-(`kmsg=console`, the debug boot), the login comes first: the graphical login
-(`login=graphical`) or the console getty, whichever the boot shows, starts
-before the network and the other late services so the machine is usable as
-soon as possible. Init starts enabled services in two rounds:
+(`kmsg=console`, the debug boot), the graphical login (`login=graphical`)
+comes first: it starts before the network and the other late services so the
+machine is usable as soon as possible. Init starts enabled services in two
+rounds:
 
 1. Every service that is not `late`, in dependency order. A late service named
    in `after=` is not waited for; a service that `requires=` a late one waits
@@ -145,6 +146,14 @@ soon as possible. Init starts enabled services in two rounds:
    the round when the mark exists, when no `desktop` service runs any more,
    or after 30 seconds. A boot whose login is the console getty starts the
    round at once.
+
+The console getty (`last=yes`) starts after both rounds, and after init has
+written `init: system running`, in every boot. What the services write while
+they start, and why one did not start, then stands over the login prompt, and
+the prompt is the last line. A graphical login that gives the screen back
+during the rounds is followed by the getty in the same place; one that ends
+later is followed by it at once. A daemon keeps what it reports after its start
+in the system log and does not write it to the console.
 
 The debug boot starts everything in one round in dependency order, so the
 network is up before the login. A boot with no `kmsg=`, or `kmsg=quiet`, is

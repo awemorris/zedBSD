@@ -183,6 +183,12 @@ Unless the kernel messages are sent to the console, the system starts the
 services without this mark first and the marked ones after them, and they
 do not hold the others back.
 .TP
+.BI last= yes|no
+Marks the login of the console.
+The system starts it after every other service, so that what they write on
+the console stands over the login prompt.
+No service can be ordered after one with this mark.
+.TP
 .BI desktop= yes|no
 Marks the service that shows the desktop.
 While it runs, the system starts the services marked
@@ -195,6 +201,7 @@ Read, but no program acts on it.
 .PP
 For the keys
 .BR late ,
+.BR last ,
 .B desktop
 and
 .BR required ,

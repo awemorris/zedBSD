@@ -920,7 +920,7 @@ load_table_install(
 	/* Refuses a table that is loaded already. */
 	table = table_loaded((const char *)data, (const char *)data + 10, (const char *)data + 16);
 	if (table != NULL) {
-		drv_acpi_os_log("ACPI: LoadTable of %s %s, which is loaded already\n", table->signature, table->oem_table_id);
+		drv_acpi_os_log_debug("ACPI: LoadTable of %s %s, which is loaded already\n", table->signature, table->oem_table_id);
 		return EEXIST;
 	}
 
