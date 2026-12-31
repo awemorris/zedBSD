@@ -211,6 +211,17 @@ stream = streams.Stream(rng, 24)
 stream.compressed([(b"a" * 100000, 2, None)], literal_lengths=[[1 if s == ord("a") else 0 for s in range(256)]])
 cases.append(("codes-of-no-bits", stream.end(), len(stream.out)))
 
+# References of exactly the window's length, after and while the history moved its bytes, and a word just
+# beyond them.  The output is many times the history, so copies are cut at its end.
+for lgwin in (10, 16, 18):
+    window = (1 << lgwin) - 16
+    stream = streams.Stream(rng, lgwin)
+    stream.uncompressed(rng.randbytes(3 * window + 70000))
+    commands = [(b"", 2000, ("dist", window)), (b"ab", 30, ("dist", window - 1)), (b"", 4, ("word", 0, 5)),
+                (b"c", 700, ("dist", window))] * 150
+    stream.compressed(commands)
+    cases.append(("window-%d" % lgwin, stream.end(), len(stream.out)))
+
 for number in range(150):
     made = streams.random_stream(rng)
     cases.append(("random-%d" % number, made[0], len(made[1])))
