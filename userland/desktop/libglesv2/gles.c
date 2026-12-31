@@ -18,6 +18,7 @@
  */
 
 #include "gles.h"
+#include "glsl/glsl.h"
 
 #include "include/kern/os-name.h"
 
@@ -2319,10 +2320,10 @@ gles_integers(
 		return 1U;
 	case GL_MAX_VERTEX_UNIFORM_VECTORS:
 	case GL_MAX_FRAGMENT_UNIFORM_VECTORS:
-		values[0] = 256;
+		values[0] = (GLint)GLSL_MAX_UNIFORM_VECTORS;
 		return 1U;
 	case GL_MAX_VARYING_VECTORS:
-		values[0] = 15;
+		values[0] = (GLint)GLSL_MAX_VARYING_VECTORS;
 		return 1U;
 	case GL_ARRAY_BUFFER_BINDING:
 		values[0] = 0;

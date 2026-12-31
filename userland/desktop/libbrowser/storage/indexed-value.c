@@ -559,11 +559,14 @@ wb_idb_value_item_unit(
  * Validates an entire serialized value in one iterative pass and builds its
  * pre-order object span table.
  *
- * A value accepted here conforms to the structured-clone tape grammar, is in
- * the one form the writer makes of it, and nests no deeper than a reader can
- * follow; every object reference and buffer view is well-formed.  A regular
- * expression's source is not looked into, so a reader may still refuse, with
- * an exception, a value accepted here.
+ * A value accepted here conforms to the structured-clone tape grammar, encodes
+ * each item in its one form, and nests no deeper than a reader can follow;
+ * every object reference and buffer view is well-formed.  It need not be one
+ * the writer makes: the order of a regular expression's flags and of an
+ * object's names, an Error's name outside the seven, a Map's or a Set's
+ * repeated key and the case of a Blob's type are let be.  Neither is a regular
+ * expression's source looked into, so a reader may still refuse, with an
+ * exception, a value accepted here.
  */
 int
 wb_idb_value_open(
@@ -1222,11 +1225,13 @@ wb_idb_value_open(
 				goto fail;
 			}
 
-			/* The time is a whole number of milliseconds. */
+			/* The time is a whole number of milliseconds, and no negative zero. */
 			memcpy(&bits, &second.number, sizeof(bits));
 			valid = val_double_is_finite(bits);
 			if (valid)
 				valid = val_double_is_whole(second.number);
+			if (bits == VAL_DBL_SIGN_MASK)
+				valid = 0;
 			if (!valid) {
 				error = EINVAL;
 				goto fail;

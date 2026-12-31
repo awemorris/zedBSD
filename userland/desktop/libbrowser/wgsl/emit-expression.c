@@ -69,6 +69,14 @@ wgsl_emit_value(
 		return id;
 	}
 
+	/* So is a value the overrides made. */
+	number = emitter->overridden.numbers[node];
+	if (number != 0U) {
+		id = wgsl_emit_override_constant(emitter, number);
+		wgsl_emit_leave(emitter);
+		return id;
+	}
+
 	/* A reference that its parent takes as a value is read from memory. */
 	found = wgsl_type_at(&emitter->checked->types, emitter->checked->node_types[node]);
 	if (found->kind == WGSL_TYPE_REFERENCE) {

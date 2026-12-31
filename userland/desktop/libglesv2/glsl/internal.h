@@ -469,6 +469,9 @@ struct glsl_field {
 	unsigned row_major;
 	unsigned interpolation;
 
+	/* In a web page's shader, the member's precision (GLSL_PRECISION_*): its qualifier's, or the default where the struct is declared. */
+	unsigned precision;
+
 	/* In a web page's shader, on a struct's first member: how deep the struct nests structs, itself counted. */
 	unsigned nesting;
 };
@@ -1064,6 +1067,9 @@ struct glsl_shader {
 	/* The levels of a web page's shader being read right now. */
 	unsigned nesting;
 
+	/* A web page's "#pragma STDGL invariant(all)": every output of the vertex shader is invariant. */
+	unsigned invariant_all;
+
 	/*
 	 * The function whose body the walk of main is in, and how many
 	 * functions it is below main.
@@ -1263,6 +1269,12 @@ void glsl_preprocess(struct glsl_shader *shader, const char *source, unsigned de
 
 /* parse.c: the syntax tree of the tokens. */
 void glsl_parse(struct glsl_shader *shader);
+
+/*
+ * pack.c: whether the variables of a kind (GLSL_VAR_UNIFORM, _INPUT or
+ * _OUTPUT) a shader uses fit into rows of four components; 0, or ENOMEM.
+ */
+int glsl_pack_fits(const struct glsl_shader *shader, unsigned where, unsigned rows, int *fits);
 
 /* types.c: types. */
 const struct glsl_type *glsl_type_void(void);

@@ -2556,6 +2556,7 @@ static const char environment_structured_clone[] =
 	"        if (!C) throw fail('#<' + name + '>');\n"
 	"        b = B.taBuffer(x);\n"
 	"        if (native.detached(b)) throw new B.DOMException(pre + 'An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');\n"
+	"        if (native.detached(x)) throw fail('#<' + name + '>');\n"
 	"        r = new C(copy(b), B.taByteOffset(x), B.taLength(x)); B.mapSet(seen, x, r); return r;\n"
 	"      }\n"
 	"      if (is === MAP) {\n"
@@ -2597,7 +2598,7 @@ static const char environment_structured_clone[] =
 	"          if (!info || brand(info.bytes) !== TYPED || B.taTag(info.bytes) !== 'Uint8Array') throw fail('#<' + name + '>');\n"
 	"          if (name === 'File') {\n"
 	"            n = B.mathTrunc(info.modified);\n"
-	"            r = p.makeFile(info.bytes, B.String(info.name), B.String(info.type), B.isFinite(n) ? n : 0);\n"
+	"            r = p.makeFile(info.bytes, B.String(info.name), B.String(info.type), B.isFinite(n) ? n + 0 : 0);\n"
 	"          } else {\n"
 	"            r = p.makeBlob(info.bytes, B.String(info.type));\n"
 	"          }\n"
@@ -2636,7 +2637,8 @@ static const char environment_structured_clone[] =
 	"      if (is !== NONE) throw fail('#<Object>');\n"
 	"      r = {}; B.mapSet(seen, x, r);\n"
 	"      keys = B.ObjectKeys(x);\n"
-	"      for (i = 0; i < keys.length; i++) own(r, keys[i], copy(x[keys[i]]));\n"
+	"      // A getter read before may have deleted the property.\n"
+	"      for (i = 0; i < keys.length; i++) if (B.hasOwn(x, keys[i])) own(r, keys[i], copy(x[keys[i]]));\n"
 	"      return r;\n"
 	"    }\n"
 	"    if (arguments.length === 0) throw new B.TypeError(\"Failed to execute 'structuredClone' on 'Window': 1 argument required, but only 0 present.\");\n"
@@ -2699,9 +2701,12 @@ environment_clone_detached(
 	unsigned count,
 	vm_value *result)
 {
+	vm_value value;
+
 	UNUSED_PARAMETER(realm);
 	UNUSED_PARAMETER(this_value);
-	*result = js_typed_detached(js_argument(args, count, 0)) ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+	value = js_argument(args, count, 0);
+	*result = js_typed_detached(value) || js_typed_view_detached(value) ? VM_VALUE_TRUE : VM_VALUE_FALSE;
 	return 0;
 }
 

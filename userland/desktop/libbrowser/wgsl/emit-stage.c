@@ -638,11 +638,16 @@ stage_workgroup_size(
 		if (node == 0U)
 			continue;
 
-		/* An override's value comes with the pipeline, which is not translated yet. */
+		/* A constant's value is in the module, an override expression's was worked out. */
 		number = emitter->checked->node_constants[node];
-		if (emitter->checked->node_stages[node] != WGSL_STAGE_CONST || number == 0U)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
-		slot = wgsl_value_slot(&emitter->checked->values, number, 0U);
+		if (number != 0U) {
+			slot = wgsl_value_slot(&emitter->checked->values, number, 0U);
+		} else {
+			number = emitter->overridden.numbers[node];
+			if (number == 0U)
+				wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+			slot = wgsl_value_slot(&emitter->overridden.values, number, 0U);
+		}
 		emitter->size[index] = (uint32_t)slot.integer;
 	}
 }
