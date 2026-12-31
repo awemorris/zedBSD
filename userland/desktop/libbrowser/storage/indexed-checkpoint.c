@@ -25,6 +25,7 @@
 #include "storage/indexed-key.h"
 #include "storage/indexed-name.h"
 #include "storage/indexed-tree.h"
+#include "storage/indexed-upgrade.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -46,9 +47,6 @@
 /* The leaves written in one call, and the items merged that count as one. */
 #define CHECKPOINT_STEP_LEAVES	8U
 #define BUILDER_ITEMS_A_LEAF	2048U
-
-/* A call stops while more bytes than this wait for the queue. */
-#define BUILDER_WAITING_MAX	(8UL * 1024UL * 1024UL)
 
 /* A new leaf ends once its record reaches this. */
 #define BUILDER_LEAF_BYTES	(128UL * 1024UL)
@@ -151,7 +149,6 @@ static void forget_values(struct wb_idb_database *database, const struct wb_vect
 static int forget_compare(const void *left, const void *right);
 static void checkpoint_freeze(struct wb_idb_database *database);
 static enum wb_idb_result checkpoint_prepare(struct wb_idb_database *database);
-static enum wb_idb_result checkpoint_values(struct wb_idb_manifest_store *store, const struct wb_idb_values *values);
 static void checkpoint_leaves_done(void *context, enum wb_idb_result result);
 static void checkpoint_write(struct wb_idb_database *database);
 static void checkpoint_manifest_done(void *context, enum wb_idb_result result);
@@ -235,7 +232,7 @@ wb_idb_builder_run(
 		if (used >= leaves)
 			return WB_IDB_OK;
 		waiting = wb_idb_io_waiting(builder->database->io);
-		if (waiting > BUILDER_WAITING_MAX)
+		if (waiting > WB_IDB_BUILDER_WAITING_MAX)
 			return WB_IDB_OK;
 
 		/* The next piece of work. */
@@ -269,6 +266,103 @@ wb_idb_builder_numbers(
 		if (error != 0)
 			break;
 	}
+}
+
+/*
+ * Removes the leaves a builder wrote or began.
+ */
+void
+wb_idb_builder_remove(
+	const struct wb_idb_builder *builder)
+{
+	const uint64_t *number;
+	size_t i;
+
+	/* A missing builder wrote none. */
+	if (builder == NULL)
+		return;
+
+	/* Each one of its database. */
+	for (i = 0; i < builder->numbers.count; i++) {
+		number = wb_vector_at(&builder->numbers, i);
+		checkpoint_remove(builder->database, 'd', *number, 0);
+	}
+}
+
+/*
+ * Makes a store's list of values: those listed, unless emptied, with those the
+ * changes added or dropped.
+ */
+enum wb_idb_result
+wb_idb_checkpoint_values(
+	struct wb_idb_manifest_store *store,
+	const struct wb_idb_values *values)
+{
+	struct wb_vector made;
+	const struct wb_idb_manifest_value *old;
+	const struct wb_idb_value_mark *mark;
+	const struct wb_idb_entry *entry;
+	struct wb_idb_manifest_value value;
+	uint64_t listed;
+	uint64_t marked;
+	size_t count;
+	size_t i;
+	int keep;
+	int error;
+
+	/* Both in the order of their numbers. */
+	wb_vector_init(&made, sizeof(value));
+	count = store->values.count;
+	if (values->cleared != 0)
+		count = 0;
+	i = 0;
+	error = 0;
+	entry = wb_idb_table_first(&values->table);
+	while (error == 0 && (i < count || entry != NULL)) {
+		listed = UINT64_MAX;
+		old = NULL;
+		if (i < count) {
+			old = wb_vector_at(&store->values, i);
+			listed = old->number;
+		}
+		marked = UINT64_MAX;
+		mark = NULL;
+		if (entry != NULL) {
+			mark = entry->extra;
+			marked = wb_idb_values_number(entry);
+		}
+
+		/* The value with the smaller number, both when it is the same one. */
+		keep = 0;
+		if (listed < marked) {
+			value = *old;
+			keep = 1;
+			i++;
+		} else {
+			value.number = marked;
+			value.length = mark->length;
+			if (listed == marked) {
+				if (mark->added == 0)
+					value.length = old->length;
+				i++;
+				keep = mark->dropped == 0;
+			} else {
+				keep = mark->added != 0 && mark->dropped == 0;
+			}
+			entry = wb_idb_table_next(entry);
+		}
+		if (keep != 0)
+			error = wb_vector_push(&made, &value);
+	}
+	if (error != 0) {
+		wb_vector_release(&made);
+		return WB_IDB_NO_MEMORY;
+	}
+
+	/* The new list takes the old one's place. */
+	wb_vector_release(&store->values);
+	store->values = made;
+	return WB_IDB_OK;
 }
 
 /*
@@ -1095,8 +1189,14 @@ wb_idb_checkpoint_due(
 	uint64_t now,
 	int closing)
 {
-	/* None for a database in memory or lost, one at a time, and not soon after a failure. */
+	/* None for a database in memory, lost or deleted, one at a time, and not soon after a failure. */
 	if (database->io == NULL || database->lost != 0 || database->checkpoint != NULL)
+		return 0;
+	if (database->removed != 0)
+		return 0;
+
+	/* None while the version changes: the change writes the whole database itself. */
+	if (database->upgrade != NULL)
 		return 0;
 	if (database->checkpoint_delay != 0 && now < database->checkpoint_after)
 		return 0;
@@ -1130,8 +1230,10 @@ wb_idb_checkpoint_start(
 	struct wb_idb_changes *sets[1];
 	enum wb_idb_result result;
 
-	/* One at a time. */
+	/* One at a time, and none while the version changes or after the database was deleted. */
 	if (database->io == NULL || database->lost != 0 || database->checkpoint != NULL)
+		return;
+	if (database->upgrade != NULL || database->removed != 0)
 		return;
 	run = calloc(1, sizeof(*run));
 	if (run == NULL) {
@@ -1182,10 +1284,13 @@ wb_idb_database_run(
 	uint64_t now;
 	int finished;
 
-	/* Nothing runs. */
+	/* Without a checkpoint only a change of version has something to do. */
 	run = database->checkpoint;
-	if (run == NULL)
+	if (run == NULL) {
+		if (database->upgrade != NULL)
+			wb_idb_upgrade_run(database);
 		return;
+	}
 
 	/* M is written again once its delay passed. */
 	if (run->state == CHECKPOINT_AGAIN) {
@@ -1222,6 +1327,7 @@ wb_idb_database_wait_ms(
 	uint64_t now;
 	uint64_t quiet;
 	size_t waiting;
+	uint32_t delay;
 
 	/* A database in memory does nothing by itself. */
 	if (database->io == NULL)
@@ -1233,7 +1339,7 @@ wb_idb_database_wait_ms(
 	if (run != NULL) {
 		if (run->state == CHECKPOINT_BUILDING) {
 			waiting = wb_idb_io_waiting(database->io);
-			if (waiting > BUILDER_WAITING_MAX)
+			if (waiting > WB_IDB_BUILDER_WAITING_MAX)
 				return UINT32_MAX;
 			return 0;
 		}
@@ -1244,8 +1350,14 @@ wb_idb_database_wait_ms(
 		return (uint32_t)(database->checkpoint_after - now);
 	}
 
+	/* A change of version builds, or writes the old M again. */
+	if (database->upgrade != NULL) {
+		delay = wb_idb_upgrade_wait_ms(database);
+		return delay;
+	}
+
 	/* A checkpoint to start later: after the delay, or once quiet. */
-	if (database->lost != 0)
+	if (database->lost != 0 || database->removed != 0)
 		return UINT32_MAX;
 	if (database->held == 0 && database->log_bytes < CHECKPOINT_QUIET_BYTES && database->log_count < CHECKPOINT_QUIET_COUNT)
 		return UINT32_MAX;
@@ -1266,14 +1378,63 @@ int
 wb_idb_checkpoint_waitable(
 	const struct wb_idb_database *database)
 {
-	/* One that runs makes room unless its M failed. */
-	if (database->lost != 0)
+	/* One that runs makes room unless its M failed; a deleted database gets none. */
+	if (database->lost != 0 || database->removed != 0)
 		return 0;
 	if (database->checkpoint != NULL)
 		return database->checkpoint->placed == 0;
 
 	/* One can start unless one was given up. */
 	return database->checkpoint_delay == 0;
+}
+
+/*
+ * Whether a checkpoint waits to write its M again.
+ */
+int
+wb_idb_checkpoint_rewriting(
+	const struct wb_idb_database *database)
+{
+	/* The one state that waits for a write of its own. */
+	if (database->checkpoint == NULL)
+		return 0;
+	return database->checkpoint->state == CHECKPOINT_AGAIN;
+}
+
+/*
+ * Writes the M of a checkpoint that waits, waiting for it.
+ */
+enum wb_idb_result
+wb_idb_checkpoint_flush(
+	struct wb_idb_database *database)
+{
+	struct wb_idb_checkpoint *run;
+	struct wb_idb_name name;
+	char text[WB_IDB_NAME_MAX];
+	enum wb_idb_result result;
+	int rewriting;
+
+	/* Nothing waits. */
+	rewriting = wb_idb_checkpoint_rewriting(database);
+	if (rewriting == 0)
+		return WB_IDB_OK;
+
+	/* A deleted database takes no M any more. */
+	if (database->removed != 0)
+		return WB_IDB_FAILED;
+
+	/* The same bytes again; a failure leaves it waiting as before. */
+	run = database->checkpoint;
+	name = database->name;
+	name.kind = 'b';
+	wb_idb_name_write(&name, text);
+	result = wb_idb_io_write_now(database->io, text, run->record.data, run->record.length);
+	if (result != WB_IDB_OK)
+		return result;
+
+	/* Succeeded: the new M is in use. */
+	checkpoint_succeed(database);
+	return WB_IDB_OK;
 }
 
 /*
@@ -1343,85 +1504,12 @@ checkpoint_prepare(
 			continue;
 		if (changes->next_key != 0)
 			store->next_key = changes->next_key;
-		result = checkpoint_values(store, &changes->values);
+		result = wb_idb_checkpoint_values(store, &changes->values);
 		if (result != WB_IDB_OK)
 			return result;
 	}
 
 	/* Succeeded: only the leaves are missing. */
-	return WB_IDB_OK;
-}
-
-/* Makes a store's list of values: those listed, unless emptied, with those the changes added or dropped. */
-static enum wb_idb_result
-checkpoint_values(
-	struct wb_idb_manifest_store *store,
-	const struct wb_idb_values *values)
-{
-	struct wb_vector made;
-	const struct wb_idb_manifest_value *old;
-	const struct wb_idb_value_mark *mark;
-	const struct wb_idb_entry *entry;
-	struct wb_idb_manifest_value value;
-	uint64_t listed;
-	uint64_t marked;
-	size_t count;
-	size_t i;
-	int keep;
-	int error;
-
-	/* Both in the order of their numbers. */
-	wb_vector_init(&made, sizeof(value));
-	count = store->values.count;
-	if (values->cleared != 0)
-		count = 0;
-	i = 0;
-	error = 0;
-	entry = wb_idb_table_first(&values->table);
-	while (error == 0 && (i < count || entry != NULL)) {
-		listed = UINT64_MAX;
-		old = NULL;
-		if (i < count) {
-			old = wb_vector_at(&store->values, i);
-			listed = old->number;
-		}
-		marked = UINT64_MAX;
-		mark = NULL;
-		if (entry != NULL) {
-			mark = entry->extra;
-			marked = wb_idb_values_number(entry);
-		}
-
-		/* The value with the smaller number, both when it is the same one. */
-		keep = 0;
-		if (listed < marked) {
-			value = *old;
-			keep = 1;
-			i++;
-		} else {
-			value.number = marked;
-			value.length = mark->length;
-			if (listed == marked) {
-				if (mark->added == 0)
-					value.length = old->length;
-				i++;
-				keep = mark->dropped == 0;
-			} else {
-				keep = mark->added != 0 && mark->dropped == 0;
-			}
-			entry = wb_idb_table_next(entry);
-		}
-		if (keep != 0)
-			error = wb_vector_push(&made, &value);
-	}
-	if (error != 0) {
-		wb_vector_release(&made);
-		return WB_IDB_NO_MEMORY;
-	}
-
-	/* The new list takes the old one's place. */
-	wb_vector_release(&store->values);
-	store->values = made;
 	return WB_IDB_OK;
 }
 
@@ -1484,6 +1572,15 @@ checkpoint_write(
 
 	/* A copy, since the same bytes may have to be written again. */
 	run = database->checkpoint;
+
+	/*
+	 * A deleted database takes no M any more: the remove of its M was queued
+	 * after every M already given, and none may follow it.
+	 */
+	if (database->removed != 0) {
+		checkpoint_cancel(database, WB_IDB_FAILED);
+		return;
+	}
 	run->state = CHECKPOINT_MANIFEST;
 	wb_buffer_init(&copy);
 	error = wb_buffer_append(&copy, run->record.data, run->record.length);
@@ -1604,17 +1701,10 @@ checkpoint_cancel(
 {
 	struct wb_idb_checkpoint *run;
 	struct wb_idb_changes taken;
-	const uint64_t *number;
-	size_t i;
 
 	/* The new leaves are named by nothing. */
 	run = database->checkpoint;
-	if (run->builder != NULL) {
-		for (i = 0; i < run->builder->numbers.count; i++) {
-			number = wb_vector_at(&run->builder->numbers, i);
-			checkpoint_remove(database, 'd', *number, 0);
-		}
-	}
+	wb_idb_builder_remove(run->builder);
 
 	/* The live changes onto the frozen ones, which become the live table again. */
 	if (run->frozen != 0) {

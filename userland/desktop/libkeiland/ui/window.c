@@ -470,6 +470,8 @@ kl_window_close(
 	/* The clipboard and the primary selection before the seat they belong to. */
 	keiui_clipboard_close(window);
 	keiui_primary_close(window);
+
+	/* What the keys type is asked of the text input, so it goes before it; both go before the seat too. */
 	kl_input_mode_destroy(window->input_mode);
 	keiui_text_input_close(window);
 	keiui_tablet_close(window);
@@ -2239,6 +2241,8 @@ window_setup(
 	keiui_clipboard_start(window);
 	keiui_primary_start(window);
 	keiui_text_input_start(window);
+
+	/* And what the keys type in the text input. */
 	window_input_mode_start(window);
 
 	/* A window needs a compositor and a shell, and shared memory to show frames through it. */
@@ -2394,6 +2398,8 @@ window_setup_shared(
 	if (window->text_manager != NULL)
 		wl_proxy_set_queue((struct wl_proxy *)window->text_manager, NULL);
 	keiui_text_input_start(window);
+
+	/* And what the keys type in the text input. */
 	window_input_mode_start(window);
 
 	/* And the scale's managers. */
@@ -2495,6 +2501,8 @@ window_setup_app(
 	keiui_clipboard_start(window);
 	keiui_primary_start(window);
 	keiui_text_input_start(window);
+
+	/* And what the keys type in the text input. */
 	window_input_mode_start(window);
 
 	/* A window needs a compositor and a shell, and shared memory to show frames through it. */

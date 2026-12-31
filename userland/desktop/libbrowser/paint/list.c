@@ -854,7 +854,9 @@ static void list_text_ink(struct list_walk *walk, struct paint_item *item, int f
 static float list_larger_size(struct list_walk *walk, const struct text_font *font, int face);
 static void list_fragment(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical);
 static void list_combined(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit y);
-static void list_fragment_marks(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, float opacity, int hidden);
+static void list_fragment_marks(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, float opacity, int hidden, int vertical);
+static int list_mark_vertical(const struct layout_mark *mark, const struct paint_item *item, int vertical, struct list_area *area);
+static void list_mark_draw(struct list_walk *walk, const struct layout_mark *mark, const struct paint_item *item, const struct list_area *area, float opacity, int hidden);
 static uint32_t list_glyphs_draw(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, const struct paint_item *marks, int hidden, float opacity);
 static uint32_t list_faded_color(uint32_t color, float opacity);
 static size_t list_highlight_spans(const struct list_walk *walk, const struct layout_fragment *fragment, const struct layout_highlight_span **spans);
@@ -993,6 +995,12 @@ static int list_vt_left_out(const struct list_walk *walk, const struct layout_bo
 static int list_vt_inline_left_out(const struct list_walk *walk, const struct layout_box *node, const struct layout_box *block);
 static void list_vt_image(struct list_walk *walk, const struct layout_box *box);
 static int list_vt_paint(struct list_walk *walk, const struct layout_box *capture);
+static void list_picture_let_go(void *owner);
+static int list_picture_keep(struct paint_list *list, struct paint_scene *scene);
+static int list_picture_settle(struct paint_list *list, paint_frame_lookup lookup, void *context);
+static void list_picture_view(struct paint_list *list, size_t first, const struct layout_tree *tree);
+static int list_picture_order(const void *first, const void *second);
+static int list_picture_bytes(const struct paint_list *list, size_t *bytes);
 static void list_vt_group_open(struct list_walk *walk, const struct layout_stack_entry *turn);
 static void list_vt_group_close(struct list_walk *walk);
 static void list_background_image(struct list_walk *walk, const struct layout_box *box, const struct list_area *area, const struct list_area *painting, const struct layout_box *clip_box, const struct layout_box *origin_box);
@@ -2041,6 +2049,13 @@ paint_dump(
 			continue;
 		}
 
+		/* A view transition's picture: the box it is drawn over (its scene is named by its address, not written). */
+		if (item->kind == PAINT_FRAME && (item->frame & PAINT_FRAME_HELD) != 0U) {
+			wb_buffer_printf(out, "picture %.2f %.2f %.2f %.2f\n", (double)layout_to_px(item->x), (double)layout_to_px(item->y),
+			    (double)layout_to_px(item->width), (double)layout_to_px(item->height));
+			continue;
+		}
+
 		/* A frame committed apart: its number and content box. */
 		if (item->kind == PAINT_FRAME) {
 			wb_buffer_printf(out, "frame %.2f %.2f %.2f %.2f %llu\n", (double)layout_to_px(item->x), (double)layout_to_px(item->y),
@@ -2776,7 +2791,7 @@ paint_frame_at(
 			paint_clips_pop(&clips);
 			continue;
 		}
-		if (item->kind != PAINT_FRAME)
+		if (item->kind != PAINT_FRAME || (item->frame & PAINT_FRAME_HELD) != 0U)
 			continue;
 
 		/* A frame whose box or clips leave the point out does not take it. */
@@ -8732,8 +8747,7 @@ list_fragment(
 		return;
 
 	/* What an input method composes in it, on its grounds (the grounds alone while its font is waited for). */
-	if (!vertical)
-		list_fragment_marks(walk, fragment, &item, opacity, hidden);
+	list_fragment_marks(walk, fragment, &item, opacity, hidden, vertical);
 
 	/* The lines of its text decoration, and those of its highlights. */
 	if (highlighted != 0)
@@ -8816,7 +8830,8 @@ list_glyphs_draw(
  * Draws a fragment's glyphs again where its text node's marks lie on it: each
  * mark's ground over the part of the fragment it covers, then the glyphs in
  * the mark's ink, cut to that part, both faded as the fragment is; a hidden
- * fragment gets the grounds alone.
+ * fragment gets the grounds alone.  vertical says how the fragment's line runs
+ * (list_fragment).
  */
 static void
 list_fragment_marks(
@@ -8824,17 +8839,17 @@ list_fragment_marks(
 	const struct layout_fragment *fragment,
 	const struct paint_item *item,
 	float opacity,
-	int hidden)
+	int hidden,
+	int vertical)
 {
 	const struct layout_tree *tree;
 	const struct layout_mark *mark;
-	struct paint_item marked;
 	struct list_area area;
 	layout_unit middle;
 	layout_unit right;
 	uint32_t ground;
 	size_t index;
-	int error;
+	int within;
 
 	/* The tree the walk paints keeps the marks. */
 	tree = walk->source != NULL ? walk->source : walk->tree;
@@ -8843,6 +8858,14 @@ list_fragment_marks(
 		mark = &tree->marks[index];
 		if (mark->node != fragment->box->node)
 			continue;
+
+		/* A vertical line's marks lie down its band, and none of them is a caret. */
+		if (vertical) {
+			within = list_mark_vertical(mark, item, vertical, &area);
+			if (within)
+				list_mark_draw(walk, mark, item, &area, opacity, hidden);
+			continue;
+		}
 
 		/* Nor one of a line the fragment's baseline is not in. */
 		if (item->y < mark->rect.y || item->y > mark->rect.y + mark->rect.height)
@@ -8868,8 +8891,12 @@ list_fragment_marks(
 		/* A mark of this line may lie wholly beside the fragment, and a block caret must show at least a pixel. */
 		if (right <= area.x)
 			continue;
+
+		/* A block caret needs a pixel at least. */
 		if (mark->caret && right - area.x < LAYOUT_UNIT)
 			continue;
+
+		/* The part is as tall as the mark. */
 		area.y = mark->rect.y;
 		area.width = right - area.x;
 		area.height = mark->rect.height;
@@ -8881,21 +8908,88 @@ list_fragment_marks(
 		     (!hidden && (item->color >> 24) == 0U)))
 			continue;
 
-		/* The ground, and the glyphs over it unless the fragment's do not show yet; a kana input's caret drawn so needs no line. */
-		list_rect(walk, area.x, area.y, area.width, area.height, ground);
+		/* The part, marked; a kana input's caret drawn so needs no line. */
+		list_mark_draw(walk, mark, item, &area, opacity, hidden);
 		if (mark->caret)
 			walk->list->caret_blocked = 1;
-		if (hidden)
-			continue;
-		list_clip_rect(walk, &area);
-		marked = *item;
-		marked.image = NULL;
-		marked.color = list_faded_color(mark->ink, opacity);
-		error = list_push_text(walk, &marked);
-		if (error != 0)
-			walk->error = error;
-		list_unclip(walk);
 	}
+}
+
+/*
+ * Finds the part of a vertical line's text item that a mark covers: the mark's
+ * width, and of its height what the item runs along, down from its place, or
+ * up from it (vertical is 2).  Returns 0 when the mark is of another line, or
+ * lies beside the item.
+ */
+static int
+list_mark_vertical(
+	const struct layout_mark *mark,
+	const struct paint_item *item,
+	int vertical,
+	struct list_area *area)
+{
+	layout_unit top;
+	layout_unit bottom;
+
+	/* The line's baseline runs through its marks. */
+	if (item->x < mark->rect.x || item->x > mark->rect.x + mark->rect.width)
+		return 0;
+
+	/* Where the item runs. */
+	top = item->y;
+	if (vertical == 2)
+		top = item->y - item->width;
+	bottom = top + item->width;
+
+	/* No more of it than the mark covers. */
+	if (mark->rect.y > top)
+		top = mark->rect.y;
+	if (mark->rect.y + mark->rect.height < bottom)
+		bottom = mark->rect.y + mark->rect.height;
+	if (bottom <= top)
+		return 0;
+
+	/* Succeeded: the part they share. */
+	area->x = mark->rect.x;
+	area->y = top;
+	area->width = mark->rect.width;
+	area->height = bottom - top;
+	return 1;
+}
+
+/* Draws a mark's ground over a part of a text item, and the glyphs in the mark's ink cut to that part unless they are hidden. */
+static void
+list_mark_draw(
+	struct list_walk *walk,
+	const struct layout_mark *mark,
+	const struct paint_item *item,
+	const struct list_area *area,
+	float opacity,
+	int hidden)
+{
+	struct paint_item marked;
+	uint32_t ground;
+	int error;
+
+	/* The ground. */
+	ground = list_faded_color(mark->ground, opacity);
+	list_rect(walk, area->x, area->y, area->width, area->height, ground);
+
+	/* A fragment whose glyphs do not show yet has the ground alone. */
+	if (hidden)
+		return;
+
+	/* The glyphs over it. */
+	list_clip_rect(walk, area);
+	marked = *item;
+	marked.image = NULL;
+	marked.color = list_faded_color(mark->ink, opacity);
+	error = list_push_text(walk, &marked);
+	if (error != 0)
+		walk->error = error;
+
+	/* The cut ends. */
+	list_unclip(walk);
 }
 
 /* Fades a color's alpha by an opacity. */
@@ -12916,11 +13010,19 @@ list_control_text(
 		cell_left = caret_lead - lead;
 		if (rtl)
 			cell_left -= layout_from_px(font.size);
+
+		/* One character wide; narrower than a pixel keeps the line. */
 		cell_right = cell_left + layout_from_px(font.size);
-		blocked = cell_right - cell_left >= LAYOUT_UNIT;
+		blocked = 0;
+		if (cell_right - cell_left >= LAYOUT_UNIT)
+			blocked = 1;
 	} else if (blocked) {
 		list_caret_cell(walk, &ordered, &font, layout_shown_unit(&shown, control->caret), caret, &cell_left, &cell_right);
-		blocked = cell_right - cell_left >= LAYOUT_UNIT;
+
+		/* A cell narrower than a pixel keeps the line too. */
+		blocked = 0;
+		if (cell_right - cell_left >= LAYOUT_UNIT)
+			blocked = 1;
 	}
 
 	/* A line that starts at the left of its box keeps a pixel past it for the caret; an aligned or right-to-left one ends at the box. */
@@ -12972,8 +13074,12 @@ list_control_text(
 		list_compose_ground(walk, &ordered, control, &shown, left, top + ascent, 0, color);
 	else if (composing && !control->compose_bare)
 		list_preedit_underline(walk, &ordered, control, &shown, left, top + ascent, color);
+
+	/* A block over the line. */
 	if (blocked)
 		list_caret_block(walk, box, &ordered, &font, left, top + ascent, cell_left, cell_right, &clip);
+
+	/* The clip ends. */
 	list_unclip(walk);
 	layout_units_line_end(&ordered);
 	layout_shown_release(&shown);
@@ -13662,6 +13768,8 @@ list_textarea(
 				cell_left = caret_x - left;
 				if (rtl)
 					cell_left -= layout_from_px(font->size);
+
+				/* One character wide. */
 				cell_right = cell_left + layout_from_px(font->size);
 			} else if (blocked) {
 				list_caret_cell(walk, &ordered, font, caret, place, &cell_left, &cell_right);
@@ -13684,8 +13792,14 @@ list_textarea(
 			list_compose_ground(walk, &ordered, control, &shown, left, y + row_ascent, pitch, color);
 		else if (composing && !control->compose_bare)
 			list_preedit_underline(walk, &ordered, control, &shown, left, y + row_ascent, color);
-		if (on && blocked && cell_right - cell_left >= LAYOUT_UNIT)
+
+		/* A block over the line, while the caret shows. */
+		if (on &&
+		    blocked &&
+		    cell_right - cell_left >= LAYOUT_UNIT)
 			list_caret_block(walk, box, &ordered, font, left, y + row_ascent, cell_left, cell_right, content);
+
+		/* The line is done with. */
 		layout_units_line_end(&ordered);
 
 		/* The next line below it. */
@@ -14200,6 +14314,8 @@ list_compose_ground(
 	/* The chosen part over it. */
 	if (control->compose_begin >= control->compose_cursor)
 		return;
+
+	/* The chosen part's units. */
 	begin = layout_shown_unit(shown, control->compose_start + control->compose_begin);
 	cursor = layout_shown_unit(shown, control->compose_start + control->compose_cursor);
 	list_compose_part(walk, line, begin, cursor, text_x, baseline, &band, colors->focus_ground, colors->focus_ink);
@@ -14229,12 +14345,17 @@ list_compose_part(
 
 	/* Run by run: the units may span runs of both directions. */
 	area = *band;
-	for (index = 0; index < line->count && walk->error == 0 && area.height > 0; index++) {
+	for (index = 0;
+	     index < line->count &&
+	     walk->error == 0 &&
+	     area.height > 0;
+	     index++) {
 		error = layout_units_run_span(line, index, start, end, &left, &right);
 		if (error != 0) {
 			walk->error = error;
 			return;
 		}
+
 		/* The run shows none of them. */
 		if (right <= left)
 			continue;
@@ -14405,7 +14526,9 @@ list_compose_caret(
 	int light;
 
 	/* None where the chosen part shows the place, or the input method shows no cursor. */
-	control->caret_off = control->compose_begin < control->compose_cursor || !control->compose_caret;
+	control->caret_off = 0;
+	if (control->compose_begin < control->compose_cursor || !control->compose_caret)
+		control->caret_off = 1;
 
 	/* The set the grounds are of. */
 	light = ka_compose_light(color);
@@ -14490,12 +14613,20 @@ list_caret_cell(
 				walk->error = error;
 				return;
 			}
+
+			/* A run showing none of the cluster adds nothing. */
 			if (to <= from)
 				continue;
+
+			/* The leftmost of what its runs show. */
 			if (!shown || from < *left)
 				*left = from;
+
+			/* And the rightmost. */
 			if (!shown || to > *right)
 				*right = to;
+
+			/* The cluster shows. */
 			shown = 1;
 		}
 
@@ -14506,13 +14637,19 @@ list_caret_cell(
 					unit = next;
 					continue;
 				}
+
+				/* A tab's block is one character, kept on the caret's side. */
 				if (line->rtl || caret >= *right - LAYOUT_UNIT)
 					*left = *right - em;
 				else
 					*right = *left + em;
 			}
+
+			/* The block covers the cluster. */
 			return;
 		}
+
+		/* On to the next cluster. */
 		unit = next;
 	}
 
@@ -14520,6 +14657,8 @@ list_caret_cell(
 	*left = caret;
 	if (line->rtl)
 		*left = caret - em;
+
+	/* One character wide. */
 	*right = *left + em;
 }
 
@@ -14554,6 +14693,8 @@ list_caret_block(
 		walk->error = error;
 		return;
 	}
+
+	/* Where the block stands. */
 	area.x = text_x + left;
 	area.width = right - left;
 	area.y = baseline - (layout_unit)metrics.ascent * LAYOUT_UNIT;
@@ -14564,6 +14705,8 @@ list_caret_block(
 	seen_right = area.x + area.width;
 	if (seen_right > clip->x + clip->width)
 		seen_right = clip->x + clip->width;
+
+	/* Less than a pixel is in sight. */
 	if (seen_right - seen_left < LAYOUT_UNIT)
 		return;
 
@@ -14593,6 +14736,8 @@ paint_contrast_ink(
 	lifted = luminance + 0.05;
 	if (lifted * lifted > 0.05 * 1.05)
 		return 0xff000000U;
+
+	/* Else white. */
 	return 0xffffffffU;
 }
 
@@ -14607,6 +14752,8 @@ list_linear_channel(
 	value = (double)channel / 255.0;
 	if (value <= 0.04045)
 		return value / 12.92;
+
+	/* The curve's power part. */
 	return pow((value + 0.055) / 1.055, 2.4);
 }
 
@@ -18245,6 +18392,13 @@ list_fade(
 		/* A frame's videos are drawn by the page too when it is faded (its own items keep their alpha). */
 		if (item->kind == PAINT_FRAME)
 			item->layer_ok = 0;
+
+		/* A picture's scene is faded as one (the drawing opens a group for it). */
+		if (item->kind == PAINT_FRAME && (item->frame & PAINT_FRAME_HELD) != 0U) {
+			item->fade = item->faded ? item->fade * opacity : opacity;
+			item->faded = 1;
+			continue;
+		}
 		if (item->masking)
 			continue;
 		paint_item_fade(item, opacity);
@@ -18390,9 +18544,8 @@ list_fade_meets(
 
 /*
  * Scales the items added since an index about the box's transform-origin by
- * its transform scale: positions and sizes, the glyphs'
- * advances and the font's size.  A positioned box inside is painted in its
- * own turn and is scaled there (list_layer_scale).
+ * its transform scale.  A positioned box inside is painted in its own turn
+ * and is scaled there (list_layer_scale).
  */
 static void
 list_scale(
@@ -18400,16 +18553,41 @@ list_scale(
 	size_t first,
 	const struct layout_box *box)
 {
+	layout_unit origin_x;
+	layout_unit origin_y;
+	float scale_x;
+	float scale_y;
+	int error;
+
+	/* Only a box with a plain scale, about its origin in the document, and not the captured box's own. */
+	if (box == walk->vt_plain || !layout_paint_scale(box, &scale_x, &scale_y, &origin_x, &origin_y))
+		return;
+	error = paint_list_scale(walk->list, first, scale_x, scale_y, origin_x, origin_y);
+	if (error != 0)
+		walk->error = error;
+}
+
+/*
+ * Scales a list's items from an index on about a point: positions and sizes,
+ * the glyphs' advances and the font's size.  What it changes is copied into
+ * the list's arena first, so that a list the items were taken from keeps its
+ * own.  Reports 0 or ENOMEM.
+ */
+int
+paint_list_scale(
+	struct paint_list *list,
+	size_t first,
+	float scale_x,
+	float scale_y,
+	layout_unit origin_x,
+	layout_unit origin_y)
+{
 	struct paint_item *item;
 	struct paint_glyph *glyphs;
 	const struct paint_shadow *shadow_from;
 	struct paint_shadow *shadow_to;
 	layout_unit shadow_x;
 	layout_unit shadow_y;
-	layout_unit origin_x;
-	layout_unit origin_y;
-	float scale_x;
-	float scale_y;
 	size_t index;
 	size_t glyph;
 	int corner;
@@ -18417,26 +18595,20 @@ list_scale(
 	int lengths;
 	int error;
 
-	/* Only a box with a plain scale, about its origin in the document, and not the captured box's own. */
-	if (box == walk->vt_plain || !layout_paint_scale(box, &scale_x, &scale_y, &origin_x, &origin_y))
-		return;
-
 	/* Each item. */
 	shadow_from = NULL;
 	shadow_to = NULL;
-	for (index = first; index < walk->list->items.count; index++) {
-		item = wb_vector_at(&walk->list->items, index);
+	for (index = first; index < list->items.count; index++) {
+		item = wb_vector_at(&list->items, index);
 		if (item->kind == PAINT_UNCLIP)
 			continue;
 
 		/* A blurred shadow's piece scales its shadow too (the pieces of one shadow share the scaled copy), and its place from the box's corner. */
 		if (item->shadow != NULL) {
 			if (item->shadow != shadow_from) {
-				shadow_to = list_shadow_scaled(&walk->list->arena, item->shadow, scale_x, scale_y);
-				if (shadow_to == NULL) {
-					walk->error = ENOMEM;
-					return;
-				}
+				shadow_to = list_shadow_scaled(&list->arena, item->shadow, scale_x, scale_y);
+				if (shadow_to == NULL)
+					return ENOMEM;
 				shadow_from = item->shadow;
 			}
 			shadow_x = origin_x + layout_from_units((float)(item->x + item->shadow_x - origin_x) * scale_x);
@@ -18458,11 +18630,9 @@ list_scale(
 			programmed = paint_filters_programmed(item->filters, item->filter_count);
 			lengths = list_filter_lengths(item->filters, item->filter_count);
 			if (programmed || lengths) {
-				error = list_item_filters_scale(&walk->list->arena, item, scale_x, scale_y);
-				if (error != 0) {
-					walk->error = error;
-					return;
-				}
+				error = list_item_filters_scale(&list->arena, item, scale_x, scale_y);
+				if (error != 0)
+					return error;
 			}
 		}
 
@@ -18480,11 +18650,9 @@ list_scale(
 			/* The glyphs' pen positions follow the scale of the axis they run on, the size the vertical one. */
 			along = item->vertical ? scale_y : scale_x;
 			item->middle = layout_from_units((float)item->middle * scale_x);
-			glyphs = wb_arena_alloc(&walk->list->arena, item->glyph_count * sizeof(*glyphs));
-			if (glyphs == NULL) {
-				walk->error = ENOMEM;
-				return;
-			}
+			glyphs = wb_arena_alloc(&list->arena, item->glyph_count * sizeof(*glyphs));
+			if (glyphs == NULL)
+				return ENOMEM;
 			for (glyph = 0; glyph < item->glyph_count; glyph++) {
 				glyphs[glyph].code_point = item->glyphs[glyph].code_point;
 				glyphs[glyph].x = layout_from_units((float)item->glyphs[glyph].x * along);
@@ -18522,6 +18690,9 @@ list_scale(
 			item->ring = layout_from_units((float)item->ring * (fabsf(scale_x) + fabsf(scale_y)) * 0.5f);
 		}
 	}
+
+	/* Succeeded: the items are scaled. */
+	return 0;
 }
 
 /*
@@ -21161,13 +21332,8 @@ list_vt_image(
 {
 	const struct layout_transition_name *entry;
 	const struct layout_box *live;
-	const struct paint_snapshot *snapshot;
+	const struct paint_picture *picture;
 	struct paint_item item;
-	struct paint_glyph *glyphs;
-	struct img_bitmap *record;
-	struct css_filter *filters;
-	const struct paint_shadow *shadow_from;
-	struct paint_shadow *shadow_to;
 	struct layout_rect from;
 	struct list_area area;
 	layout_unit dx;
@@ -21177,7 +21343,6 @@ list_vt_image(
 	layout_unit width;
 	layout_unit height;
 	size_t first;
-	size_t index;
 	int whole;
 	int error;
 
@@ -21187,17 +21352,17 @@ list_vt_image(
 	dx = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
 	dy = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
 
-	/* What is painted: the old snapshot, the page's live content, or a live box. */
-	snapshot = NULL;
+	/* What is painted: the old picture, the page's live content, or a live box. */
+	picture = NULL;
 	live = NULL;
 	if (box->vt_old != NULL) {
-		snapshot = entry->old_image;
-		if (snapshot == NULL)
+		picture = entry->old_image;
+		if (picture == NULL)
 			return;
-		from.x = snapshot->x;
-		from.y = snapshot->y;
-		from.width = snapshot->width;
-		from.height = snapshot->height;
+		from.x = picture->x;
+		from.y = picture->y;
+		from.width = picture->width;
+		from.height = picture->height;
 	} else if (entry->new_is_root) {
 		from.x = walk->tree->scroll_x;
 		from.y = walk->tree->scroll_y;
@@ -21213,7 +21378,7 @@ list_vt_image(
 	list_vt_fit(box, &from, &left, &top, &width, &height);
 
 	/* The page's own picture is the viewport's, whatever lies past it. */
-	whole = snapshot != NULL ? entry->is_root : entry->new_is_root;
+	whole = picture != NULL ? entry->is_root : entry->new_is_root;
 	if (whole) {
 		area.x = dx + left;
 		area.y = dy + top;
@@ -21223,56 +21388,26 @@ list_vt_image(
 	}
 
 	first = walk->list->items.count;
-	shadow_from = NULL;
-	shadow_to = NULL;
-	if (snapshot != NULL) {
-		for (index = 0; index < snapshot->count && walk->error == 0; index++) {
-			item = snapshot->items[index];
-			if (item.kind == PAINT_TEXT && item.glyph_count != 0) {
-				glyphs = wb_arena_alloc(&walk->list->arena, item.glyph_count * sizeof(*glyphs));
-				if (glyphs == NULL) {
-					walk->error = ENOMEM;
-					return;
-				}
-				memcpy(glyphs, item.glyphs, item.glyph_count * sizeof(*glyphs));
-				item.glyphs = glyphs;
-			}
-			/* The record and the filters move into the list's arena: the snapshot may go (and the canvas it shows with it) before the list does. */
-			if (item.image != NULL) {
-				record = wb_arena_alloc(&walk->list->arena, sizeof(*record));
-				if (record == NULL) {
-					walk->error = ENOMEM;
-					return;
-				}
-				*record = *item.image;
-				item.image = record;
-			}
-			if (item.filter_count > 0 && item.filters != NULL) {
-				filters = list_filters_copy(&walk->list->arena, item.filters, item.filter_count);
-				if (filters == NULL) {
-					walk->error = ENOMEM;
-					return;
-				}
-				item.filters = filters;
-			}
-
-			/* A blurred shadow is copied too (the pieces of one shadow share the copy). */
-			if (item.shadow != NULL) {
-				if (item.shadow != shadow_from) {
-					shadow_to = wb_arena_alloc(&walk->list->arena, sizeof(*shadow_to));
-					if (shadow_to == NULL) {
-						walk->error = ENOMEM;
-						return;
-					}
-					*shadow_to = *item.shadow;
-					shadow_from = item.shadow;
-				}
-				item.shadow = shadow_to;
-			}
+	if (picture != NULL) {
+		/* The picture's scene, kept with the list, drawn over what it covers, which goes where the box goes. */
+		paint_scene_retain(picture->scene);
+		error = list_picture_keep(walk->list, picture->scene);
+		if (error == 0) {
+			memset(&item, 0, sizeof(item));
+			item.kind = PAINT_FRAME;
+			item.x = picture->ink.x;
+			item.y = picture->ink.y;
+			item.width = picture->ink.width;
+			item.height = picture->ink.height;
+			item.fill_x = picture->ink.x;
+			item.fill_y = picture->ink.y;
+			item.fill_width = picture->ink.width;
+			item.fill_height = picture->ink.height;
+			item.frame = PAINT_FRAME_HELD | (uint64_t)(uintptr_t)picture->scene;
 			error = wb_vector_push(&walk->list->items, &item);
-			if (error != 0)
-				walk->error = error;
 		}
+		if (error != 0)
+			walk->error = error;
 	} else {
 		error = list_vt_paint(walk, live);
 		if (error != 0) {
@@ -21287,201 +21422,259 @@ list_vt_image(
 		list_unclip(walk);
 }
 
-/* The room a filter's program takes in a snapshot's block, each on a boundary its fields may stand on. */
-static size_t
-snapshot_program_bytes(
-	const struct svg_filter_program *program)
+/* Lets a list's hold on a scene go (paint_keep_add). */
+static void
+list_picture_let_go(
+	void *owner)
 {
-	return (program->bytes + 15U) & ~(size_t)15U;
+	paint_scene_release(owner);
 }
 
 /*
- * Makes an image record of a snapshot's own for a bitmap an item shows: pixels it holds are held by the record
- * too; a bitmap without pixels (a video's stand-in) is copied as it is; pixels that live in the list's arena are
- * copied into a bitmap of their own.  0, or an error (the record is then empty).
+ * Has a list keep a scene a frame item of it draws (PAINT_FRAME_HELD): the hold given is the list's from then on, or
+ * let go when there is no memory for it.  0 or ENOMEM.
  */
 static int
-snapshot_image(
-	struct img_bitmap *own,
-	const struct img_bitmap *bitmap)
+list_picture_keep(
+	struct paint_list *list,
+	struct paint_scene *scene)
 {
 	int error;
 
-	/* A canvas's record takes a frame of itself, which is held in its place. */
-	error = canvas_present(bitmap);
+	/* Kept with the list, or let go. */
+	error = paint_keep_add(list, scene, list_picture_let_go);
 	if (error != 0)
-		return error;
-	if (bitmap->hold != NULL) {
-		*own = *bitmap;
-		own->record = NULL;
-		own->hold = img_hold_retain(bitmap);
-		return 0;
-	}
-	if (bitmap->pixels == NULL) {
-		*own = *bitmap;
-		own->waiting = 0;
-		return 0;
-	}
-	error = img_bitmap_create(own, bitmap->width, bitmap->height);
-	if (error != 0)
-		return error;
-	memcpy(own->pixels, bitmap->pixels, (size_t)bitmap->width * (size_t)bitmap->height * sizeof(*own->pixels));
-	own->no_ratio = bitmap->no_ratio;
-	own->missing_sides = bitmap->missing_sides;
-	own->has_natural = bitmap->has_natural;
-	own->natural_width = bitmap->natural_width;
-	own->natural_height = bitmap->natural_height;
-	own->view_ratio = bitmap->view_ratio;
-	own->vector = bitmap->vector;
-	own->layer = bitmap->layer;
-
-	/* How its pixels are read: a gradient's ramp, and the rows of a cover's front picture. */
-	own->ramp = bitmap->ramp;
-	own->front_row = bitmap->front_row;
-	return 0;
+		paint_scene_release(scene);
+	return error;
 }
 
 /*
- * Makes the images, the filters and the shadows the items of a snapshot point at the snapshot's own, so that nothing of the
- * list they were painted into is needed any more.  Items that show the same bitmap (the tiles of a repeated
- * background) share one record of the snapshot's; an item whose bitmap cannot be kept is left out.  0, or ENOMEM.
+ * Makes what a list painted for a picture points at last without the page: each canvas's frame is taken, a record
+ * without pixels (a video's stand-in, a picture still waited for) is copied into the list and waits no longer, nothing
+ * is live, no item names a box of the tree, and a frame of another agent is drawn by its latest scene (lookup; NULL or
+ * none yet: its item goes).  An item whose canvas gives no frame goes too.  0 or ENOMEM.
  */
 static int
-snapshot_own(
-	struct paint_snapshot *snapshot)
+list_picture_settle(
+	struct paint_list *list,
+	paint_frame_lookup lookup,
+	void *context)
 {
-	struct snapshot_seen {
-		const struct img_bitmap *source;
-		struct img_bitmap *own;
-	} *seen;
-	struct paint_item *item;
-	const struct paint_shadow *shadow_from;
-	struct paint_shadow *shadow_to;
-	size_t images;
-	size_t filters;
-	size_t shadows;
-	size_t programs;
-	size_t programs_used;
-	size_t program;
-	size_t used;
+	struct paint_item *items;
+	struct paint_item item;
+	struct img_bitmap *record;
+	struct paint_scene *scene;
+	layout_unit scroll_x;
+	layout_unit scroll_y;
 	size_t index;
 	size_t kept;
-	size_t slots;
-	size_t slot;
 	int error;
 
-	images = 0;
-	filters = 0;
-	shadows = 0;
-	programs = 0;
-	for (index = 0; index < snapshot->count; index++) {
-		item = &snapshot->items[index];
-		if (item->shadow != NULL)
-			shadows++;
-		if (item->image != NULL)
-			images++;
-		if (item->filters == NULL || item->filter_count <= 0)
-			continue;
-		filters += (size_t)item->filter_count;
-
-		/* The filters' programs, each on an alignment of its own. */
-		for (program = 0; program < (size_t)item->filter_count; program++) {
-			if (item->filters[program].program != NULL)
-				programs += snapshot_program_bytes(item->filters[program].program);
-		}
-	}
-	snapshot->images = calloc(images == 0 ? 1 : images, sizeof(*snapshot->images));
-	snapshot->filters = calloc(filters == 0 ? 1 : filters, sizeof(*snapshot->filters));
-	snapshot->shadows = calloc(shadows == 0 ? 1 : shadows, sizeof(*snapshot->shadows));
-	snapshot->programs = calloc(programs == 0 ? 1 : programs, 1U);
-
-	/* The bitmaps seen so far, by address (open addressing; a record NULL is a bitmap that could not be kept). */
-	slots = 16;
-	while (slots < images * 2)
-		slots *= 2;
-	seen = calloc(slots, sizeof(*seen));
-	if (snapshot->images == NULL || snapshot->filters == NULL || snapshot->shadows == NULL || snapshot->programs == NULL || seen == NULL) {
-		free(seen);
-		return ENOMEM;
-	}
-	used = 0;
-	programs_used = 0;
+	items = list->items.items;
 	kept = 0;
-	shadow_from = NULL;
-	shadow_to = NULL;
-	for (index = 0; index < snapshot->count; index++) {
-		item = &snapshot->items[index];
+	for (index = 0; index < list->items.count; index++) {
+		item = items[index];
+		item.live = 0;
+		item.turned_by = NULL;
 
-		/* A blurred shadow is the snapshot's own (the pieces of one shadow share one). */
-		if (item->shadow != NULL) {
-			if (item->shadow != shadow_from) {
-				shadow_from = item->shadow;
-				shadow_to = &snapshot->shadows[snapshot->shadow_count++];
-				*shadow_to = *item->shadow;
-			}
-			item->shadow = shadow_to;
-		}
-		if (item->filters != NULL && item->filter_count > 0) {
-			memcpy(&snapshot->filters[used], item->filters, (size_t)item->filter_count * sizeof(*item->filters));
-			item->filters = &snapshot->filters[used];
-			for (program = 0; program < (size_t)item->filter_count; program++) {
-				if (snapshot->filters[used + program].program == NULL)
-					continue;
-				memcpy(snapshot->programs + programs_used, snapshot->filters[used + program].program,
-				    snapshot->filters[used + program].program->bytes);
-				snapshot->filters[used + program].program = (const struct svg_filter_program *)(const void *)(snapshot->programs + programs_used);
-				programs_used += snapshot_program_bytes(snapshot->filters[used + program].program);
-			}
-			used += (size_t)item->filter_count;
-			snapshot->filter_count = used;
-		}
-		if (item->image != NULL) {
-			slot = (size_t)(((uintptr_t)item->image >> 4) * 0x9e3779b1U) & (slots - 1);
-			while (seen[slot].source != NULL && seen[slot].source != item->image)
-				slot = (slot + 1) & (slots - 1);
-			if (seen[slot].source == NULL) {
-				seen[slot].source = item->image;
-				error = snapshot_image(&snapshot->images[snapshot->image_count], item->image);
-				if (error == ENOMEM) {
-					free(seen);
-					return error;
-				}
-				if (error == 0)
-					seen[slot].own = &snapshot->images[snapshot->image_count++];
-			}
-			if (seen[slot].own == NULL)
+		/* A canvas's record takes a frame of itself, which the picture's scene then holds. */
+		if (item.image != NULL) {
+			error = canvas_present(item.image);
+			if (error == ENOMEM)
+				return error;
+			if (error != 0)
 				continue;
-			item->image = seen[slot].own;
 		}
-		if (kept != index)
-			snapshot->items[kept] = *item;
+
+		/* A record with no pixels is the page's to change: the picture keeps it as it is now. */
+		if (item.image != NULL && item.image->hold == NULL && item.image->pixels == NULL) {
+			record = wb_arena_alloc(&list->arena, sizeof(*record));
+			if (record == NULL)
+				return ENOMEM;
+			*record = *item.image;
+			record->record = NULL;
+			record->waiting = 0;
+			item.image = record;
+		}
+
+		/* A frame of another agent is drawn as it shows now: its latest scene, at its scroll. */
+		if (item.kind == PAINT_FRAME && (item.frame & PAINT_FRAME_HELD) == 0U) {
+			scroll_x = 0;
+			scroll_y = 0;
+			scene = NULL;
+			if (lookup != NULL)
+				scene = lookup(context, item.frame, &scroll_x, &scroll_y);
+			if (scene == NULL)
+				continue;
+			error = list_picture_keep(list, scene);
+			if (error != 0)
+				return error;
+			item.frame = PAINT_FRAME_HELD | (uint64_t)(uintptr_t)scene;
+			item.fill_x = scroll_x;
+			item.fill_y = scroll_y;
+			item.fill_width = item.width;
+			item.fill_height = item.height;
+		}
+		items[kept] = item;
 		kept++;
 	}
-	snapshot->count = kept;
-	free(seen);
+	list->items.count = kept;
 	return 0;
+}
+
+/*
+ * Takes out of a picture of the page's own (the root's) the items from first on that draw only past the viewport, which
+ * the picture is not shown beyond; what is in a group stays, as its filter or map may bring it in.
+ */
+static void
+list_picture_view(
+	struct paint_list *list,
+	size_t first,
+	const struct layout_tree *tree)
+{
+	struct paint_item *items;
+	const struct paint_item *item;
+	int64_t left;
+	int64_t right;
+	int64_t top;
+	int64_t bottom;
+	int64_t reach;
+	size_t index;
+	size_t kept;
+	size_t depth;
+	int rect;
+	int outside;
+
+	items = list->items.items;
+	kept = first;
+	depth = 0;
+	for (index = first; index < list->items.count; index++) {
+		item = &items[index];
+		if (item->kind == PAINT_GROUP)
+			depth++;
+		else if (item->kind == PAINT_GROUP_END && depth != 0)
+			depth--;
+
+		/* Only what draws in its own rectangle outside every group may be taken out; a line's glyphs reach about its baseline. */
+		outside = 0;
+		rect = item->kind == PAINT_RECT || item->kind == PAINT_IMAGE || item->kind == PAINT_VIDEO || item->kind == PAINT_FRAME;
+		if (depth == 0 && (rect || (item->kind == PAINT_TEXT && !item->vertical))) {
+			left = item->x;
+			right = (int64_t)item->x + item->width;
+			top = item->y;
+			bottom = (int64_t)item->y + item->height;
+			if (item->kind == PAINT_TEXT) {
+				reach = (int64_t)paint_item_glyph_pixels(item) * 2 * LAYOUT_UNIT;
+				left -= reach;
+				right += reach;
+				top = (int64_t)item->y - reach;
+				bottom = (int64_t)item->y + reach;
+			}
+			outside = right <= tree->scroll_x || left >= (int64_t)tree->scroll_x + tree->viewport_width ||
+			    bottom <= tree->scroll_y || top >= (int64_t)tree->scroll_y + tree->viewport_height;
+		}
+		if (outside)
+			continue;
+		items[kept] = *item;
+		kept++;
+	}
+	list->items.count = kept;
+}
+
+/* Orders two image records by their address (qsort). */
+static int
+list_picture_order(
+	const void *first,
+	const void *second)
+{
+	uintptr_t one;
+	uintptr_t other;
+
+	one = (uintptr_t)*(const struct img_bitmap *const *)first;
+	other = (uintptr_t)*(const struct img_bitmap *const *)second;
+	if (one < other)
+		return -1;
+	return one > other;
+}
+
+/*
+ * Gives the memory a picture's list holds of its own: the items, their glyphs, blurred shadows, filters and filter
+ * programs, and the pixels painted into the list (an image held elsewhere is not counted).  0 or ENOMEM.
+ */
+static int
+list_picture_bytes(
+	const struct paint_list *list,
+	size_t *bytes)
+{
+	const struct paint_item *item;
+	const struct paint_shadow *shadow_from;
+	const struct img_bitmap *record;
+	const struct img_bitmap *const *records;
+	struct wb_vector painted;
+	size_t total;
+	size_t index;
+	int filter;
+	int error;
+
+	wb_vector_init(&painted, sizeof(const struct img_bitmap *));
+	shadow_from = NULL;
+	total = list->items.count * sizeof(*item);
+	error = 0;
+	for (index = 0; index < list->items.count && error == 0; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind == PAINT_TEXT)
+			total += item->glyph_count * sizeof(struct paint_glyph);
+		if (item->shadow != NULL && item->shadow != shadow_from) {
+			total += sizeof(*item->shadow);
+			shadow_from = item->shadow;
+		}
+		for (filter = 0; item->filters != NULL && filter < item->filter_count; filter++) {
+			total += sizeof(*item->filters);
+			if (item->filters[filter].program != NULL)
+				total += item->filters[filter].program->bytes;
+		}
+		record = item->image;
+		if (record != NULL && record->hold == NULL && record->pixels != NULL)
+			error = wb_vector_push(&painted, &record);
+	}
+
+	/* Each picture painted into the list once (the tiles of a background share one). */
+	if (error == 0 && painted.count != 0U)
+		qsort(painted.items, painted.count, painted.item_size, list_picture_order);
+	records = painted.items;
+	for (index = 0; index < painted.count && error == 0; index++) {
+		if (index == 0U || records[index] != records[index - 1U])
+			total += (size_t)records[index]->width * (size_t)records[index]->height * sizeof(uint32_t);
+	}
+	wb_vector_release(&painted);
+	*bytes = total;
+	return error;
 }
 
 /*
  * Captures what is painted of a box (NULL: the page's live content without its named boxes) as it is laid out
- * now: a snapshot of its items and the border box they were painted for.
+ * now: a picture whose scene holds its items, and the border box they were painted for.
  */
 int
 paint_transition_capture(
 	const struct layout_tree *tree,
 	const struct layout_transition *transition,
 	const struct layout_box *box,
-	struct paint_snapshot **out)
+	paint_frame_lookup lookup,
+	void *context,
+	size_t room,
+	struct paint_picture **out)
 {
 	struct paint_list list;
 	struct list_walk walk;
-	struct paint_snapshot *snapshot;
-	struct paint_item *item;
-	size_t glyphs;
-	size_t used;
-	size_t index;
+	struct paint_picture *picture;
+	struct paint_item group;
+	struct paint_item *items;
+	struct layout_rect rect;
+	size_t bytes;
 	int error;
 
+	*out = NULL;
 	paint_list_init(&list);
 	memset(&walk, 0, sizeof(walk));
 	walk.list = &list;
@@ -21491,90 +21684,90 @@ paint_transition_capture(
 	walk.source = tree;
 	walk.tree = tree;
 	walk.transition = transition;
-	error = list_vt_paint(&walk, box);
+
+	/* What is painted, after a group which is then fitted to it and taken off: the rectangle it covers. */
+	memset(&group, 0, sizeof(group));
+	group.kind = PAINT_GROUP;
+	error = wb_vector_push(&list.items, &group);
+	if (error == 0)
+		error = list_vt_paint(&walk, box);
 	if (error == 0)
 		error = walk.error;
+	if (error == 0)
+		error = list_picture_settle(&list, lookup, context);
+	if (error == 0 && box == NULL)
+		list_picture_view(&list, 1U, tree);
+	if (error == 0) {
+		list_group_fit(&walk, 0U, list.items.count);
+		error = walk.error;
+	}
+	if (error != 0) {
+		paint_release(&list);
+		return error;
+	}
+	items = list.items.items;
+	group = items[0];
+	list.items.count--;
+	memmove(items, items + 1, list.items.count * sizeof(*items));
+
+	/* The places of the frames of its documents are only for a list painted again, which a picture never is. */
+	list.slots.count = 0;
+
+	/* What it holds is bounded. */
+	error = list_picture_bytes(&list, &bytes);
+	if (error == 0 && bytes > room)
+		error = E2BIG;
+	picture = NULL;
+	if (error == 0) {
+		picture = calloc(1, sizeof(*picture));
+		if (picture == NULL)
+			error = ENOMEM;
+	}
 	if (error != 0) {
 		paint_release(&list);
 		return error;
 	}
 
-	/* The items and their glyphs move into the snapshot, which outlives the list. */
-	glyphs = 0;
-	for (index = 0; index < list.items.count; index++) {
-		item = wb_vector_at(&list.items, index);
-		if (item->kind == PAINT_TEXT)
-			glyphs += item->glyph_count;
-	}
-	snapshot = calloc(1, sizeof(*snapshot));
-	if (snapshot == NULL) {
-		paint_release(&list);
-		return ENOMEM;
-	}
-	snapshot->items = calloc(list.items.count == 0 ? 1 : list.items.count, sizeof(*snapshot->items));
-	snapshot->glyphs = calloc(glyphs == 0 ? 1 : glyphs, sizeof(*snapshot->glyphs));
-	if (snapshot->items == NULL || snapshot->glyphs == NULL) {
-		paint_snapshot_release(snapshot);
-		paint_release(&list);
-		return ENOMEM;
-	}
-	used = 0;
-	for (index = 0; index < list.items.count; index++) {
-		item = wb_vector_at(&list.items, index);
-		snapshot->items[index] = *item;
-		snapshot->items[index].live = 0;
-		if (item->kind == PAINT_TEXT && item->glyph_count != 0) {
-			memcpy(&snapshot->glyphs[used], item->glyphs, item->glyph_count * sizeof(*item->glyphs));
-			snapshot->items[index].glyphs = &snapshot->glyphs[used];
-			used += item->glyph_count;
-		}
-	}
-	snapshot->count = list.items.count;
-	snapshot->glyph_count = glyphs;
-	error = snapshot_own(snapshot);
+	/* The list, with what it keeps, becomes the picture's scene. */
+	error = paint_scene_make(&list, tree->text, &picture->scene);
+	paint_release(&list);
 	if (error != 0) {
-		paint_snapshot_release(snapshot);
-		paint_release(&list);
+		free(picture);
 		return error;
 	}
+
+	/* The box it is of, and what it covers. */
 	if (box == NULL) {
-		snapshot->x = tree->scroll_x;
-		snapshot->y = tree->scroll_y;
-		snapshot->width = tree->viewport_width;
-		snapshot->height = tree->viewport_height;
+		picture->x = tree->scroll_x;
+		picture->y = tree->scroll_y;
+		picture->width = tree->viewport_width;
+		picture->height = tree->viewport_height;
 	} else {
-		struct layout_rect rect;
-
 		memset(&rect, 0, sizeof(rect));
 		layout_transition_box_rect(box, &rect);
-		snapshot->x = rect.x;
-		snapshot->y = rect.y;
-		snapshot->width = rect.width;
-		snapshot->height = rect.height;
+		picture->x = rect.x;
+		picture->y = rect.y;
+		picture->width = rect.width;
+		picture->height = rect.height;
 	}
-	paint_release(&list);
-	*out = snapshot;
+	picture->ink.x = group.x;
+	picture->ink.y = group.y;
+	picture->ink.width = group.width;
+	picture->ink.height = group.height;
+	picture->bytes = bytes;
+	*out = picture;
 	return 0;
 }
 
-/* Frees a snapshot (NULL is none). */
+/* Lets go of a picture (NULL is none). */
 void
-paint_snapshot_release(
-	struct paint_snapshot *snapshot)
+paint_picture_release(
+	struct paint_picture *picture)
 {
-	size_t index;
-
-	if (snapshot == NULL)
+	if (picture == NULL)
 		return;
-	for (index = 0; index < snapshot->image_count; index++)
-		img_bitmap_release(&snapshot->images[index]);
-	free(snapshot->images);
-	free(snapshot->filters);
-	free(snapshot->programs);
-	free(snapshot->shadows);
-	free(snapshot->items);
-	free(snapshot->glyphs);
-	free(snapshot);
+	paint_scene_release(picture->scene);
+	free(picture);
 }
 
 /* Makes the room for the places of a list's turns in its arena (NULL without memory: the list is not cut). */

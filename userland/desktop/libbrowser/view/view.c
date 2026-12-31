@@ -460,6 +460,8 @@ struct browser_view {
 	uint8_t history_marks[VIEW_HISTORY_MAX];
 	size_t history_count;
 	size_t history_index;
+	/* The view begins with about:blank for a page that reaches it, whose place the next document takes (until one did). */
+	int blank_begin;
 	/* How many times the view came to a new entry of its history (browser_view_visit). */
 	uint64_t visits;
 	layout_unit scroll_y;
@@ -609,7 +611,10 @@ struct browser_view {
 	struct wb_mutex render_lock;
 	struct text_system render_text;
 	int render_text_open;
-	/* When the glyphs of the drawing thread's text system, and of the page's (drawings of the caller's thread), are forgotten. */
+	/*
+	 * When the glyphs of the drawing text system (the drawing thread's, or a drawing of the caller's thread of a list
+	 * holding pictures), and of the page's (the other drawings of the caller's thread), are forgotten.
+	 */
 	struct view_glyph_budget render_budget;
 	struct view_glyph_budget page_budget;
 	/* The generation of the text system whose glyphs the GPU's atlas holds now (0: none yet). */
@@ -885,6 +890,7 @@ static void view_script_navigation_of(struct browser_view *view, struct page *pa
 static void view_parse_navigation(struct browser_view *view);
 static void view_end_loader(struct browser_view *view);
 static void view_script_open(struct browser_view *view);
+static void view_blank_step(const struct browser_view *view, int *step, size_t *history_index);
 static void view_script_fullscreen(struct browser_view *view);
 static void view_fullscreen_left(struct browser_view *view);
 static int view_start_request(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator, const char *method, const char *content_type, const unsigned char *body, size_t body_length);
@@ -1063,6 +1069,7 @@ static void view_gpu_filters_again(struct browser_view *view, uint64_t frame, la
 static void view_trim_page_text(struct browser_view *view);
 static int view_trim_glyphs(struct view_glyph_budget *budget, struct text_system *system, uint32_t page_serial);
 static void view_render_frames(struct browser_view *view, const struct paint_scene *scene, struct paint_drawing *drawing);
+static int view_open_held(struct browser_view *view, struct paint_drawing *drawing, const struct paint_list **list, struct text_system **text);
 static uint64_t view_route_at(struct browser_view *view, uint64_t frame, float x, float y, struct page_pointer *pointer);
 static const struct paint_item *view_route_frame_item(const struct paint_list *list, uint64_t frame);
 static int view_route_page_hits(struct browser_view *view, float x, float y, uint64_t frame);
@@ -1261,6 +1268,9 @@ browser_view_create(
 	if (made->fetch == BROWSER_FETCH_AT_ONCE) {
 		instance->view_count++;
 		*view = made;
+
+		/* A view of the caller's thread has no place in the window registry, so the number is given back. */
+		browser_open_drop(instance, options->window_number);
 		return 0;
 	}
 
@@ -1277,7 +1287,33 @@ browser_view_create(
 	/* Succeeded: the view has no page yet, and its instance cannot be destroyed while it lives. */
 	instance->view_count++;
 	*view = made;
+
+	/* A view of the caller's thread has no place in the window registry, so the number is given back. */
+	browser_open_drop(instance, options->window_number);
 	return 0;
+}
+
+/* Gives back the number of a request for a new window no view was made with (opener_drop ignores one not reserved any more). */
+void
+browser_open_drop(
+	struct browser_instance *instance,
+	uint64_t window_number)
+{
+	int error;
+
+	/* No number: nothing to give back, and no instance is made for it. */
+	if (window_number == 0U)
+		return;
+
+	/* The instance of the view that asked, or the process's default one. */
+	if (instance == NULL) {
+		error = wb_instance_default(&instance);
+		if (error != 0)
+			return;
+	}
+
+	/* The reserved row goes; one a view took stays. */
+	opener_drop(instance->openers, window_number);
 }
 
 /*
@@ -6213,6 +6249,9 @@ browser_view_draw_pixels(
 	size_t stride)
 {
 	struct paint_bitmap bitmap;
+	struct paint_drawing drawing;
+	const struct paint_list *list;
+	struct text_system *text;
 	unsigned char *row_start;
 	unsigned row;
 	int error;
@@ -6247,12 +6286,18 @@ browser_view_draw_pixels(
 	/* The frame this call draws is the navigation's frame, when it is the first or shows the first content. */
 	view_stats_note_list(&view->stats, &view->page->paint, view_drawn_scroll(view), view->height);
 
+	/* The list, with the pictures it holds in their places. */
+	error = view_open_held(view, &drawing, &list, &text);
+	if (error != 0)
+		return error;
+
 	/* Rows packed one after another are drawn in place. */
 	if (stride == (size_t)width * sizeof(uint32_t)) {
 		bitmap.pixels = pixels;
 		bitmap.width = (int)width;
 		bitmap.height = (int)height;
-		error = view_draw_software(&view->page->paint, &view->page->text, view_drawn_scroll(view), &bitmap, NULL);
+		error = view_draw_software(list, text, view_drawn_scroll(view), &bitmap, NULL);
+		paint_drawing_release(&drawing);
 		if (error != 0)
 			return error;
 
@@ -6262,9 +6307,12 @@ browser_view_draw_pixels(
 
 	/* Rows further apart are drawn into a packed bitmap first. */
 	error = paint_bitmap_create(&bitmap, (int)width, (int)height);
-	if (error != 0)
+	if (error != 0) {
+		paint_drawing_release(&drawing);
 		return error;
-	error = view_draw_software(&view->page->paint, &view->page->text, view_drawn_scroll(view), &bitmap, NULL);
+	}
+	error = view_draw_software(list, text, view_drawn_scroll(view), &bitmap, NULL);
+	paint_drawing_release(&drawing);
 	if (error != 0) {
 		paint_bitmap_release(&bitmap);
 		return error;
@@ -6503,6 +6551,9 @@ browser_view_draw(
 	VkSemaphore signal)
 {
 	const struct paint_list *used;
+	const struct paint_list *list;
+	struct paint_drawing drawing;
+	struct text_system *text;
 	struct paint_list turned;
 	VkFramebuffer framebuffer;
 	VkExtent2D extent;
@@ -6544,14 +6595,20 @@ browser_view_draw(
 	/* The drawing, submitted and waited for. */
 	extent.width = target->width;
 	extent.height = target->height - target->offset_y;
-	view_gpu_glyphs(view, &view->page->text);
-	error = view_turn_list(&view->page->paint, view->turn_degrees, &turned, &used);
+	error = view_open_held(view, &drawing, &list, &text);
 	if (error != 0)
 		return error;
+	view_gpu_glyphs(view, text);
+	error = view_turn_list(list, view->turn_degrees, &turned, &used);
+	if (error != 0) {
+		paint_drawing_release(&drawing);
+		return error;
+	}
 	view->gpu.turned = view->turn_degrees != 0;
-	result = paint_gpu_draw(&view->gpu, used, &view->page->text, view_drawn_scroll(view), framebuffer, extent, wait, signal, NULL);
+	result = paint_gpu_draw(&view->gpu, used, text, view_drawn_scroll(view), framebuffer, extent, wait, signal, NULL);
 	if (used == &turned)
 		wb_vector_release(&turned.items);
+	paint_drawing_release(&drawing);
 	if (result != VK_SUCCESS) {
 		error = view_gpu_failed(view, view->gpu.operation, result);
 		return error;
@@ -6573,6 +6630,9 @@ browser_view_record(
 	VkCommandBuffer commands)
 {
 	const struct paint_list *used;
+	const struct paint_list *list;
+	struct paint_drawing drawing;
+	struct text_system *text;
 	struct paint_list turned;
 	VkFramebuffer framebuffer;
 	VkExtent2D extent;
@@ -6620,12 +6680,25 @@ browser_view_record(
 	/* The frame's instances and atlas, written by the host now. */
 	extent.width = target->width;
 	extent.height = target->height - target->offset_y;
-	view_gpu_glyphs(view, &view->page->text);
-	error = view_turn_list(&view->page->paint, view->turn_degrees, &turned, &used);
+	error = view_open_held(view, &drawing, &list, &text);
+	if (error != 0)
+		return error;
+
+	/* The pictures the recording draws are kept until the next one (the caller's commands may run until then). */
+	if (view->drawn_frames_set)
+		paint_drawing_release(&view->drawn_frames);
+	view->drawn_frames = drawing;
+	view->drawn_frames_set = 1;
+	if (drawing.resolved)
+		list = &view->drawn_frames.list;
+
+	/* The frame's glyphs and items. */
+	view_gpu_glyphs(view, text);
+	error = view_turn_list(list, view->turn_degrees, &turned, &used);
 	if (error != 0)
 		return error;
 	view->gpu.turned = view->turn_degrees != 0;
-	result = paint_gpu_prepare(&view->gpu, used, &view->page->text, view_drawn_scroll(view), extent, NULL);
+	result = paint_gpu_prepare(&view->gpu, used, text, view_drawn_scroll(view), extent, NULL);
 	if (result != VK_SUCCESS) {
 		if (used == &turned)
 			wb_vector_release(&turned.items);
@@ -7766,6 +7839,44 @@ view_render_frames(
 }
 
 /*
+ * Gives the list and the text system a drawing of the caller's thread reads: the page's own, or, when its list holds
+ * pictures (a view transition's), the list resolved into drawing, with the drawing text system for the faces.  The
+ * caller releases drawing.
+ */
+static int
+view_open_held(
+	struct browser_view *view,
+	struct paint_drawing *drawing,
+	const struct paint_list **list,
+	struct text_system **text)
+{
+	int changed;
+	int error;
+
+	/* The page's own, when its list holds no picture. */
+	paint_drawing_init(drawing);
+	*list = &view->page->paint;
+	*text = &view->page->text;
+	error = paint_list_open_held(&view->page->paint, &view->page->text, drawing);
+	if (error != 0 || !drawing->resolved)
+		return error;
+
+	/* The faces of the page and the pictures (a GPU atlas of other glyphs starts over). */
+	error = view_render_text(view, drawing->faces, drawing->adjust, view->page_serial, &changed);
+	if (error != 0) {
+		paint_drawing_release(drawing);
+		return error;
+	}
+	if (changed && view->gpu_open)
+		paint_gpu_forget_glyphs(&view->gpu);
+
+	/* Succeeded: the pictures are drawn in their places. */
+	*list = &drawing->list;
+	*text = &view->render_text;
+	return 0;
+}
+
+/*
  * Makes the scene of the page as it is now for the front's committed
  * frame, on the script thread: the page laid out and painted, its display
  * list taken into a new scene when it painted again (else the last one
@@ -8456,6 +8567,34 @@ view_opener_settle(
 }
 
 /*
+ * Notes that the view was made for a page that reaches it by its number: it
+ * begins with about:blank, which gives its place to the next document.
+ */
+void
+view_opened(
+	struct browser_view *view)
+{
+	view->blank_begin = 1;
+}
+
+/*
+ * Asks the program to close the view's window (the close_window callback),
+ * on the thread that runs the view's scripts.  The program closes it later,
+ * not inside the callback; one without the callback closes no window.
+ */
+void
+view_ask_close(
+	struct browser_view *view)
+{
+	/* A program that closes no window. */
+	if (view->callbacks.close_window == NULL)
+		return;
+
+	/* The program's part. */
+	view->callbacks.close_window(view->callbacks.context, view);
+}
+
+/*
  * Takes the requests kept alive a thread that is over left behind (a
  * worker's, a frame's) onto the view's loader's own client, whose dispatch
  * sends their next hops from now on.
@@ -8791,6 +8930,9 @@ view_navigate(
 	int background;
 	int remote;
 	int error;
+
+	/* The document after the blank page a view begins with takes its place. */
+	view_blank_step(view, &step, &history_index);
 
 	/* A navigation begins: its marks start over. */
 	view_stats_navigation(&view->stats);
@@ -9669,6 +9811,9 @@ view_page_adopt(
 
 	/* A drag of the page shown before is not dropped into this one. */
 	view_drag_forget(view);
+
+	/* From now on what the person does is this page's. */
+	bind_window_activation_hear(page->window, 1);
 }
 
 /* Tells a page (NULL: none) whether the view is seen; a failure of its listeners is reported, as a script's. */
@@ -9948,6 +10093,13 @@ view_show_page(
 		view->history_index = history_index;
 	}
 
+	/* The blank page a view began with gave its place to this document, or a page that is not blank was added after it. */
+	if (step == VIEW_STEP_REPLACE) {
+		view->blank_begin = 0;
+	} else if (step == VIEW_STEP_NEW && !page->opener.blank) {
+		view->blank_begin = 0;
+	}
+
 	/*
 	 * A step with a document of its own anew is not yet left.  A step gone to keeps the mark it was left with, and its
 	 * document loaded again is taken as touched when the one left was, so that Back and Forward still stop at its entries;
@@ -10042,6 +10194,9 @@ view_start_request(
 	char *copy;
 	int web;
 	int error;
+
+	/* The document after the blank page a view begins with takes its place. */
+	view_blank_step(view, &step, &history_index);
 
 	/* One load at a time. */
 	view_stop_load(view, 0);
@@ -11302,6 +11457,9 @@ view_keep(
 	 * requests bring is held until then.  The fingers that are down are no longer its.
 	 */
 	page_frames_suspend(page);
+
+	/* Its iframes' frames have ended and give no more activation; a page put away hears none. */
+	bind_window_activation_hear(page->window, 0);
 	page_pdf_suspend(page);
 	page_pointer_put_away(page);
 	page->put_away = 1;
@@ -15296,7 +15454,12 @@ view_script_open(
 	request.width = asked.width;
 	request.height = asked.height;
 	request.background = asked.background;
+	request.window_number = asked.ticket.number;
 	error = view->callbacks.open_window(view->callbacks.context, view, &request);
+
+	/* The number is the program's when it took the request, and goes back with the request otherwise. */
+	if (error == 0)
+		asked.ticket.number = 0U;
 	if (error != 0 && serial != 0)
 		wb_instance_blob_drop(view->instance, serial);
 	wb_buffer_release(&referrer);
@@ -17688,4 +17851,24 @@ view_target(
 
 	/* Succeeded: the target describes a complete attachment. */
 	return 0;
+}
+
+/*
+ * Turns the new step that follows the blank page a view begins with (one made
+ * with a number) into one that replaces it.  Asked at a navigation's start,
+ * before its page reads how many entries there are.
+ */
+static void
+view_blank_step(
+	const struct browser_view *view,
+	int *step,
+	size_t *history_index)
+{
+	/* Only the next document after the blank page a view began with, while it is the one entry. */
+	if (!view->blank_begin || view->history_count != 1U || *step != VIEW_STEP_NEW)
+		return;
+
+	/* It takes the blank page's place. */
+	*step = VIEW_STEP_REPLACE;
+	*history_index = view->history_index;
 }

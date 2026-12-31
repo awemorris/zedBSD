@@ -20,6 +20,8 @@
  * enough (KEYBOARD_FLICK_DISTANCE at KEYBOARD_FLICK_SPEED).  The corners are the
  * keyboard's before Wiseview's bottom edge and the desktops' side edges
  * (shell.c asks the keyboard first), so those gestures start outside them.
+ * Over a window a contact that is no swipe is the window's press,
+ * and over the open panel it is the panel's.
  *
  * The panels are built into the screen's edges (ws102-p021, design §2.3):
  * the flick panel is the whole right column under the system bar, the
@@ -128,6 +130,7 @@
  */
 
 #include "desktop.h"
+#include "edge.h"
 #include "extras.h"
 #include "glass.h"
 #include "ime.h"
@@ -152,6 +155,12 @@
 /* How far a contact moves each way (inwards and up) before it is the gesture, and how soon. */
 #define KEYBOARD_ARM		14
 #define KEYBOARD_ARM_MS		1500U
+
+/* The finger the panel hears for a contact in a corner that is no swipe: no finger of a touch screen has this id. */
+#define KEYBOARD_CORNER_FINGER	0x7fffffffU
+
+/* How far a contact goes along an edge, not armed, before it is a drag of the window under it. */
+#define KEYBOARD_SLIP		40
 
 /*
  * The diagonal: the shorter of the two movements must be at least
@@ -365,8 +374,10 @@ struct keyboard_sample {
 /*
  * The contact the gesture follows, from its start in a corner to its end:
  * the corner (the panel it would open), its source, where and when it
- * started (the event's time and the compositor's clock), where it is, and
- * whether it armed or ran out of time.  Only one contact is followed.
+ * started (the event's time and the compositor's clock), where it is,
+ * whether it armed or ran out of time, whether the panel has had its press
+ * already, and the window on top when it began (only compared).  Only one
+ * contact is followed.
  */
 struct keyboard_contact {
 	unsigned active;
@@ -380,6 +391,8 @@ struct keyboard_contact {
 	int32_t y;
 	unsigned armed;
 	unsigned expired;
+	unsigned given;
+	const struct kwl_object *window;
 	struct keyboard_sample samples[KEYBOARD_SAMPLES];
 	unsigned sample_next;
 	unsigned sample_count;
@@ -670,6 +683,7 @@ static struct kwl_timer keyboard_arm_timer;
 
 static int keyboard_contact_begin(struct kwl_server *server, int32_t x, int32_t y, uint32_t time);
 static int keyboard_contact_move(struct kwl_server *server, int32_t x, int32_t y, uint32_t time);
+static int keyboard_contact_give(struct kwl_server *server, int lifted);
 static int keyboard_contact_end(struct kwl_server *server, int32_t x, int32_t y, uint32_t time);
 static enum keyboard_kind keyboard_corner_at(struct kwl_server *server, int32_t x, int32_t y);
 static void keyboard_travel(int32_t *inwards, int32_t *upwards);
@@ -837,10 +851,16 @@ int
 kwl_keyboard_motion(
 	struct kwl_server *server)
 {
+	int followed;
 	int taken;
 
+	/* A finger's contact in a corner is followed also while another finger's press is held on the panel. */
+	followed = 0;
+	if (keyboard.contact.active && keyboard.contact.source == KWL_CONTACT_TOUCH && server->shell_source == KWL_CONTACT_TOUCH)
+		followed = 1;
+
 	/* A press held on the panel keeps the pointer's movement; a key held follows it (its petals). */
-	if (keyboard.pressing) {
+	if (keyboard.pressing && !followed) {
 		if (keyboard.key_active) {
 			keyboard.key_x = server->pointer_x;
 			keyboard.key_y = server->pointer_y;
@@ -885,8 +905,15 @@ kwl_keyboard_touch_down(
 	int rolled;
 	int taken;
 
-	/* A press of the mouse holds the panel: the finger is not taken. */
+	/* A contact that waits in a corner of the panel is a press before this one: its key acts first. */
 	(void)time;
+	if (id != KEYBOARD_CORNER_FINGER && keyboard.contact.active && !keyboard.contact.armed) {
+		taken = kwl_keyboard_at(keyboard.contact.start_x, keyboard.contact.start_y);
+		if (taken)
+			(void)keyboard_contact_give(server, 1);
+	}
+
+	/* A press of the mouse holds the panel: the finger is not taken. */
 	if (keyboard.pressing && keyboard.touch_owner == 0U)
 		return 0;
 
@@ -1555,6 +1582,7 @@ keyboard_contact_begin(
 	keyboard.contact.start_clock_ms = kwl_milliseconds();
 	keyboard.contact.x = x;
 	keyboard.contact.y = y;
+	keyboard.contact.window = kwl_glass_corner_window(server, server->shell_source, x, y);
 	keyboard_sample(x, y, time);
 
 	/* Succeeded: the contact is the keyboard's. */
@@ -1578,6 +1606,8 @@ keyboard_contact_move(
 	uint32_t elapsed;
 	int32_t inwards;
 	int32_t upwards;
+	int32_t distance;
+	int kept;
 
 	/* A contact the keyboard does not have goes on. */
 	if (!keyboard.contact.active)
@@ -1588,28 +1618,28 @@ keyboard_contact_move(
 	keyboard.contact.y = y;
 	keyboard_sample(x, y, time);
 
-	/* A contact that timed out stays the keyboard's until it ends, without effect. */
-	if (keyboard.contact.expired)
-		return 1;
-
 	/* An armed contact redraws the hint. */
 	if (keyboard.contact.armed) {
 		server->dirty = 1;
 		return 1;
 	}
 
-	/* Too late to arm: the contact is let go (still the keyboard's until it ends). */
+	/* Too late to arm: the contact is let go (without effect until it ends, unless it is a window's). */
 	elapsed = time - keyboard.contact.start_time;
-	if (elapsed > KEYBOARD_ARM_MS) {
+	if (!keyboard.contact.expired && elapsed > KEYBOARD_ARM_MS) {
 		keyboard.contact.expired = 1;
 		keyboard_say(server, "KWL OSK cancel reason=timeout\n");
-		return 1;
 	}
 
-	/* It arms once it has moved far enough inwards and far enough up. */
+	/* It arms once it has moved far enough inwards and far enough up; one that only goes along an edge is no swipe. */
 	keyboard_travel(&inwards, &upwards);
-	if (inwards < KEYBOARD_ARM || upwards < KEYBOARD_ARM)
-		return 1;
+	if (keyboard.contact.expired || inwards < KEYBOARD_ARM || upwards < KEYBOARD_ARM) {
+		distance = kwl_edge_distance(inwards, upwards);
+		if (!keyboard.contact.expired && distance < KEYBOARD_SLIP)
+			return 1;
+		kept = keyboard_contact_give(server, 0);
+		return kept;
+	}
 
 	/* Succeeded: the contact is armed, and the hint shows from now on. */
 	keyboard.contact.armed = 1;
@@ -1633,6 +1663,7 @@ keyboard_contact_end(
 	int32_t inwards;
 	int32_t upwards;
 	int diagonal;
+	int kept;
 	float progress;
 	float speed;
 
@@ -1646,17 +1677,13 @@ keyboard_contact_end(
 	keyboard_sample(x, y, time);
 	server->dirty = 1;
 
-	/* A contact that timed out ends without effect (its cancel was logged then). */
-	if (keyboard.contact.expired) {
-		keyboard.contact.active = 0;
-		return 1;
-	}
-
-	/* A contact that never armed ends without effect, like a tap in the corner. */
+	/* A contact that never armed (a timeout was logged then) is a click of a window, or ends without effect. */
 	if (!keyboard.contact.armed) {
+		if (!keyboard.contact.expired)
+			keyboard_say(server, "KWL OSK cancel reason=unarmed\n");
+		kept = keyboard_contact_give(server, 1);
 		keyboard.contact.active = 0;
-		keyboard_say(server, "KWL OSK cancel reason=unarmed\n");
-		return 1;
+		return kept;
 	}
 
 	/* A contact that ends off the diagonal is let go. */
@@ -1686,6 +1713,54 @@ keyboard_contact_end(
 	keyboard.contact.active = 0;
 	keyboard_say(server, "KWL OSK cancel reason=short progress=%.0f speed=%.2f\n", (double)progress, (double)speed);
 	return 1;
+}
+
+/*
+ * Gives the corner's contact, which is no swipe, to the open panel under it,
+ * or to the window it began over (kwl_glass_give_press).  Returns
+ * 1 when the contact stays the keyboard's, 0 when it is the window's.
+ */
+static int
+keyboard_contact_give(
+	struct kwl_server *server,
+	int lifted)
+{
+	int inside;
+	int given;
+
+	/* The panel has had it, or its release went elsewhere (a dialog's, the lock screen's). */
+	if (keyboard.contact.given || (!lifted && (server->buttons_down & 1U) == 0U))
+		return 1;
+
+	/* On the open panel it is the panel's press; one that is still down goes on as the pointer's there. */
+	inside = kwl_keyboard_at(keyboard.contact.start_x, keyboard.contact.start_y);
+	if (inside) {
+		keyboard.contact.expired = 1;
+		keyboard.contact.given = 1;
+		(void)kwl_keyboard_touch_down(server, KEYBOARD_CORNER_FINGER, keyboard.contact.start_x, keyboard.contact.start_y, server->input_time);
+		if (lifted) {
+			(void)kwl_keyboard_touch_up(server, KEYBOARD_CORNER_FINGER, keyboard.contact.x, keyboard.contact.y, server->input_time);
+			return 1;
+		}
+
+		/* Still down. */
+		keyboard.contact.active = 0;
+		keyboard.touch_owner = 0U;
+		return 1;
+	}
+
+	/* No window to hear it. */
+	given = kwl_glass_give_press(server, keyboard.contact.window, keyboard.contact.source, keyboard.contact.start_x, keyboard.contact.start_y, lifted);
+	if (!given)
+		return 1;
+
+	/* What follows is the window's too, or the shell's, which had the event in hand already. */
+	keyboard.contact.active = 0;
+	if (given < 0)
+		return 1;
+
+	/* Succeeded: the window's. */
+	return 0;
 }
 
 /* Finds the bottom corner a point is in: the flick panel's (right), the QWERTY panel's (left), or none. */
@@ -5760,10 +5835,14 @@ keyboard_reading_show(
 	shown = keyboard.reading;
 	if (keyboard.converting && keyboard.chosen < keyboard.prediction_count)
 		shown = keyboard.predictions[keyboard.chosen];
+
+	/* The cursor at the reading's end, or the whole candidate as its segment. */
 	length = strlen(shown);
 	begin = (int32_t)length;
 	if (shown != keyboard.reading)
 		begin = 0;
+
+	/* Sends it as the preedit. */
 	kwl_text_input_deliver(input, shown, begin, (int32_t)length, NULL, 0, 0);
 
 	/* The log line the tests read (and the key's latency). */

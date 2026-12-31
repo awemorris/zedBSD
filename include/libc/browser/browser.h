@@ -130,7 +130,7 @@ extern "C" {
  * each view it makes; a library of another version refuses the view
  * (ENOTSUP) rather than read options laid out differently.
  */
-#define BROWSER_API_VERSION		27
+#define BROWSER_API_VERSION		28
 
 /* What can be done now with the text where the menu is asked for (context_menu). */
 #define BROWSER_EDIT_COPY		1U
@@ -681,6 +681,12 @@ struct browser_authenticator_result {
  *   page (Control with the click, or the middle button): the program keeps
  *   the page that asked in front.  (BROWSER_API_VERSION 21: the request
  *   gained background.)
+ * - window_number: the number by which the page reaches the new window (0:
+ *   it does not).  The program does not read it: it gives it to the view it
+ *   makes (struct browser_view_options's window_number), or gives it back
+ *   with browser_open_drop.  It is the program's when open_window returned
+ *   0, and stays the engine's when it returned an error.
+ *   (BROWSER_API_VERSION 28: the request gained window_number.)
  * (BROWSER_API_VERSION 12: the request gained popup, width and height.)
  */
 struct browser_open_request {
@@ -698,6 +704,7 @@ struct browser_open_request {
 	unsigned width;
 	unsigned height;
 	int background;
+	uint64_t window_number;
 };
 
 /* What the clipboard callback is asked (struct browser_clipboard_request's operation). */
@@ -954,6 +961,10 @@ struct browser_find {
  *   the key.  The program shows a field for the words and calls
  *   browser_view_find and browser_view_find_next.  NULL: the keys do
  *   nothing.  (BROWSER_API_VERSION 26: the callbacks gained find_ask.)
+ * - close_window: the page asks that its window be closed.  The program must
+ *   not destroy the view inside the callback: it closes the window (or the
+ *   tab) afterwards.  NULL: a page closes no window.
+ *   (BROWSER_API_VERSION 28: the callbacks gained close_window.)
  *
  * In a view of its own threads (BROWSER_THREADING_OWN) every callback but
  * link is called on the program's thread, from browser_view_process; link
@@ -987,6 +998,7 @@ struct browser_callbacks {
 	void (*library_ask)(void *context, struct browser_view *view, int what);
 	void (*find_told)(void *context, struct browser_view *view, const struct browser_find *found);
 	void (*find_ask)(void *context, struct browser_view *view, int step);
+	void (*close_window)(void *context, struct browser_view *view);
 };
 
 /*
@@ -1103,6 +1115,10 @@ struct browser_gpu_failure {
  * session_origin is NULL; the two views do not share it afterwards.
  * (BROWSER_API_VERSION 7: the options gained window_name, sandbox,
  * session_source and session_origin, and the callbacks open_window.)
+ * window_number is the request's (0 for none).  The view has it when
+ * browser_view_create returned 0; it is still the program's after an error.
+ * (BROWSER_API_VERSION 28: the options gained window_number, and
+ * browser_open_drop was added.)
  */
 struct browser_view_options {
 	int version;
@@ -1123,6 +1139,7 @@ struct browser_view_options {
 	unsigned sandbox;
 	const struct browser_view *session_source;
 	const char *session_origin;
+	uint64_t window_number;
 };
 
 /* Where a view's pages run (struct browser_view_options's threading). */
@@ -1517,6 +1534,15 @@ int browser_view_load(struct browser_view *view, const char *location);
  * unchanged (a call added).
  */
 int browser_view_open(struct browser_view *view, const struct browser_open_request *request);
+
+/*
+ * Gives back the number of a request for a new window (struct
+ * browser_open_request's window_number) no view was made with.  instance is
+ * the one of the view that asked (NULL for the process's default instance).
+ * A number of 0, and one given back or taken by a view already, do nothing.
+ * From any thread.
+ */
+void browser_open_drop(struct browser_instance *instance, uint64_t window_number);
 int browser_view_follow(struct browser_view *view, const char *target);
 int browser_view_go(struct browser_view *view, int steps);
 int browser_view_can_go(const struct browser_view *view, int steps);
@@ -1713,6 +1739,7 @@ int browser_view_focus(struct browser_view *view, int focused);
 #define BROWSER_TEXT_MODE_KANA		1U
 #define BROWSER_TEXT_MODE_COMPOSE	2U
 
+/* Tells the view what the keys type now. */
 int browser_view_text_mode(struct browser_view *view, unsigned mode);
 
 /*
@@ -1970,6 +1997,7 @@ int browser_view_find_select(struct browser_view *view);
 #define BROWSER_TEXT_HINT_SENSITIVE	0x80U
 #define BROWSER_TEXT_HINT_MULTILINE	0x200U
 
+/* Gives what is read around the caret of the focused element, as said above. */
 int browser_view_text_context(struct browser_view *view, char *text, size_t size, size_t *cursor, int *purpose, unsigned *hints);
 
 /*

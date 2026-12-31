@@ -63,7 +63,7 @@ static double pointer_pressure(unsigned buttons);
 static int pointer_held_button(unsigned buttons);
 static int pointer_send(struct page *page, const struct page_pointer_state *state, struct dom_node *target, const char *type, unsigned flags, const struct page_pointer *input, int button, unsigned buttons, struct dom_node *related, int *canceled);
 static int pointer_event(struct page *page, struct page_pointer_state *state, struct dom_node *target, const char *type, unsigned flags, const struct page_pointer *input, int button, unsigned buttons, struct dom_node *related, int *canceled);
-static int pointer_mouse_event(struct page *page, struct dom_node *target, const char *type, unsigned flags, const struct page_pointer *input, int button, unsigned buttons, struct dom_node *related, int *canceled);
+static int pointer_mouse_event(struct page *page, struct dom_node *target, const char *type, unsigned flags, const struct page_pointer *input, int button, unsigned buttons, struct dom_node *related, int press_activated, int *canceled);
 static int pointer_process_capture(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int button);
 static int pointer_release_capture(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int button);
 static int pointer_cancel(struct page *page, struct page_pointer_state *state, const struct page_pointer *input);
@@ -670,7 +670,7 @@ pointer_light_dismiss(
 	return 0;
 }
 
-/* Fires a mouse event of the mouse pointer at a target. */
+/* Fires a mouse event of the mouse pointer at a target; press_activated tells a mousedown whose pointerdown made the activation. */
 static int
 pointer_mouse_event(
 	struct page *page,
@@ -681,6 +681,7 @@ pointer_mouse_event(
 	int button,
 	unsigned buttons,
 	struct dom_node *related,
+	int press_activated,
 	int *canceled)
 {
 	struct bind_window *window;
@@ -705,6 +706,7 @@ pointer_mouse_event(
 	mouse.button = button;
 	mouse.buttons = buttons;
 	mouse.modifiers = input->modifiers;
+	mouse.press_activated = press_activated;
 	page_input_frame_point(page, target, input->x, input->y, &mouse);
 
 	/* A press and a release carry the count of the clicks in a row; the moves and the boundary events carry none. */
@@ -1284,7 +1286,7 @@ pointer_boundary_event(
 		error = pointer_event(page, state, target, type, flags, input, button, state->buttons, related, &canceled);
 	} else {
 		snprintf(type, sizeof(type), "mouse%s", name);
-		error = pointer_mouse_event(page, target, type, flags, input, pointer_held_button(state->buttons), state->buttons, related, &canceled);
+		error = pointer_mouse_event(page, target, type, flags, input, pointer_held_button(state->buttons), state->buttons, related, 0, &canceled);
 	}
 	if (error != 0)
 		return error;
@@ -1694,7 +1696,7 @@ pointer_move(
 		error = 0;
 		goto done;
 	}
-	error = pointer_mouse_event(page, target, "mousemove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, pointer_held_button(state->buttons), state->buttons, NULL, canceled);
+	error = pointer_mouse_event(page, target, "mousemove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, pointer_held_button(state->buttons), state->buttons, NULL, 0, canceled);
 
 done:
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&target);
@@ -1720,6 +1722,7 @@ pointer_press(
 	size_t count;
 	size_t index;
 	int pointer_canceled;
+	int press_activated;
 	int blank;
 	int error;
 
@@ -1787,8 +1790,13 @@ pointer_press(
 			goto done;
 	}
 
-	/* The first button down is the pointer's pointerdown; a canceled one keeps the mouse events away. */
+	/*
+	 * The first button down is the pointer's pointerdown; a canceled one keeps the mouse events away.  It makes the
+	 * press's activation, which its mousedown does not make again.
+	 */
+	press_activated = 0;
 	if (before == 0U) {
+		press_activated = 1;
 		state->prevent_mouse = 0;
 		pointer_canceled = 0;
 		error = pointer_event(page, state, target, "pointerdown", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, &pointer_canceled);
@@ -1823,7 +1831,7 @@ pointer_press(
 	if (index != 0)
 		state->pressed = NULL;
 	if (index < count)
-		error = pointer_mouse_event(page, chain[index], "mousedown", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, canceled);
+		error = pointer_mouse_event(page, chain[index], "mousedown", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, press_activated, canceled);
 	if (error != 0)
 		goto done;
 
@@ -1914,7 +1922,7 @@ pointer_release(
 
 	/* The mouse event, to the element that had the pointer when it went up (none when the listeners took out the iframe that showed its document). */
 	if (!state->prevent_mouse && !blank && pointer_shown_document(page, target->document)) {
-		error = pointer_mouse_event(page, target, "mouseup", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, canceled);
+		error = pointer_mouse_event(page, target, "mouseup", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, 0, canceled);
 		if (error != 0)
 			goto done;
 	}
@@ -2165,11 +2173,11 @@ page_pointer_compat(
 			error = 0;
 			goto done;
 		}
-		error = pointer_mouse_event(page, target, "mousemove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, pointer, -1, 0U, NULL, &ignored);
+		error = pointer_mouse_event(page, target, "mousemove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, pointer, -1, 0U, NULL, 0, &ignored);
 		if (error != 0)
 			goto done;
 		state->buttons = pointer->buttons;
-		error = pointer_mouse_event(page, target, "mousedown", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, pointer, pointer->button, state->buttons, NULL, canceled);
+		error = pointer_mouse_event(page, target, "mousedown", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, pointer, pointer->button, state->buttons, NULL, 0, canceled);
 		goto done;
 	}
 
@@ -2178,7 +2186,7 @@ page_pointer_compat(
 	state->buttons = pointer->buttons;
 	error = 0;
 	if (!prevented)
-		error = pointer_mouse_event(page, target, "mouseup", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, pointer, pointer->button, state->buttons, NULL, canceled);
+		error = pointer_mouse_event(page, target, "mouseup", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, pointer, pointer->button, state->buttons, NULL, 0, canceled);
 
 done:
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&target);

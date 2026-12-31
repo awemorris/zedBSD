@@ -1390,6 +1390,8 @@ kl_ui_end(
 	ui->surrounding_shown = 0;
 	if (ui->text_drawing == UI_TEXT_ORDINARY)
 		ui->surrounding_shown = ui->surrounding_drawing;
+
+	/* Keeps the text told with that caret. */
 	if (ui->surrounding_shown) {
 		memcpy(ui->surrounding_shown_text, ui->surrounding_drawing_text, sizeof(ui->surrounding_shown_text));
 		ui->surrounding_shown_cursor = ui->surrounding_drawing_cursor;
@@ -2386,6 +2388,7 @@ keiui_ui_text_caret(
 	if (secret)
 		ui->text_drawing = UI_TEXT_SECRET;
 
+	/* Where the caret is drawn. */
 	ui->text_drawing_caret = *caret;
 
 	/* A secret field's text is never kept. */
@@ -2403,10 +2406,13 @@ keiui_ui_text_caret(
 	 */
 	if (anchor < start)
 		anchor = start;
+
+	/* From the start of the part. */
 	anchor -= start;
 	if (anchor > length)
 		anchor = length;
 
+	/* Keeps the caret and the anchor in the part. */
 	ui->surrounding_drawing_cursor = cursor;
 	ui->surrounding_drawing_anchor = anchor;
 	ui->surrounding_drawing = 1;
@@ -2426,6 +2432,8 @@ keiui_ui_surrounding(
 	/* No widget has the focus any more, or it takes no ordinary text. */
 	if (!ui->focus.valid)
 		return NULL;
+
+	/* Nor for a secret field, or a field with no text to tell. */
 	if (ui->text_shown != UI_TEXT_ORDINARY || !ui->surrounding_shown)
 		return NULL;
 
@@ -2451,10 +2459,13 @@ keiui_ui_text_waiting(
 	for (slot = 0; slot < ui->key_count; slot++) {
 		if (ui->keys[slot].taken)
 			continue;
+
+		/* A commit or a deletion. */
 		if (ui->keys[slot].kind != KEIUI_INPUT_KEY)
 			return 1;
 	}
 
+	/* Only keys, or nothing. */
 	return 0;
 }
 
@@ -2487,13 +2498,21 @@ keiui_text_cut(
 	if (length > room) {
 		if (*cursor > room / 2U)
 			start = *cursor - room / 2U;
+
+		/* The room after it ends at the text's end. */
 		if (start + room > length)
 			start = length - room;
+
+		/* From a character's start. */
 		while (start < *cursor && ((unsigned char)text[start] & 0xc0U) == 0x80U)
 			start++;
+
+		/* And to one's start at the end. */
 		length = start + room;
 		while (length > *cursor && ((unsigned char)text[length] & 0xc0U) == 0x80U)
 			length--;
+
+		/* The length of the part. */
 		length -= start;
 	}
 

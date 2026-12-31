@@ -1049,6 +1049,8 @@ struct bind_window {
 	struct vm_cell *canvas_hook;
 	/* Whether a WebGL context drew since the last rendering update (bind/webgl.c). */
 	int webgl_noted;
+	/* A canvas was drawn again while its picture still ran at the last bind_webgl_deliver: the animation callbacks wait. */
+	int webgl_behind;
 	/* A WebGL context of this window's was lost with its device: the window is given no more (bind/webgl-loss.c). */
 	int webgl_refused;
 	/* The prelude's function that gives the bytes of the Blob an object URL names, or null (NULL until the prelude sets it). */
@@ -1141,6 +1143,8 @@ struct bind_window {
 	 */
 	uint64_t activation_ns;
 	uint64_t activation_used_ns;
+	/* When the window's page was last shown (0: it is not); it hears the shared activations given after that. */
+	uint64_t activation_since_ns;
 	/* Greater than 0 while the window runs the listeners of its beforeunload event, in which it may open no windows. */
 	int dismissal;
 };
@@ -1689,6 +1693,8 @@ void bind_window_activate(struct bind_window *window);
 void bind_window_activate_untouched(struct bind_window *window);
 /* Whether the window has transient activation (a user's activation of the last few seconds that is not consumed); consume uses it up. */
 int bind_window_activation_take(struct bind_window *window, int consume);
+/* Whether the window has ever had a user's activation (sticky activation), including one shared with the top-level window. */
+int bind_window_activated(struct bind_window *window);
 /* A window's parent (or, with top set, its outermost ancestor) as the viewer sees it. */
 int bind_frame_relative(struct vm_realm *realm, struct bind_window *viewer, struct bind_window *window, int top, vm_value *result);
 /* Queues a message for the target window as the sender posts it. */
@@ -2631,6 +2637,8 @@ struct clone_registry {
 	int given;
 };
 int bind_clone_node(struct vm_realm *realm, struct dom_document *document, struct dom_node *source, int deep, const struct clone_registry *registry, struct dom_node **created);
+int bind_clone_document(struct vm_realm *realm, struct dom_document *source, int deep, struct dom_document **created);
+int bind_document_windowless(struct vm_realm *realm, struct dom_document *source, struct dom_document **created);
 int bind_document_import(struct vm_realm *realm, struct dom_document *document, vm_value node, int deep, const struct clone_registry *registry, vm_value *result);
 int bind_template_inert(const struct dom_node *node);
 int bind_images_adopted(struct dom_node *node);
@@ -2703,6 +2711,9 @@ int bind_image_bitmap_picture(struct vm_realm *realm, const struct bind_image_bi
 /* An OffscreenCanvas of a size without a context (offscreen.c). */
 int bind_canvas_offscreen_make(struct vm_realm *realm, uint64_t width, uint64_t height, vm_value *result);
 int bind_image_bitmap_natives(struct vm_realm *realm, struct vm_object *natives);
+
+/* Whether the window's animation callbacks wait for the device, as bind_webgl_deliver settled it (webgl.c). */
+int bind_webgl_behind(const struct bind_window *window);
 /* Adds the Media Source Extensions natives (mseAttach, mseAppend, ...) to the object the prelude is given (mse.c). */
 int bind_mse_natives(struct vm_realm *realm, struct vm_object *natives);
 /* A frame's window that held or asked for full screen is retired: its ancestors in this agent put their iframes away (prelude.c). */

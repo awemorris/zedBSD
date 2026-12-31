@@ -606,14 +606,16 @@ buffer_fill(
 	webgl_memory_give(context, buffer->taken - wanted);
 	buffer->taken = wanted;
 
-	/* The new contents are the buffer's. */
+	/* The new contents are the buffer's, and no range read before holds. */
 	free(buffer->copy);
 	buffer->copy = copy;
+	buffer->range_count = 0U;
+	buffer->range_next = 0U;
 	buffer->size = bytes;
 	buffer->usage = usage;
 
 	/* The bytes given to OpenGL ES stay in the recording until a submit. */
-	webgl_context_spend(context, bytes);
+	webgl_context_spend(context, bytes, 0U);
 }
 
 /* Writes a range of a buffer that holds it; bytes is not 0. */
@@ -653,11 +655,13 @@ buffer_write(
 		return;
 	}
 
-	/* The copy follows what OpenGL ES took. */
+	/* The copy follows what OpenGL ES took, and no range read before holds. */
 	if (once != NULL)
 		memcpy(buffer->copy + offset, once, bytes);
+	buffer->range_count = 0U;
+	buffer->range_next = 0U;
 	free(once);
 
 	/* The bytes given to OpenGL ES stay in the recording until a submit. */
-	webgl_context_spend(context, bytes);
+	webgl_context_spend(context, bytes, 0U);
 }

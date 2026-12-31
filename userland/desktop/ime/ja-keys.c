@@ -37,7 +37,8 @@
  * on: katakana turns back to hiragana a character at a time from the end,
  * and the letters go to capitals and to a capital first letter.
  *
- * With nothing composed, or in a conversion nothing was typed into since,
+ * With nothing composed, in a conversion nothing was typed into since, or on
+ * kana an earlier Ctrl+Backspace gave back that nothing has touched since,
  * Ctrl+Backspace takes back the newest commit; with nothing composed and
  * nothing to take back it goes on to the application.
  *
@@ -45,8 +46,8 @@
  * is composed, so that they do not reach the application; any other key with
  * Ctrl, Alt or Super commits and goes on.  Modifier keys themselves do
  * nothing.  This file binds keys to the operations of ja-engine.c,
- * ja-edit.c and ja-undo.c and nothing else, so that another way of converting replaces it
- * alone.
+ * ja-edit.c and ja-undo.c and nothing else, so that another way of converting
+ * replaces it alone.
  */
 
 #include "ja.h"
@@ -139,9 +140,11 @@ ja_keys_handle(
 		if (!composing)
 			out->pass_key = true;
 
+		/* The key does nothing else. */
 		return;
 	}
 
+	/* Any other key acts on what is composed, or starts something. */
 	keys_act(core, key, out);
 
 	/* A key that goes on to the application may change its text: no commit can be taken back after it. */
@@ -164,6 +167,7 @@ keys_act(
 	bool printable;
 	bool taken;
 
+	/* What the key does depends on whether anything is composed. */
 	composing = ja_core_composing(core);
 
 	/* The modifiers held, which choose the table. */
@@ -177,9 +181,12 @@ keys_act(
 		taken = ja_core_undo(core, out);
 		if (taken)
 			out->no_repeat = true;
+
+		/* With nothing to take back and nothing composed, the application hears the key. */
 		if (!taken && !composing)
 			out->pass_key = true;
 
+		/* Ctrl+Backspace goes no further. */
 		return;
 	}
 
@@ -191,6 +198,7 @@ keys_act(
 			if (stands_for.code == 0U)
 				return;
 
+			/* The other tables read it as the key it stands for. */
 			key = &stands_for;
 			held = 0;
 		}
@@ -207,6 +215,8 @@ keys_act(
 	if ((held & (IME_MOD_CTRL | IME_MOD_ALT | IME_MOD_SUPER)) != 0U) {
 		if (composing)
 			ja_core_commit(core, out);
+
+		/* The application then hears the shortcut. */
 		out->pass_key = true;
 		return;
 	}
@@ -494,6 +504,7 @@ keys_converting(
 	bool printable;
 	bool window;
 
+	/* Shift changes what several keys do. */
 	shift = false;
 	if ((key->modifiers & IME_MOD_SHIFT) != 0U)
 		shift = true;
@@ -517,6 +528,7 @@ keys_converting(
 			ja_core_commit_focus(core, out);
 		}
 
+		/* The commit is done. */
 		return;
 	case IME_KEY_DELETE:
 		/* The first character of the segment in focus; with shift, the segment.  Held, it acts once. */
@@ -527,11 +539,14 @@ keys_converting(
 			ja_core_delete(core);
 		}
 
+		/* The deletion is done. */
 		return;
 	case KEYS_CODE_EDGE_FIRST:
+		/* The focus to the first segment. */
 		ja_core_focus_edge(core, -1);
 		return;
 	case KEYS_CODE_EDGE_LAST:
+		/* The focus to the last segment. */
 		ja_core_focus_edge(core, 1);
 		return;
 	case IME_KEY_HENKAN:
@@ -548,8 +563,10 @@ keys_converting(
 			ja_core_next_candidate(core, step);
 		}
 
+		/* The candidate or page is shown. */
 		return;
 	case IME_KEY_UP:
+		/* The candidate before. */
 		ja_core_next_candidate(core, -1);
 		return;
 	case IME_KEY_PAGE_DOWN:
@@ -558,6 +575,7 @@ keys_converting(
 		if (!shift)
 			ja_core_commit_edge(core, false, out);
 
+		/* Nothing more follows the commit. */
 		return;
 	case IME_KEY_PAGE_UP:
 		/* The last character of the segment alone; with shift, no operation.  Held, it acts once. */
@@ -565,6 +583,7 @@ keys_converting(
 		if (!shift)
 			ja_core_commit_edge(core, true, out);
 
+		/* Nothing more follows the commit. */
 		return;
 	case IME_KEY_LEFT:
 		/* A shorter segment; with shift, the segment before. */
@@ -574,6 +593,7 @@ keys_converting(
 			ja_core_resize_focus(core, -1);
 		}
 
+		/* The focus or its length has changed. */
 		return;
 	case IME_KEY_RIGHT:
 		/* A longer segment; with shift, the segment after. */
@@ -583,9 +603,11 @@ keys_converting(
 			ja_core_resize_focus(core, 1);
 		}
 
+		/* The focus or its length has changed. */
 		return;
 	case IME_KEY_ENTER:
 	case IME_KEY_KP_ENTER:
+		/* Commits the whole conversion. */
 		ja_core_commit(core, out);
 		return;
 	case IME_KEY_ESCAPE:
@@ -643,6 +665,7 @@ keys_composing(
 	bool handled;
 	bool printable;
 
+	/* Shift turns several keys into no operation. */
 	shift = false;
 	if ((key->modifiers & IME_MOD_SHIFT) != 0U)
 		shift = true;
@@ -664,6 +687,7 @@ keys_composing(
 		if (!shift)
 			(void)ja_core_convert(core);
 
+		/* The conversion, if any, is shown. */
 		return;
 	case IME_KEY_DOWN:
 		/* Commits the part up to the focus, which while composing is all of it; with shift, the first character. */
@@ -673,6 +697,7 @@ keys_composing(
 			ja_core_commit(core, out);
 		}
 
+		/* The commit is done. */
 		return;
 	case IME_KEY_ENTER:
 	case IME_KEY_KP_ENTER:
@@ -684,6 +709,7 @@ keys_composing(
 		ja_core_clear(core);
 		return;
 	case IME_KEY_BACKSPACE:
+		/* The character before the cursor. */
 		ja_core_backspace(core);
 		return;
 	case IME_KEY_DELETE:
@@ -691,22 +717,28 @@ keys_composing(
 		if (!shift)
 			ja_core_delete(core);
 
+		/* The deletion is done. */
 		return;
 	case IME_KEY_LEFT:
 		/* The cursor; with shift, no operation. */
 		if (!shift)
 			ja_core_move_caret(core, -1);
 
+		/* The cursor has moved, or nothing was asked for. */
 		return;
 	case IME_KEY_RIGHT:
+		/* The cursor the other way; with shift, no operation. */
 		if (!shift)
 			ja_core_move_caret(core, 1);
 
+		/* The cursor has moved, or nothing was asked for. */
 		return;
 	case KEYS_CODE_EDGE_FIRST:
+		/* The cursor to the start. */
 		ja_core_caret_edge(core, -1);
 		return;
 	case KEYS_CODE_EDGE_LAST:
+		/* The cursor to the end. */
 		ja_core_caret_edge(core, 1);
 		return;
 	default:

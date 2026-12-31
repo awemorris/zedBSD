@@ -11829,6 +11829,10 @@ box_static_inline(
 				child->cb_bottom += y;
 			}
 
+			/* With no line it moves with the content its block aligned. */
+			if (block->line_count == 0 && block->vertical_inline == 0)
+				child->static_y += block->content_shift;
+
 			/* After a forced break it is on a later line. */
 			if (walk->breaks != 0 && block->line_count != 0) {
 				line = &block->lines[walk->breaks < block->line_count ? walk->breaks : block->line_count - 1U];

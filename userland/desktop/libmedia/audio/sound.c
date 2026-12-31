@@ -18,6 +18,7 @@
 static void pcm_compact(struct media_pcm *sound);
 static int pcm_kernel(struct media_pcm *sound, uint32_t rate);
 static double pcm_bessel(double value);
+static void pcm_filter(const struct media_pcm *sound, uint64_t source, unsigned phase, double fraction, double *values);
 static float pcm_sample(const struct media_pcm *sound, int64_t position, unsigned side);
 static int16_t pcm_integer(double value);
 static int64_t pcm_time(const struct media_pcm *sound);
@@ -179,14 +180,9 @@ media_pcm_read(
 	uint64_t source;
 	uint64_t remainder;
 	unsigned phase;
-	unsigned tap;
-	unsigned taps;
-	unsigned side;
 	size_t written;
 	double fraction;
-	double weight;
-	double value;
-	int64_t position;
+	double values[2];
 	int64_t time_us;
 	int error;
 
@@ -221,7 +217,6 @@ media_pcm_read(
 
 	/* Each output advances by input_rate units on the output_rate-denominated source clock. */
 	written = 0U;
-	taps = sound->radius * 2U;
 	while (written < capacity) {
 		/* The exposed source boundary is exclusive, including fractional positions. */
 		if (sound->phase >= sound->active_end * rate)
@@ -247,22 +242,16 @@ media_pcm_read(
 		fraction = (double)((remainder * PCM_PHASES) % rate) / (double)rate;
 
 		/* Matching rates preserve exact samples and need no convolution latency. */
-		for (side = 0U; side < 2U; side++) {
-			value = 0.0;
-			if (rate == sound->input_rate) {
-				value = pcm_sample(sound, (int64_t)source, side);
-			} else {
-				/* Interpolate independently generated phase kernels for accurate fractional delays. */
-				for (tap = 0U; tap < taps; tap++) {
-					position = (int64_t)source + (int64_t)tap + 1 - (int64_t)sound->radius;
-					weight = sound->kernel[phase * taps + tap] * (1.0 - fraction) + sound->kernel[(phase + 1U) * taps + tap] * fraction;
-					value += pcm_sample(sound, position, side) * weight;
-				}
-			}
-
-			/* Quantize only the fully accumulated stereo signal. */
-			samples[written * 2U + side] = pcm_integer(value);
+		if (rate == sound->input_rate) {
+			values[0] = pcm_sample(sound, (int64_t)source, 0U);
+			values[1] = pcm_sample(sound, (int64_t)source, 1U);
+		} else {
+			pcm_filter(sound, source, phase, fraction, values);
 		}
+
+		/* Quantize only the fully accumulated stereo signal. */
+		samples[written * 2U] = pcm_integer(values[0]);
+		samples[written * 2U + 1U] = pcm_integer(values[1]);
 
 		/* Advance the output and rational input clocks together. */
 		written++;
@@ -449,6 +438,70 @@ pcm_bessel(
 
 	/* The positive series has converged at the fixed window parameter. */
 	return sum;
+}
+
+/*
+ * Convolve both sides around one fractional source position, interpolating
+ * the independently generated phase kernels for accurate fractional delays.
+ */
+static void
+pcm_filter(
+	const struct media_pcm *sound,
+	uint64_t source,
+	unsigned phase,
+	double fraction,
+	double *values)
+{
+	const float *kernel;
+	const float *next;
+	const float *frames;
+	uint64_t least;
+	uint64_t first;
+	int64_t position;
+	double weight;
+	double left;
+	double right;
+	float sample;
+	unsigned taps;
+	unsigned tap;
+
+	/* The kernels of the phases on either side of the fraction. */
+	taps = sound->radius * 2U;
+	kernel = sound->kernel + (size_t)phase * taps;
+	next = kernel + taps;
+	left = 0.0;
+	right = 0.0;
+
+	/* The first frame that is kept and belongs to this segment. */
+	least = sound->base;
+	if (least < sound->history_start)
+		least = sound->history_start;
+
+	/* Away from the segment's boundaries every tap has a frame, and none needs to be looked for. */
+	first = source + 1U - sound->radius;
+	if (source + 1U >= least + sound->radius && first + taps <= sound->total) {
+		frames = sound->samples + (first - sound->base) * 2U;
+		for (tap = 0U; tap < taps; tap++) {
+			weight = kernel[tap] * (1.0 - fraction) + next[tap] * fraction;
+			left += frames[tap * 2U] * weight;
+			right += frames[tap * 2U + 1U] * weight;
+		}
+		values[0] = left;
+		values[1] = right;
+		return;
+	}
+
+	/* At a boundary the frames beyond it are silent. */
+	for (tap = 0U; tap < taps; tap++) {
+		position = (int64_t)source + (int64_t)tap + 1 - (int64_t)sound->radius;
+		weight = kernel[tap] * (1.0 - fraction) + next[tap] * fraction;
+		sample = pcm_sample(sound, position, 0U);
+		left += sample * weight;
+		sample = pcm_sample(sound, position, 1U);
+		right += sample * weight;
+	}
+	values[0] = left;
+	values[1] = right;
 }
 
 /* Obtain a source sample, extending only declared segment boundaries with silence. */

@@ -207,22 +207,45 @@ webgl_thread_leave(
 }
 
 /*
- * Submits and waits for what is recorded in the session's surface, which every
- * context of the session records into.  A context of the session must be
- * current.  Reports 0, or EIO when the device is gone.
+ * Submits what is recorded in the session's surface, which every context of
+ * the session records into, and leaves it to run.  A context of the session
+ * must be current.  Reports 0, or EIO when the device is gone.
  */
 int
-webgl_session_flush(
+webgl_session_submit(
 	struct webgl_session *session)
 {
 	EGLBoolean swapped;
 
-	/* The swap of a pbuffer shows nothing: it submits and waits. */
+	/* The swap of this pbuffer shows nothing: it submits without waiting. */
 	swapped = eglSwapBuffers(session->display, session->surface);
 	if (swapped != EGL_TRUE) {
 		webgl_session_lose(session);
 		return EIO;
 	}
+
+	/* Succeeded: what was recorded runs. */
+	return 0;
+}
+
+/*
+ * Submits what is recorded in the session's surface and waits for it and for
+ * all submitted before.  A context of the session must be current.  Reports 0,
+ * or EIO when the device is gone.
+ */
+int
+webgl_session_flush(
+	struct webgl_session *session)
+{
+	int error;
+
+	/* The wait comes first: glFinish waits on the recording's own fence, which gives up on a device that hangs. */
+	glFinish();
+
+	/* The frame it left is closed, and a device found lost by the wait shows here. */
+	error = webgl_session_submit(session);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: nothing is pending. */
 	return 0;
@@ -321,7 +344,7 @@ static int
 session_start(
 	struct webgl_session *session)
 {
-	static const EGLint pbuffer[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
+	static const EGLint pbuffer[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_UNWAITED_SWAP_ZEDBSD, EGL_TRUE, EGL_NONE };
 	EGLAttrib key[3];
 	EGLBoolean initialized;
 	uint64_t heap;
@@ -353,7 +376,7 @@ session_start(
 	if (error != 0)
 		return error;
 
-	/* OpenGL ES records into a surface, so there is one, of one pixel. */
+	/* OpenGL ES records into a surface, so there is one, of one pixel, whose swaps do not wait for the device. */
 	session->surface = eglCreatePbufferSurface(session->display, session->config, pbuffer);
 	if (session->surface == EGL_NO_SURFACE) {
 		error = session_egl_error();

@@ -14,11 +14,15 @@
  * go to one place are told before the question, and both arrive under names
  * of their own.  An item replaced by a source that does not arrive goes back
  * to its name, or stays in the trash and is counted when the name is taken.
+ * A sync of a copy that answers 0 only after a long time does not say that the
+ * copy arrived: the source and a replaced item stay until it answers soon.
+ * The test wraps fsync and the clock to say how long an answer took.
  *
  * The argument is a directory below build/tmp; each case makes a new one in
  * it and nothing is removed by the check itself.
  */
 
+#include "userland/desktop/files/mounts.h"
 #include "userland/desktop/files/ops.h"
 
 #include <dirent.h>
@@ -28,6 +32,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define PATH_SIZE 4096
@@ -38,6 +43,28 @@ static char base_folder[PATH_SIZE];
 
 /* The directory of the case that runs. */
 static char root[PATH_SIZE];
+
+/*
+ * The fake sync of a copy: armed only by the cases that use it.  The first
+ * sync_slow calls on a regular file take sync_slow_ms before answering 0, and
+ * the call after them answers sync_error (0 for success).  Every call counts
+ * in sync_calls, and in sync_lost when the watched file no longer holds its
+ * content.  clock_ahead is what the clock has been moved on, in milliseconds.
+ */
+static int sync_armed;
+static unsigned sync_calls;
+static unsigned sync_slow;
+static unsigned sync_slow_ms;
+static unsigned sync_lost;
+static int sync_error;
+static const char *sync_watched;
+static const char *sync_content;
+static uint64_t clock_ahead;
+
+int __real_fsync(int descriptor);
+int __wrap_fsync(int descriptor);
+int __real_clock_gettime(clockid_t clock, struct timespec *now);
+int __wrap_clock_gettime(clockid_t clock, struct timespec *now);
 
 static void begin(const char *name);
 static void put(const char *name, const char *content);
@@ -82,6 +109,13 @@ static void check_replace_forever_folder(void);
 static void check_replace_forever_failures(void);
 static void check_replace_forever_cancel(int folder);
 static int count_entries(const char *name);
+static void arm_sync(unsigned slow, unsigned slow_ms, int error, const char *watched, const char *content);
+static struct fm_task *slow_sync_move(const char *name, unsigned slow, unsigned slow_ms, int error);
+static void check_sync_slow_then_soon(const char *name, unsigned slow);
+static void check_sync_slow_then_refused(void);
+static void check_sync_slow_then_cancelled(void);
+static void check_sync_soon_enough(void);
+static void check_sync_slow_replace(void);
 
 /* The log is not read here. */
 void
@@ -158,6 +192,12 @@ main(
 	check_replace_forever_failures();
 	check_replace_forever_cancel(0);
 	check_replace_forever_cancel(1);
+	check_sync_slow_then_soon("slow-sync", 1U);
+	check_sync_slow_then_soon("slow-sync-twice", 2U);
+	check_sync_slow_then_refused();
+	check_sync_slow_then_cancelled();
+	check_sync_soon_enough();
+	check_sync_slow_replace();
 
 	/* Tells how it went. */
 	if (failures != 0) {
@@ -992,6 +1032,212 @@ check_replace_forever_cancel(
 	}
 
 	expect(more == 0, "the task ends");
+}
+
+/* Moves the monotonic clock of the tasks on by what the fake sync took. */
+int
+__wrap_clock_gettime(
+	clockid_t clock,
+	struct timespec *now)
+{
+	uint64_t milliseconds;
+	int status;
+
+	/* The real time, moved on only for the clock the tasks measure with. */
+	status = __real_clock_gettime(clock, now);
+	if (status != 0 || clock != CLOCK_MONOTONIC)
+		return status;
+	milliseconds = (uint64_t)now->tv_sec * 1000U + (uint64_t)now->tv_nsec / 1000000U + clock_ahead;
+	now->tv_sec = (time_t)(milliseconds / 1000U);
+	now->tv_nsec = (long)(milliseconds % 1000U) * 1000000L;
+
+	/* Succeeded: the time as the case wants it. */
+	return 0;
+}
+
+/* The sync of a regular file, slow or refused as the case asks; a folder's goes through. */
+int
+__wrap_fsync(
+	int descriptor)
+{
+	struct stat status;
+	int error;
+	int kept;
+
+	/* Only an armed case, and only a file's sync, is played with. */
+	if (sync_armed == 0)
+		return __real_fsync(descriptor);
+	error = fstat(descriptor, &status);
+	if (error != 0 || !S_ISREG(status.st_mode))
+		return __real_fsync(descriptor);
+
+	/* The watched file must still hold its content at every call. */
+	sync_calls++;
+	kept = holds(sync_watched, sync_content);
+	if (kept == 0)
+		sync_lost++;
+
+	/* The slow calls take their time and answer 0. */
+	if (sync_calls <= sync_slow) {
+		clock_ahead += sync_slow_ms;
+		return __real_fsync(descriptor);
+	}
+
+	/* The call after them answers at once, well or with the failure. */
+	if (sync_error != 0) {
+		errno = sync_error;
+		return -1;
+	}
+
+	/* Succeeded: the answer came soon. */
+	return __real_fsync(descriptor);
+}
+
+/* Arms the fake sync for a case that watches one of its files. */
+static void
+arm_sync(
+	unsigned slow,
+	unsigned slow_ms,
+	int error,
+	const char *watched,
+	const char *content)
+{
+	sync_calls = 0U;
+	sync_lost = 0U;
+	sync_slow = slow;
+	sync_slow_ms = slow_ms;
+	sync_error = error;
+	sync_watched = watched;
+	sync_content = content;
+	sync_armed = 1;
+}
+
+/*
+ * A move to another file system (the source's folder is said to be a mount of
+ * its own), planned and stepped until the first sync of the copy was answered.
+ */
+static struct fm_task *
+slow_sync_move(
+	const char *name,
+	unsigned slow,
+	unsigned slow_ms,
+	int error)
+{
+	const char *cloud;
+	struct fm_task *task;
+	int more;
+
+	begin(name);
+	put("a/x", "moved");
+	cloud = at("a");
+	fm_mounts_set_cloud(&cloud, 1U);
+	task = make_task(FM_TASK_MOVE, "a/x", NULL, "dst");
+	plan(task);
+	arm_sync(slow, slow_ms, error, "a/x", "moved");
+	more = 1;
+	while (more != 0 && sync_calls == 0U)
+		more = fm_task_step(task, 1000U);
+	expect(sync_calls == 1U, "the copy is synced");
+
+	/* Succeeded: the task stands after its first sync. */
+	return task;
+}
+
+/* A slow answer is asked again, and the source goes only after a soon one. */
+static void
+check_sync_slow_then_soon(
+	const char *name,
+	unsigned slow)
+{
+	struct fm_task *task;
+
+	task = slow_sync_move(name, slow, 45000U, 0);
+	expect(task->state == FM_TASK_RUNNING && task->copy_in >= 0, "the copy is not done after a slow answer");
+	expect(holds("a/x", "moved"), "the source stays after a slow answer");
+	run(task);
+	expect(sync_calls == slow + 1U, "the sync is asked until it answers soon");
+	expect(sync_lost == 0U, "the source was there at every sync");
+	expect(task->error_count == 0U, "no failure");
+	expect(holds("dst/x", "moved") && access(at("a/x"), F_OK) != 0, "the move is made");
+	sync_armed = 0;
+	fm_mounts_set_cloud(NULL, 0U);
+	fm_task_free(task);
+}
+
+/* A failure after a slow answer keeps the source and drops the copy. */
+static void
+check_sync_slow_then_refused(
+	void)
+{
+	struct fm_task *task;
+
+	task = slow_sync_move("slow-sync-refused", 1U, 45000U, EIO);
+	run(task);
+	expect(sync_calls == 2U, "the sync is asked again");
+	expect(task->error_count == 1U && task->error == EIO, "the failure is told");
+	expect(holds("a/x", "moved"), "the source stays");
+	expect(access(at("dst/x"), F_OK) != 0, "the half copy is gone");
+	sync_armed = 0;
+	fm_mounts_set_cloud(NULL, 0U);
+	fm_task_free(task);
+}
+
+/* A cancel while the sync is awaited keeps the source and drops the copy. */
+static void
+check_sync_slow_then_cancelled(
+	void)
+{
+	struct fm_task *task;
+
+	task = slow_sync_move("slow-sync-cancelled", 1U, 45000U, 0);
+	fm_task_cancel(task);
+	expect(task->state == FM_TASK_CANCELLED, "the task is cancelled");
+	expect(sync_calls == 1U, "no further sync");
+	expect(holds("a/x", "moved"), "the source stays");
+	expect(access(at("dst/x"), F_OK) != 0, "the half copy is gone");
+	sync_armed = 0;
+	fm_mounts_set_cloud(NULL, 0U);
+	fm_task_free(task);
+}
+
+/* An answer under thirty seconds says that the copy arrived: one sync. */
+static void
+check_sync_soon_enough(
+	void)
+{
+	struct fm_task *task;
+
+	task = slow_sync_move("sync-soon-enough", 1U, 29000U, 0);
+	run(task);
+	expect(sync_calls == 1U, "one sync");
+	expect(task->error_count == 0U, "no failure");
+	expect(holds("dst/x", "moved") && access(at("a/x"), F_OK) != 0, "the move is made");
+	sync_armed = 0;
+	fm_mounts_set_cloud(NULL, 0U);
+	fm_task_free(task);
+}
+
+/* A replacement for good keeps the old item until its new copy answered soon. */
+static void
+check_sync_slow_replace(
+	void)
+{
+	struct fm_task *task;
+
+	begin("slow-sync-replace");
+	put("dst/x", "old");
+	put("a/x", "new");
+	setenv("HOME", "", 1);
+	task = make_task(FM_TASK_COPY, "a/x", NULL, "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE_FOREVER;
+	arm_sync(1U, 45000U, 0, "dst/x", "old");
+	run(task);
+	expect(sync_calls == 2U, "the sync is asked again");
+	expect(sync_lost == 0U, "the old item was there at every sync");
+	expect(task->error_count == 0U && holds("dst/x", "new"), "the new item arrived");
+	sync_armed = 0;
+	setenv("HOME", at("home"), 1);
+	fm_task_free(task);
 }
 
 /* Makes a new directory for a case, with HOME and the folders in it. */

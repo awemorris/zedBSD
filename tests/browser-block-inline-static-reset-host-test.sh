@@ -56,7 +56,7 @@ button { display: block; writing-mode: vertical-rl; position: relative; width: 4
 <div class="outer"><div class="inner"><button><span class="abs"></span></button></div></div>
 PAGE
 
-# 4. Fill-mode absolute button (second layout_center_button pass) with an absolute child.
+# 4. Fill-mode absolute button (second layout_place_content pass) with an absolute child.
 cat > "$work/fill-button.html" <<'PAGE'
 <!DOCTYPE html><meta charset="utf-8"><title>fill-button-static-reset</title>
 <style>

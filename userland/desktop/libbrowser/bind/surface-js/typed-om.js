@@ -617,6 +617,11 @@
       if (number - number !== 0) refuse(name, 'CSS', 'The provided double value is non-finite.');
       return unitValue(number, unitName(name));
     },
+    // The number of a CSSUnitValue in percent, or null for anything else (a scroll timeline's times are percent).
+    percentOf: function (value) {
+      var record = rec(value);
+      return record !== undefined && record.kind === UNIT && record.unit === 'percent' ? record.value : null;
+    },
     CSSUnitValue: {
       __proto__: null,
       construct: function (object, value, wanted) {

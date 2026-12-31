@@ -1669,8 +1669,12 @@ engine_check_options(
 	if (options->subsystem) {
 		if (!options->session || options->pty)
 			return EINVAL;
+
+		/* The length of the name fits its request. */
 		if (options->command_size == 0 || options->command_size > SSH_CHANNEL_ENV_NAME_MAX)
 			return EINVAL;
+
+		/* And its characters are printable. */
 		for (index = 0; index < options->command_size; index++) {
 			if (options->command[index] < 0x21U || options->command[index] > 0x7eU)
 				return EINVAL;

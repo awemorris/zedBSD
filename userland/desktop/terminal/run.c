@@ -1415,7 +1415,11 @@ run_text_mode_follow(
 
 	/* The mode in the window's text input. */
 	mode = kl_window_text_mode(run_window.kui);
-	kana = mode == KL_TEXT_MODE_KANA;
+	kana = 0;
+	if (mode == KL_TEXT_MODE_KANA)
+		kana = 1;
+
+	/* Nothing changes to draw. */
 	if (kana == run_window.kana)
 		return;
 
@@ -1517,7 +1521,11 @@ run_text_surrounding(
 	/* Nothing to take back on a picture's or view's tab, or while the search bar takes the text. */
 	text = NULL;
 	length = 0U;
-	if (!run_window.picture_active && !run_window.view_active && !run_window.search_open && !run_window.close_open && run_window.last_commit[0] != '\0') {
+	if (!run_window.picture_active &&
+	    !run_window.view_active &&
+	    !run_window.search_open &&
+	    !run_window.close_open &&
+	    run_window.last_commit[0] != '\0') {
 		text = run_window.last_commit;
 		length = strlen(text);
 	}

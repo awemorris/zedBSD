@@ -2222,6 +2222,14 @@ struct css_timeline_uses {
  */
 struct css_timeline_state {
 	struct css_timeline_use use;
+	/*
+	 * The number of what the clock runs along, new each time it is made again or finds another scroller or subject;
+	 * what it is (0 none or no name, 1 scroll(), 2 view()), its axis and its view timeline's subject (NULL: not found).
+	 */
+	uint32_t number;
+	int named;
+	int axis;
+	struct dom_element *subject;
 	/* The scroller (NULL: none; cleared when it leaves the tree), or the document's. */
 	struct dom_element *source;
 	int document;
@@ -2249,6 +2257,8 @@ struct css_timeline_state {
 	int sampled;
 	int active;
 	double percent;
+	/* Of a view timeline: whether the scroller stands at its start or end, where it scrolls no further. */
+	int limit;
 	/* The attachment range in percent, and whether the clock's start follows it. */
 	double range_start;
 	double range_end;
@@ -4208,13 +4218,34 @@ struct css_motion_listed {
 	int paused;
 	int finished;
 	int pending;
+	double iterations;
+	/* Whether a time was written as the duration of a CSS animation (0: auto). */
+	int written;
+	/* Whether its progress timeline stands at a boundary. */
+	int boundary;
+	/*
+	 * Of a CSS animation on a progress timeline (timeline 0: on the document's), whose times are in percent: the
+	 * number of its timeline state, what that is (css_timeline_state named), its axis, its scroller (or the
+	 * document's), a view timeline's subject, its sample, and the pixels of a view timeline's ends (NaN without).
+	 * resolved is 0 while such a clock has no time (no sample or no range, and none held).
+	 */
+	uint32_t timeline;
+	int resolved;
+	int timeline_kind;
+	int timeline_axis;
+	const struct dom_element *source;
+	int source_document;
+	const struct dom_element *subject;
+	double percent;
+	double edge_start;
+	double edge_end;
 };
 /*
  * The scroll timelines: the clocks that run along one (css_motions_timelines),
  * whose owner hears each change of that count; the timeline an animation asks
  * for, after css_motions_animation_names; and the sample of them (phase 0
- * before the frame's callbacks, 1 after a layout, which sets *relayout when
- * one more layout is wanted).
+ * before the frame's callbacks, 1 after an update's layout, 2 after one a
+ * script forced; 1 and 2 set *relayout when one more layout is wanted).
  */
 unsigned css_motions_timelines(const struct css_motions *motions);
 void css_motions_watch_timelines(struct css_motions *motions, void (*changed)(void *context, unsigned count), void *context);

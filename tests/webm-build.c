@@ -386,6 +386,8 @@ webm_entry(
 	struct test_buffer colour;
 	struct test_buffer encoding;
 	uint64_t bits;
+	unsigned width;
+	unsigned height;
 
 	/* The number, kind and codec. */
 	memset(&body, 0, sizeof(body));
@@ -429,8 +431,14 @@ webm_entry(
 	if (track->type == 1U) {
 		memset(&video, 0, sizeof(video));
 		memset(&colour, 0, sizeof(colour));
-		put_uint(&video, ID_WIDTH, 64U);
-		put_uint(&video, ID_HEIGHT, 64U);
+		width = track->width;
+		height = track->height;
+		if (width == 0U || height == 0U) {
+			width = 64U;
+			height = 64U;
+		}
+		put_uint(&video, ID_WIDTH, width);
+		put_uint(&video, ID_HEIGHT, height);
 		if (track->has_matrix)
 			put_uint(&colour, ID_MATRIX, track->matrix);
 
@@ -568,6 +576,28 @@ opus_track(
 	track->codec = "A_OPUS";
 	track->delay_ns = delay_ns;
 	track->preroll_ns = preroll_ns;
+	track->default_ns = default_ns;
+	webm->track_count++;
+}
+
+/* Adds a VP9 video track of a size, with a frame's length (0 none). */
+void
+vp9_track(
+	struct test_webm *webm,
+	unsigned number,
+	unsigned width,
+	unsigned height,
+	uint64_t default_ns)
+{
+	struct test_track *track;
+
+	/* The next slot. */
+	track = &webm->tracks[webm->track_count];
+	track->number = number;
+	track->type = 1U;
+	track->codec = "V_VP9";
+	track->width = width;
+	track->height = height;
 	track->default_ns = default_ns;
 	webm->track_count++;
 }
