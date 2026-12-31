@@ -31,7 +31,7 @@ mkdir -p "$WORK/inc" "$WORK/data"
 ln -sfn "$ROOT/include/libc/brotli" "$WORK/inc/brotli"
 fail=0
 
-SOURCES="$ROOT/tests/libbrotli-host-test.c $LIB/brotli.c $LIB/dictionary.c $LIB/decode.c"
+SOURCES="$ROOT/tests/libbrotli-host-test.c $LIB/brotli.c $LIB/dictionary.c $LIB/decode.c $LIB/stream.c"
 INCLUDES="-I $WORK/inc -I $LIB"
 
 # 1. The generated table.
@@ -179,7 +179,7 @@ fi
 
 # 6. The decoder's own functions and the streams written from the RFC.
 $CC -std=c99 -Wall -Wextra -Wpedantic -Wshadow -Wdeclaration-after-statement -Werror -O2 -g \
-	-fsanitize=address,undefined -fno-sanitize-recover=all \
+	-fsanitize=address,undefined -fno-sanitize-recover=all $INCLUDES \
 	"$ROOT/tests/libbrotli-unit-host-test.c" "$LIB/dictionary.c" -o "$WORK/unit" || exit 2
 if timeout 300 "$WORK/unit"; then
 	echo "ok   6-1 the decoder's functions"

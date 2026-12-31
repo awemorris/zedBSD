@@ -2,4 +2,5 @@
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 LIBBROTLI_SOURCES := userland/desktop/libbrotli/brotli.c \
 	userland/desktop/libbrotli/dictionary.c \
-	userland/desktop/libbrotli/decode.c
+	userland/desktop/libbrotli/decode.c \
+	userland/desktop/libbrotli/stream.c
