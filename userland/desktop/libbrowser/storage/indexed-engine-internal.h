@@ -38,6 +38,14 @@
  * A database that turns out damaged is forced shut (idb_door_lose): its
  * transactions not asked to commit are aborted, it is set aside, and each
  * connection is told CLOSED once its last transaction has ended.
+ *
+ * A put refused for the limit of every site together is tried once more after
+ * room was made (storage/indexed-session.c); a commit or a batch of values that
+ * finds the disk full aborts its transaction, and the first time in the life of
+ * the engine removes what no page can see.  A closing engine does neither.
+ *
+ * What a store tells of by its note goes as a NOTE answer to the client whose
+ * request is carried out, otherwise to a client of the storage key it names.
  */
 
 #ifndef KEILAND_BROWSER_STORAGE_INDEXED_ENGINE_INTERNAL_H
@@ -186,6 +194,8 @@ struct wb_idb_engine {
 	struct idb_listing *listings_head;
 	struct idb_listing *listings_tail;
 	int finishing;				/* closing: only the commits are finished */
+	int disk_swept;				/* room was made once for a full disk */
+	struct wb_idb_client *serving;		/* whose request is carried out now, NULL for none; told the notes */
 };
 
 /* The engine's monotonic clock, in ms. */

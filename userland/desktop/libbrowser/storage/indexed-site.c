@@ -890,6 +890,18 @@ wb_idb_store_short_by(
 }
 
 /*
+ * Forgets what the last refusal for the whole limit lacked.
+ */
+void
+wb_idb_store_short_reset(
+	struct wb_idb_store *store)
+{
+	/* A missing store has nothing to forget. */
+	if (store != NULL)
+		store->budget.short_by = 0;
+}
+
+/*
  * Gives what a storage key uses and may use, reading no site.
  */
 enum wb_idb_result

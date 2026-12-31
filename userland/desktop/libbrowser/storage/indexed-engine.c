@@ -51,6 +51,8 @@ static int engine_read(struct wb_idb_engine *engine);
 static void engine_handle(struct wb_idb_engine *engine, int closing);
 static void engine_lose_damaged(struct wb_idb_engine *engine);
 static void engine_accept(struct wb_idb_engine *engine, struct idb_mail *mail);
+static void engine_estimate(struct idb_mail *mail);
+static struct wb_idb_client *engine_note_client(struct wb_idb_engine *engine, const struct wb_buffer *site);
 static void engine_client_left(struct wb_idb_client *client);
 static void engine_leave_rest(struct wb_idb_engine *engine);
 static void engine_reap(struct wb_idb_engine *engine, int closing);
@@ -597,8 +599,8 @@ engine_fill_calls(
 		engine->calls.now_ms = engine_now;
 	if (engine->given.wall_ms != NULL)
 		engine->calls.wall_ms = engine_wall;
-	if (engine->given.note != NULL)
-		engine->calls.note = engine_note;
+	/* The store's lines for the console go to a client, and to the caller when it asks for them. */
+	engine->calls.note = engine_note;
 
 	/* The storage thread wakes the engine's thread. */
 	engine->calls.wake = engine_wake;
@@ -682,7 +684,11 @@ engine_wake(
 	wb_mutex_unlock(&engine->lock);
 }
 
-/* The caller's line for the console. */
+/*
+ * A store's line for the console: passed to the caller's note when it gave one,
+ * and as a NOTE answer to a client.  Without memory, or with no client to tell,
+ * it is dropped.
+ */
 static void
 engine_note(
 	void *context,
@@ -691,10 +697,63 @@ engine_note(
 	const struct wb_units *name)
 {
 	struct wb_idb_engine *engine;
+	struct wb_idb_client *client;
+	struct wb_idb_answer *answer;
+	int error;
 
-	/* Passed on as it came. */
+	/* The caller's, as it came. */
 	engine = context;
-	engine->given.note(engine->given.context, what, site, name);
+	if (engine->given.note != NULL)
+		engine->given.note(engine->given.context, what, site, name);
+
+	/* The client to tell. */
+	client = engine_note_client(engine, site);
+	if (client == NULL)
+		return;
+
+	/* The answer, with copies of the storage key and the name. */
+	answer = wb_idb_answer_new(WB_IDB_ANSWER_NOTE);
+	if (answer == NULL)
+		return;
+	answer->note = what;
+	error = wb_buffer_append(&answer->site, site->data, site->length);
+	if (error == 0 && name != NULL)
+		error = wb_units_append(&answer->name, name->data, name->length);
+	if (error != 0) {
+		wb_idb_answer_free(answer);
+		return;
+	}
+	answer->bytes = answer->site.length + answer->name.length * sizeof(uint16_t);
+	idb_engine_post(client, answer);
+}
+
+/* Gives the client a note goes to: the one served, else one of its storage key, else NULL. */
+static struct wb_idb_client *
+engine_note_client(
+	struct wb_idb_engine *engine,
+	const struct wb_buffer *site)
+{
+	struct wb_idb_client *client;
+	int compared;
+
+	/* The one whose request is carried out, while it is there. */
+	wb_mutex_lock(&engine->lock);
+
+	client = engine->serving;
+	if (client == NULL || client->ended != 0) {
+		for (client = engine->clients; client != NULL; client = client->next) {
+			if (client->ended != 0 || client->key.length != site->length)
+				continue;
+			compared = memcmp(client->key.data, site->data, site->length);
+			if (compared == 0)
+				break;
+		}
+	}
+
+	wb_mutex_unlock(&engine->lock);
+
+	/* Succeeded: it, or none; only the engine's thread frees a client. */
+	return client;
 }
 
 /* Tells whether a request of a kind is taken however many bytes wait (1) or not (0). */
@@ -910,6 +969,7 @@ engine_accept(
 	}
 
 	/* What is asked about the databases goes to the doors, what belongs to a transaction to the sessions. */
+	engine->serving = client;
 	switch (mail->request->kind) {
 	case WB_IDB_REQUEST_OPEN:
 	case WB_IDB_REQUEST_DELETE_DATABASE:
@@ -936,11 +996,50 @@ engine_accept(
 	case WB_IDB_REQUEST_INDEX_RENAME:
 		idb_session_accept(engine, mail);
 		break;
+	case WB_IDB_REQUEST_ESTIMATE:
+		engine_estimate(mail);
+		break;
 	default:
-		/* The estimate is not carried out yet: it is answered as unknown. */
+		/* A kind this engine does not have. */
 		idb_engine_fail(mail, WB_IDB_FAILURE_UNKNOWN);
 		break;
 	}
+	engine->serving = NULL;
+}
+
+/* Answers an ESTIMATE: what the storage key uses (from) and may use (to). */
+static void
+engine_estimate(
+	struct idb_mail *mail)
+{
+	struct wb_idb_client *client;
+	struct wb_idb_store *store;
+	struct wb_idb_answer *answer;
+	enum wb_idb_result result;
+	uint64_t usage;
+	uint64_t quota;
+
+	/* The store its databases are kept in; the memory one may not have been made. */
+	client = mail->client;
+	store = idb_engine_store(client);
+	if (store == NULL) {
+		idb_engine_fail(mail, WB_IDB_FAILURE_UNKNOWN);
+		return;
+	}
+
+	/* It reads and makes no site. */
+	result = wb_idb_store_estimate(store, client->key.data, client->key.length, &usage, &quota);
+	if (result != WB_IDB_OK) {
+		idb_engine_fail(mail, wb_idb_failure_of(result));
+		return;
+	}
+
+	/* The two counts. */
+	answer = wb_idb_request_answer(mail->request, WB_IDB_ANSWER_RESULT);
+	answer->from = usage;
+	answer->to = quota;
+	idb_engine_post(client, answer);
+	idb_engine_done(mail);
 }
 
 /* Ends what a client that left holds in the engine; it is freed once nothing is. */

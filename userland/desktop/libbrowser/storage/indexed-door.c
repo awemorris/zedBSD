@@ -95,7 +95,10 @@ idb_doors_work(
 	int more;
 
 	/* One database of one listing a round, so that other pages do not wait. */
+	if (engine->listings_head != NULL)
+		engine->serving = engine->listings_head->mail->client;
 	listing_step(engine);
+	engine->serving = NULL;
 
 	/* The waiting requests of each door, first come first, as long as the head can go on. */
 	more = 0;
@@ -113,11 +116,13 @@ idb_doors_work(
 			}
 
 			/* A head not looked at yet is carried out; one that waited moves on. */
+			engine->serving = door->waiting_head->client;
 			if (door->state == IDB_DOOR_IDLE) {
 				door_run(door);
 			} else {
 				idb_door_advance(door);
 			}
+			engine->serving = NULL;
 		}
 	}
 
