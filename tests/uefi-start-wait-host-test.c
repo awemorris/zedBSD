@@ -27,6 +27,7 @@
 
 #define efi_main loader_efi_main
 #include "bootloader/uefi/bootx64.c"
+#include "bootloader/common/gallant-font.h"
 #undef efi_main
 
 /* The transition code the loader copies, which this test never runs. */
@@ -1263,7 +1264,7 @@ test_loaded(void)
 	reset(MODE_FULL);
 	fake_usual.text = "kernel=vmunix\n";
 	fake_usual.present = 1;
-	fake_once.text = "kernel=vmunix\nmenu.wait=1 x=y\n";
+	fake_once.text = "kernel=vmunix\nx=a b\n";
 	fake_once.present = 1;
 	check(load_volume() == EFI_SUCCESS, "rejected once", "loads");
 	check(stall_calls == 0U && loader.notice_seconds == 10U && loader.once_used == 0, "rejected once", "no hold yet");

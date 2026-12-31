@@ -34,6 +34,8 @@
 
 #define efi_main loader_efi_main
 #include "bootloader/uefi/bootx64.c"
+#include "bootloader/common/boot-menu-draw.h"
+#include "bootloader/common/gallant-font.h"
 #undef efi_main
 
 /* The transition code the loader copies: two words that are never run. */
@@ -118,6 +120,9 @@ struct scripted_key {
 	unsigned at;
 	CHAR16 character;
 	uint16_t scan;
+
+	/* Typed only once the loader has emptied the input once. */
+	int later;
 };
 
 /* The PARTUUIDs of the two root partitions and their texts, written by hand. */
@@ -208,6 +213,7 @@ static EFI_GRAPHICS_OUTPUT_PROTOCOL gop;
 static struct scripted_key script[FAKE_KEYS];
 static unsigned script_count;
 static unsigned script_next;
+static int input_emptied;
 static unsigned stall_calls;
 static unsigned stall_limit;
 static unsigned checked_next;
@@ -882,7 +888,16 @@ key(unsigned at, CHAR16 character, uint16_t scan)
 	script[script_count].at = at;
 	script[script_count].character = character;
 	script[script_count].scan = scan;
+	script[script_count].later = 0;
 	script_count++;
+}
+
+/* A key typed after the loader's first look at the keyboard. */
+static void
+key_later(unsigned at, CHAR16 character)
+{
+	key(at, character, 0);
+	script[script_count - 1U].later = 1;
 }
 
 #define KEY_PLAIN(at)	key((at), 'x', 0)
@@ -898,12 +913,14 @@ fake_read_key_ex(EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL *self, EFI_KEY_DATA *data)
 	data->KeyState.KeyShiftState = EFI_SHIFT_STATE_VALID;
 	if (stall_calls < modifiers_until)
 		data->KeyState.KeyShiftState |= modifiers_held;
-	if (script_next < script_count && script[script_next].at <= stall_calls) {
+	if (script_next < script_count && script[script_next].at <= stall_calls &&
+	    (!script[script_next].later || input_emptied)) {
 		data->Key.ScanCode = script[script_next].scan;
 		data->Key.UnicodeChar = script[script_next].character;
 		script_next++;
 		return EFI_SUCCESS;
 	}
+	input_emptied = 1;
 	return EFI_NOT_READY;
 }
 
@@ -1265,6 +1282,7 @@ run(unsigned limit)
 	controller_connects = 0;
 	stall_limit = limit;
 	script_next = 0;
+	input_emptied = 0;
 	console_used = 0;
 	console_text[0] = '\0';
 	boot_parameters[0] = '\0';
@@ -1614,12 +1632,12 @@ test_firmware_logo(void)
 	      "the firmware's picture is left");
 	check(stall_calls == 0U && console_used == 0U, "no wait, no text");
 
-	/* A Space typed before the loader looks opens the menu without the first screen. */
+	/* A Space typed before the first screen is shown opens the menu without it. */
 	case_name = "firmware logo, menu.wait=0, Space typed";
 	world_reset();
 	set_text("zedbsd.cfg", FIRMWARE_LOGO_NO_WAIT);
 	paint_firmware_picture();
-	key(0, ' ', 0);
+	key_later(0, ' ');
 	run(1);
 	check(ran == RUN_GAVE_UP && boot_menu.machine != 0 && boot_menu.screen == ZBL_MENU_MAIN, "the menu is up at once");
 	check(pictures_held() == 2, "the menu holds its pictures");
@@ -1693,7 +1711,7 @@ test_first_screen(void)
 	world_reset();
 	set_text("zedbsd.cfg", NO_WAIT_LINE);
 	run(5000);
-	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check_booted(3, "rootpart=PARTUUID=" TEXT_A);
 	check(stall_calls == 50U, "one second");
 	check(controller_connects == 3U, "every controller connected once, as the kernel's reading needs");
 	check(pictures_allocated == 0, "the menu was not opened");
@@ -2563,6 +2581,7 @@ test_failure_screen(void)
 	world_reset();
 	set_text("zedbsd.cfg", NOTHING_A);
 	KEY_ESC(200);
+	KEY_ESC(210);
 	run(2000);
 	check(ran == RUN_GAVE_UP && boot_menu.screen == ZBL_MENU_CLI, "the command line is up");
 	check(pictures_allocated == 4, "the menu was run again");
@@ -2572,7 +2591,8 @@ test_failure_screen(void)
 	set_text("zedbsd.cfg", NOTHING_A);
 	KEY_ESC(200);
 	KEY_ESC(210);
-	KEY_ENTER(220);
+	KEY_ESC(220);
+	KEY_ENTER(230);
 	run(2000);
 	check_failed("The kernel /nothing was not found on the EFI partition.", NOTHING_A);
 	check(pictures_allocated == 6, "the failure screen came back");
@@ -2582,7 +2602,8 @@ test_failure_screen(void)
 	kernel_read_failures = 1;
 	KEY_ESC(200);
 	KEY_ESC(210);
-	KEY_ENTER(220);
+	KEY_ESC(220);
+	KEY_ENTER(230);
 	run(5000);
 	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
 	check(pictures_allocated == 4, "the menu was run again once");
@@ -2602,6 +2623,7 @@ test_failure_screen(void)
 	modifiers_held = EFI_LEFT_ALT_PRESSED;
 	modifiers_until = 100;
 	KEY_ESC(200);
+	KEY_ESC(210);
 	run(2000);
 	check(boot_menu.screen == ZBL_MENU_CLI && strcmp(boot_menu.failure, old_name) == 0, "the command line after the failure");
 	world_reset();
@@ -2609,7 +2631,8 @@ test_failure_screen(void)
 	modifiers_until = 100;
 	KEY_ESC(200);
 	KEY_ESC(210);
-	KEY_ENTER(220);
+	KEY_ESC(220);
+	KEY_ENTER(230);
 	run(5000);
 	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
 }
@@ -2757,7 +2780,8 @@ test_once(void)
 	once_world("settings of one start that fail, Start zedBSD", USUAL, once_nothing);
 	KEY_ESC(200);
 	KEY_ESC(210);
-	KEY_ENTER(220);
+	KEY_ESC(220);
+	KEY_ENTER(230);
 	run(5000);
 	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
 	check(strstr(boot_parameters, "panic.wait") == 0, "no line of the one start's");
@@ -2766,11 +2790,12 @@ test_once(void)
 
 	once_world("settings of one start that fail, then boot typed", USUAL, once_nothing);
 	KEY_ESC(200);
-	key(210, 'b', 0);
-	key(220, 'o', 0);
+	KEY_ESC(210);
+	key(220, 'b', 0);
 	key(230, 'o', 0);
-	key(240, 't', 0);
-	KEY_ENTER(250);
+	key(240, 'o', 0);
+	key(250, 't', 0);
+	KEY_ENTER(260);
 	run(5000);
 	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
 	check(strstr(boot_parameters, "panic.wait") == 0, "no line of the one start's");
@@ -2781,7 +2806,8 @@ test_once(void)
 	KEY_ENTER(20);
 	KEY_ESC(200);
 	KEY_ESC(210);
-	KEY_ENTER(220);
+	KEY_ESC(220);
+	KEY_ENTER(230);
 	run(5000);
 	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
 	check(pictures_allocated == 6, "the menu was run three times");
@@ -2799,7 +2825,8 @@ test_once(void)
 	KEY_ENTER(80);
 	KEY_ESC(300);
 	KEY_ESC(310);
-	KEY_ENTER(320);
+	KEY_ESC(320);
+	KEY_ENTER(330);
 	run(5000);
 	check_booted(2, "panic.wait=7");
 
@@ -2887,7 +2914,8 @@ test_once_restart(void)
 	kernel_read_failures = 1;
 	KEY_ESC(200);
 	KEY_ESC(210);
-	KEY_ENTER(220);
+	KEY_ESC(220);
+	KEY_ENTER(230);
 	run(30000);
 	check_failed("The kernel /vmunix cannot be used: Read ELF segment.", USUAL);
 	check(resets == 0, "no restart");

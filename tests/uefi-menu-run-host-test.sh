@@ -30,7 +30,7 @@ $CC $FLAGS "$ROOT/tests/uefi-menu-run-host-test.c" \
     "$COMMON/gallant-font.c" "$COMMON/boot-mark.c" "$COMMON/text-screen.c" \
     "$COMMON/smbios.c" "$COMMON/start-screen.c" "$LOADER/screen.c" \
     "$LOADER/partitions.c" "$LOADER/boot-entries.c" "$LOADER/menu-run.c" \
-    "$COMMON/canvas.c" "$COMMON/menu-font.c" "$COMMON/menu-font-data.c" "$COMMON/boot-menu-hint.c" \
+    "$COMMON/canvas.c" "$COMMON/menu-font.c" "$COMMON/menu-font-data.c" \
     "$COMMON/boot-choice.c" "$COMMON/boot-config-edit.c" "$COMMON/boot-list.c" \
     "$COMMON/logo-path.c" "$COMMON/boot-override.c" "$COMMON/memory-map.c" "$COMMON/ufs-read.c" \
     "$COMMON/boot-menu.c" "$COMMON/boot-menu-cli.c" "$COMMON/boot-menu-config.c" \

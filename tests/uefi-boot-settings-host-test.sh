@@ -32,7 +32,7 @@ $CC $FLAGS "$ROOT/tests/uefi-boot-settings-host-test.c" \
     "$COMMON/boot-menu.c" "$COMMON/boot-menu-cli.c" "$COMMON/boot-menu-config.c" \
     "$COMMON/boot-menu-draw.c" "$COMMON/boot-menu-edits.c" "$COMMON/boot-menu-options.c" \
     "$COMMON/boot-menu-recovery.c" \
-    "$COMMON/canvas.c" "$COMMON/menu-font.c" "$COMMON/menu-font-data.c" "$COMMON/boot-menu-hint.c" \
+    "$COMMON/canvas.c" "$COMMON/menu-font.c" "$COMMON/menu-font-data.c" \
     "$COMMON/logo-path.c" "$COMMON/boot-override.c" "$COMMON/memory-map.c" "$COMMON/ufs-read.c" \
     "$COMMON/boot-choice.c" "$COMMON/boot-config-edit.c" "$COMMON/boot-list.c" \
     -o "$WORK/test" || { echo "BUILD FAILED"; exit 1; }

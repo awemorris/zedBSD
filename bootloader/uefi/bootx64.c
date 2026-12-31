@@ -10,19 +10,19 @@
  *
  * It finds the volume on the boot disk that holds zedbsd.cfg, or else the
  * settings that stand in for it, chooses which of those configurations to
- * boot, picks the display mode, draws the boot logo, waits a second for a key
- * under the start hint, reads the kernel the configuration names, places it,
- * builds the bootstrap page tables and the handoff, exits boot services and
+ * boot, picks the display mode, shows the first screen and waits a second for
+ * a key, draws the boot logo, reads the kernel the configuration names, places
+ * it, builds the bootstrap page tables and the handoff, exits boot services and
  * enters the kernel.
  *
  * A start that fails before boot services are left does not stop there when
  * the screen can show the boot menu: it says why and offers what can be done,
  * for as long as it takes.
  *
- * The progress text is kept back rather than shown, so a usual boot shows
- * only the logo or a black screen.  It is written out when something needs a
- * person to read it: a failure, a screen held for a warning, Ctrl or
- * kmsg=console, or a machine without a screen.
+ * The progress text is kept back rather than shown, so a usual boot shows the
+ * first screen and then only the logo or a black screen.  It is written out
+ * when something needs a person to read it: a failure, a screen held for a
+ * warning, Ctrl or kmsg=console, or a machine without a screen.
  */
 
 #include "include/uefi.h"
@@ -43,11 +43,13 @@
 #include "boot-keys.h"
 #include "menu-keys.h"
 #include "menu-wait.h"
+#include "text-view.h"
+#include "machine-facts.h"
 #include "screen.h"
 #include "partitions.h"
 #include "menu-run.h"
 #include "boot-entries.h"
-#include "bootloader/common/boot-menu-draw.h"
+#include "bootloader/common/start-screen.h"
 #include "bootloader/common/boot-override.h"
 #include "bootloader/include/amd64-handoff.h"
 #include "bootloader/include/amd64-kernel-image.h"
@@ -168,11 +170,20 @@ struct loader_context {
 	unsigned wait_seconds;
 
 	/*
-	 * Whether the last start notice ended asking for the boot menu, and
-	 * whether the menu has looked for the disk's partitions.
+	 * How the first screen's wait ended, and whether the menu has looked for
+	 * the disk's partitions.
 	 */
-	int menu_asked;
+	enum zbl_uefi_start_end asked;
 	int partitions_found;
+
+	/*
+	 * What the first screen says besides the machine and what it starts, in
+	 * the order it is told, how long it waits for that at least, and why a
+	 * rejected zedonce.cfg is not booted.
+	 */
+	const char *notices[2];
+	unsigned notice_seconds;
+	char once_notice[ZBL_UEFI_CONFIG_REJECTION_TEXT_SIZE];
 
 	/*
 	 * This start is of the one-time configuration, whose text once_settings
@@ -187,8 +198,8 @@ struct loader_context {
 	int once_failed;
 
 	/*
-	 * The boot menu is made and keeps its choices; leaving it makes the
-	 * next one anew.
+	 * The boot menu is made once a start and keeps its choices; a one-time
+	 * configuration that failed has it made anew.
 	 */
 	int menu_ready;
 
@@ -256,6 +267,9 @@ enum start_failure {
 struct root_volume {
 	int mounted;
 	uint8_t partuuid[16];
+
+	/* The partition's number on its disk; 0 when it is not known. */
+	uint32_t partition_number;
 	EFI_BLOCK_IO_PROTOCOL *block;
 	UINT32 media_id;
 	UINT32 block_size;
@@ -379,6 +393,14 @@ static struct zbl_menu_machine boot_machine;
 static struct zbl_uefi_entries boot_entries;
 static char boot_partuuid[ZBL_UEFI_PARTUUID_SIZE];
 
+/* The first screen's rows and what the machine says of itself; they are too large for the stack. */
+static struct zbl_start_screen first_rows;
+static struct zbl_uefi_machine_facts first_facts;
+
+/* Why the usual settings are not the ones started; the first screen and the boot menu say it. */
+static const char notice_backup[] = "zedbsd.cfg cannot be used. The settings before it are used.";
+static const char notice_trial_unused[] = "The settings saved before did not start zedBSD. The usual ones are used.";
+
 /* What the menu's reading of the disk works on. */
 struct menu_reading {
 	struct loader_context *context;
@@ -411,7 +433,10 @@ static void console_hold(const char *string);
 static void console_flush(struct loader_context *context);
 static int read_typed_keys(struct loader_context *context);
 static EFI_STATUS prepare_screen(struct loader_context *context, struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, unsigned held);
-static unsigned start_notice(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, const struct zbl_uefi_kern_config *unchanged, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, unsigned held, int typed, int logo_shown);
+static unsigned first_screen(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, const struct zbl_uefi_kern_config *unchanged, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, unsigned held, int typed);
+static enum zbl_uefi_start_end first_screen_wait(struct loader_context *context, struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, unsigned held, int typed);
+static void first_screen_rows(struct loader_context *context, const struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, unsigned columns, int started);
+static void first_screen_draw(struct zbl_uefi_text_view *view, unsigned from);
 static void console_hex64(struct loader_context *context, const char *label, uint64_t value);
 static void start_kernel(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, enum start_failure kind, struct loader_failure *failure, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, int framebuffer_present, struct zbl_elf64_plan *plan, EFI_PHYSICAL_ADDRESS *kernel_address, UINTN *kernel_pages);
 static enum start_failure usual_start(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, int framebuffer_present, unsigned *held, int typed, int again, struct loader_failure *failure);
@@ -423,7 +448,7 @@ static void kernel_failure_text(const struct loader_failure *failure, const stru
 static void text_append(char *text, UINTN size, UINTN *at, const char *string);
 static void text_append_number(char *text, UINTN size, UINTN *at, unsigned number);
 static const char *text_after(const char *text, const char *prefix);
-static enum zbl_menu_action run_menu(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, const char *reason, const struct zbl_config *tried);
+static enum zbl_menu_action run_menu(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, const char *reason, const struct zbl_config *tried, int command_line);
 static void machine_fill(struct loader_context *context, const struct discovered_volume *discovered);
 static int read_menu_list(void *context);
 static int start_chosen(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping);
@@ -574,7 +599,11 @@ efi_main(
 	context.wait_seconds = ZBL_CONFIG_WAIT_DEFAULT;
 	context.runtime_pool = 0;
 	context.runtime_pool_pages = 0;
-	context.menu_asked = 0;
+	context.asked = ZBL_UEFI_START_TIME;
+	context.notices[0] = 0;
+	context.notices[1] = 0;
+	context.notice_seconds = 0U;
+	context.once_notice[0] = 0;
 	context.partitions_found = 0;
 	context.menu_ready = 0;
 	context.once_used = 0;
@@ -585,7 +614,7 @@ efi_main(
 
 	/*
 	 * Asks the firmware for the boot keys as early as possible and reads
-	 * what is queued already.  Nothing waits for a key.
+	 * what is queued already.
 	 */
 	zbl_uefi_boot_keys_open(&context.keys, system);
 	(void)zbl_uefi_boot_keys_sample(&context.keys);
@@ -1097,7 +1126,8 @@ efi_main(
 
 /*
  * Reads the keys typed so far, gathering the modifiers held; returns whether
- * a key without a modifier was among them.
+ * a key without a modifier, other than Return, was among them.  Return is for
+ * the first screen once it is shown.
  */
 static int
 read_typed_keys(
@@ -1114,7 +1144,7 @@ read_typed_keys(
 		got = zbl_uefi_menu_keys_read(&context->menu_keys, &key);
 		if (!got)
 			break;
-		if (key.modifiers == 0U)
+		if (key.modifiers == 0U && key.kind != ZBL_MENU_KEY_ENTER)
 			plain = 1;
 	}
 
@@ -1228,19 +1258,16 @@ prepare_screen(
 }
 
 /*
- * Shows the start hint and waits menu.wait= seconds for a key; returns the
- * modifiers seen by the end.
+ * Shows the first screen, waits menu.wait= seconds for a key and takes the boot
+ * keys seen by the end; returns them.  context->asked says whether the time ran
+ * out, Return or another plain key was typed.
  *
- * The wait is not taken when there is nothing to show it on (no screen, a
- * screen too small, no Stall), when it is 0 seconds, or when a plain key was
- * typed already.  The hint is not drawn when the text is to be read instead.
- * A modifier that appears during the wait rewrites the configuration as
- * parsed, so the result is the same as if it had been held from the start.
- * A plain key without a modifier asks for the boot menu, on a screen that can
- * show it.
+ * A boot key that appears meanwhile rewrites the configuration as parsed, so
+ * the result is the same as if it had been held from the start.  A boot with a
+ * boot key held, or on a screen that cannot show the boot menu, only goes on.
  */
 static unsigned
-start_notice(
+first_screen(
 	struct loader_context *context,
 	struct discovered_volume *discovered,
 	struct zbl_uefi_kern_config *configuration,
@@ -1249,44 +1276,28 @@ start_notice(
 	struct zbl6_framebuffer *framebuffer,
 	struct zbl_uefi_framebuffer_mapping *mapping,
 	unsigned held,
-	int typed,
-	int logo_shown)
+	int typed)
 {
-	struct zbl_uefi_wait wait;
+	enum zbl_uefi_start_end asked;
 	EFI_STATUS status;
 	unsigned now;
-	int console_asked;
-	int flows;
-	int plain;
-	int usable;
-	int waited;
 	int late;
+	int usable;
 
-	/* Ctrl, or kmsg=console without a logo to cover, shows the text instead of the hint. */
-	console_asked = zbl_parameter_present(configuration->parameter_record.text,
-					      configuration->parameter_record.length,
-					      "kmsg=console");
-	flows = (held & ZBL_BOOT_OVERRIDE_KMSG) != 0U || (console_asked && !logo_shown);
-	if (flows)
-		console_flush(context);
-	else if (!logo_shown && gop != 0)
-		(void)zbl_uefi_screen_fill(gop, SCREEN_BLACK);
-
-	/* A plain key typed already needs no wait; with a modifier it is the modifier that counts. */
-	plain = typed && held == 0U;
-	usable = zbl_uefi_screen_usable(gop);
-	waited = 0;
-	if (!plain && usable && context->wait_seconds != 0U && context->boot->Stall != 0) {
-		zbl_uefi_wait_open(&wait, context->boot, &context->menu_keys);
-		waited = zbl_uefi_start_wait(&wait, gop, context->wait_seconds, !flows, logo_shown);
-	}
+	/* Shows the screen and waits, as far as this boot does. */
+	asked = first_screen_wait(context, discovered, configuration, gop, held, typed);
 
 	/* Takes the keys left and the modifiers held at the end. */
 	late = read_typed_keys(context);
+	if (late && asked == ZBL_UEFI_START_TIME)
+		asked = ZBL_UEFI_START_KEY;
 	now = context->keys.held;
 
-	/* The menu needs a screen to show it on and Stall to count its seconds. */
-	context->menu_asked = (plain || waited || late) && now == 0U && usable && context->boot->Stall != 0;
+	/* With a modifier it is the modifier that counts; the menu needs a screen and Stall. */
+	usable = zbl_uefi_screen_usable(gop);
+	if (now != 0U || !usable || context->boot->Stall == 0)
+		asked = ZBL_UEFI_START_TIME;
+	context->asked = asked;
 	if (now == held)
 		return now;
 
@@ -1296,14 +1307,11 @@ start_notice(
 	if (status != EFI_SUCCESS)
 		fail_discovered(context, discovered, "Override parameters", status);
 
-	/* A Ctrl that came late chooses its mode again and shows the text. */
+	/* A Ctrl that came late chooses its mode again. */
 	if ((now & ZBL_BOOT_OVERRIDE_KMSG) != 0U && (held & ZBL_BOOT_OVERRIDE_KMSG) == 0U) {
 		status = prepare_screen(context, discovered, configuration, gop, framebuffer, mapping, now);
 		if (EFI_ERROR(status))
 			fail_discovered(context, discovered, "Select configured video mode", status);
-		if (gop != 0)
-			(void)zbl_uefi_screen_fill(gop, SCREEN_BLACK);
-		console_flush(context);
 	}
 
 	/* Reports the modifiers the boot goes on with. */
@@ -1311,8 +1319,179 @@ start_notice(
 }
 
 /*
- * Takes the start to a kernel in its home: the usual start under the start
- * hint, and after a failure the screen that offers what can be done, for as
+ * Shows the first screen and waits for a key, as long as menu.wait= or a notice
+ * asks for.
+ *
+ * Nothing is shown and nothing waited for when the wait is 0 seconds and there
+ * is no notice, or when a plain key was typed already.  A screen that cannot
+ * show it holds a notice for its time.  Reports how the wait ended.
+ */
+static enum zbl_uefi_start_end
+first_screen_wait(
+	struct loader_context *context,
+	struct discovered_volume *discovered,
+	const struct zbl_uefi_kern_config *configuration,
+	EFI_GRAPHICS_OUTPUT_PROTOCOL *gop,
+	unsigned held,
+	int typed)
+{
+	struct zbl_uefi_text_view view;
+	struct zbl_uefi_wait wait;
+	struct loader_failure failure;
+	enum zbl_uefi_start_end asked;
+	unsigned seconds;
+	unsigned row;
+	int usable;
+	int shown;
+	int late;
+
+	/* A screen that cannot show it, or a firmware that cannot wait. */
+	usable = zbl_uefi_screen_usable(gop);
+	if (!usable || context->boot->Stall == 0) {
+		if (context->notice_seconds != 0U)
+			hold_screen(context, context->notice_seconds);
+		return ZBL_UEFI_START_TIME;
+	}
+
+	/* A plain key typed already needs no wait; with a modifier it is the modifier that counts. */
+	if (typed && held == 0U)
+		return ZBL_UEFI_START_KEY;
+	seconds = context->wait_seconds;
+	if (context->notice_seconds > seconds)
+		seconds = context->notice_seconds;
+	if (seconds == 0U)
+		return ZBL_UEFI_START_TIME;
+
+	/* The banner first, as reading the root partition may take a while; without the storage nothing is drawn. */
+	row = 0U;
+	shown = zbl_uefi_text_view_open(&view, context->boot, gop);
+	if (shown) {
+		context->screen_used = 1;
+		zbl_uefi_facts_read(context->system, &first_facts);
+		first_screen_rows(context, discovered, configuration, view.layout.columns, 0);
+		first_screen_draw(&view, 0U);
+
+		/* The root's number is what names the device; what keeps it shut is told when the kernel is read. */
+		if (discovered->root_files.kernel_on_root)
+			(void)open_root_volume(context, discovered, &failure);
+		zbl_uefi_facts_ethernet(context->boot, &first_facts);
+		first_screen_rows(context, discovered, configuration, view.layout.columns, 1);
+		first_screen_draw(&view, ZBL_START_BANNER);
+		row = first_rows.count - 1U;
+	}
+
+	/* A plain key typed while the screen was made needs no wait. */
+	late = read_typed_keys(context);
+	if (late && context->keys.held == 0U) {
+		asked = ZBL_UEFI_START_KEY;
+	} else {
+		zbl_uefi_wait_open(&wait, context->boot, &context->menu_keys);
+		asked = zbl_uefi_start_wait(&wait, shown ? &view : 0, row, seconds);
+	}
+
+	/* The row's storage is done with; the screen stays as it is. */
+	if (shown)
+		zbl_uefi_text_view_close(&view);
+
+	/* Reports how the wait ended. */
+	return asked;
+}
+
+/*
+ * Words the first screen's rows for a screen of the columns; only the banner
+ * unless started says to add the notices and what is started.
+ */
+static void
+first_screen_rows(
+	struct loader_context *context,
+	const struct discovered_volume *discovered,
+	const struct zbl_uefi_kern_config *configuration,
+	unsigned columns,
+	int started)
+{
+	struct zbl_start_facts facts;
+	char device[sizeof("PARTUUID=") + ZBL_UEFI_PARTUUID_SIZE];
+	char file[ZBL_KERN_CONFIG_KERNEL_PATH_STORAGE_SIZE + 2U];
+	char partuuid[ZBL_UEFI_PARTUUID_SIZE];
+	uint32_t number;
+	UINTN at;
+	int on_root;
+
+	/* What the machine says of itself; nothing that could not be read. */
+	byte_zero(&facts, sizeof(facts));
+	facts.maker = first_facts.smbios.maker;
+	facts.product = first_facts.smbios.product;
+	facts.cpu = first_facts.cpu;
+	facts.version = ZEDBSD_VERSION;
+	facts.memory_megabytes = first_facts.smbios.memory_megabytes;
+	if (first_facts.ethernet_known)
+		facts.ethernet = first_facts.ethernet;
+	if (!started) {
+		zbl_start_screen_make(&first_rows, &facts, columns);
+		return;
+	}
+	facts.notices[0] = context->notices[0];
+	facts.notices[1] = context->notices[1];
+
+	/* The disk and the partition the kernel is on, or a root that did not open by its PARTUUID. */
+	on_root = discovered->root_files.kernel_on_root;
+	number = discovered->path.partition_number;
+	if (on_root)
+		number = root_partition.partition_number;
+	at = 0U;
+	if (on_root && !root_partition.mounted) {
+		zbl_uefi_partuuid_text(discovered->root_files.partuuid, partuuid);
+		text_append(device, sizeof(device), &at, "PARTUUID=");
+		text_append(device, sizeof(device), &at, partuuid);
+	} else {
+		text_append(device, sizeof(device), &at, "disk0");
+		if (number != 0U) {
+			text_append(device, sizeof(device), &at, ":");
+			text_append_number(device, sizeof(device), &at, number);
+		}
+	}
+
+	/* The kernel's path from the top of its volume. */
+	at = 0U;
+	if (configuration->kernel_path[0] != '/')
+		text_append(file, sizeof(file), &at, "/");
+	text_append(file, sizeof(file), &at, configuration->kernel_path);
+
+	/* The rows, with what is started. */
+	facts.device = device;
+	facts.file = file;
+	facts.args = configuration->parameter_record.text;
+	zbl_start_screen_make(&first_rows, &facts, columns);
+}
+
+/* Draws the first screen's rows from one on, the mark beside the banner. */
+static void
+first_screen_draw(
+	struct zbl_uefi_text_view *view,
+	unsigned from)
+{
+	const char *text;
+	size_t length;
+	unsigned row;
+	int mark_row;
+
+	/* Each row from the one asked for. */
+	for (row = from; row < first_rows.count; row++) {
+		/* The mark's rows are the one above the banner and the banner's own. */
+		mark_row = ZBL_TEXT_NO_MARK;
+		if (row >= ZBL_START_BANNER - 1U && row <= ZBL_START_BANNER + 3U)
+			mark_row = (int)row - (int)ZBL_START_BANNER;
+
+		text = first_rows.lines[row];
+		for (length = 0U; text[length] != '\0'; length++)
+			continue;
+		zbl_uefi_text_view_row(view, row, text, length, ZBL_TEXT_NO_CURSOR, mark_row);
+	}
+}
+
+/*
+ * Takes the start to a kernel in its home: the usual start after the first
+ * screen, and after a failure the screen that offers what can be done, for as
  * long as it takes.  kind is what the configurations left and failure the
  * words a machine that cannot show that screen stops with.
  */
@@ -1365,7 +1544,7 @@ start_kernel(
 	usual = configured;
 	again = 0;
 	for (;;) {
-		/* The start from the settings, under the start hint. */
+		/* The start from the settings, after the first screen. */
 		if (usual) {
 			usual = 0;
 			kind = usual_start(context,
@@ -1421,7 +1600,7 @@ start_kernel(
 				byte_copy(&unchanged_tried, &tried_configuration, sizeof(unchanged_tried));
 			}
 		}
-		action = run_menu(context, discovered, configuration, gop, framebuffer, mapping, reason, tried);
+		action = run_menu(context, discovered, configuration, gop, framebuffer, mapping, reason, tried, 0);
 		if (action == ZBL_MENU_NONE)
 			fail_discovered(context, discovered, failure->operation, failure->status);
 
@@ -1446,10 +1625,11 @@ start_kernel(
 }
 
 /*
- * Starts from the settings the loader read: their screen and logo, the start
- * hint, and the menu when a plain key asks for it.  Returns START_OK with the
- * configuration to load, or why the start cannot go on.  held holds the boot
- * keys so far; again is 1 when the failure screen was just left.
+ * Starts from the settings the loader read: their screen, the first screen, the
+ * menu or its command line when a key asks for it, and the logo.  Returns
+ * START_OK with the configuration to load, or why the start cannot go on.  held
+ * holds the boot keys so far; again is 1 when the failure screen was just left,
+ * which opens the command line.
  */
 static enum start_failure
 usual_start(
@@ -1467,7 +1647,7 @@ usual_start(
 {
 	enum zbl_menu_action action;
 	EFI_STATUS status;
-	int logo_shown;
+	int command_line;
 
 	/* The settings as they were at first, with the boot keys seen since. */
 	byte_copy(configuration, &unchanged_configuration, sizeof(*configuration));
@@ -1494,23 +1674,12 @@ usual_start(
 		return START_NO_VIDEO_MODE;
 	}
 
-	/* The failure screen's picture goes before the logo's. */
-	if (again && gop != 0)
-		(void)zbl_uefi_screen_fill(gop, SCREEN_BLACK);
-
-	/* Draws the boot logo (logo=) on a framebuffer. */
-	logo_shown = 0;
-	if (framebuffer_present)
-		logo_shown = show_logo(context, discovered, configuration, framebuffer);
-
 	/*
-	 * Shows the start hint and waits; a modifier seen meanwhile counts as if
-	 * seen before.  A plain key opens the boot menu, and leaving the menu
-	 * shows the hint and waits again.
+	 * Shows the first screen and waits; a modifier seen meanwhile counts as if
+	 * seen before.  Leaving the failure screen asks for the command line.
 	 */
-	action = ZBL_MENU_NONE;
-	for (;;) {
-		*held = start_notice(context,
+	if (!again) {
+		*held = first_screen(context,
 				     discovered,
 				     configuration,
 				     &unchanged_configuration,
@@ -1518,32 +1687,31 @@ usual_start(
 				     framebuffer,
 				     mapping,
 				     *held,
-				     typed,
-				     logo_shown);
-		if (!context->menu_asked)
-			break;
-
-		/* Anything but leaving the menu goes on to the boot. */
-		action = run_menu(context, discovered, configuration, gop, framebuffer, mapping, 0, 0);
-		if (action != ZBL_MENU_LEAVE)
-			break;
-
-		/* The screen before the menu is drawn again. */
-		typed = 0;
-		(void)zbl_uefi_screen_fill(gop, SCREEN_BLACK);
-		if (logo_shown)
-			logo_shown = show_logo(context, discovered, configuration, framebuffer);
+				     typed);
+	} else {
+		context->asked = ZBL_UEFI_START_RETURN;
 	}
 
-	/* What the menu chose shows its own logo, or its text. */
-	if (action == ZBL_MENU_BOOT)
-		show_chosen(context, discovered, configuration, gop, framebuffer, framebuffer_present);
+	/* Return opens the menu's command line, another plain key the menu. */
+	if (context->asked != ZBL_UEFI_START_TIME) {
+		command_line = context->asked == ZBL_UEFI_START_RETURN;
+		action = run_menu(context, discovered, configuration, gop, framebuffer, mapping, 0, 0, command_line);
+		if (action == ZBL_MENU_BOOT)
+			*held = 0U;
+	}
+
+	/* What is started shows its logo, or its text. */
+	show_chosen(context, discovered, configuration, gop, framebuffer, framebuffer_present);
 
 	/* Succeeded: the configuration is ready to load. */
 	return START_OK;
 }
 
-/* Shows the logo, or the text, of the configuration the menu chose. */
+/*
+ * Shows the logo, or the text, of the configuration to start, over a black
+ * screen.  A screen nothing was drawn on keeps the firmware's picture when that
+ * is the logo.
+ */
 static void
 show_chosen(
 	struct loader_context *context,
@@ -1555,12 +1723,17 @@ show_chosen(
 {
 	int console_asked;
 	int logo_shown;
+	int drawn;
 
-	/* The menu's picture goes before the logo. */
-	(void)zbl_uefi_screen_fill(gop, SCREEN_BLACK);
+	/* The first screen's or the menu's picture goes before the logo. */
+	drawn = context->screen_used;
+	if (drawn && gop != 0)
+		(void)zbl_uefi_screen_fill(gop, SCREEN_BLACK);
 	logo_shown = 0;
 	if (framebuffer_present)
 		logo_shown = show_logo(context, discovered, configuration, framebuffer);
+	if (!drawn && !logo_shown && gop != 0)
+		(void)zbl_uefi_screen_fill(gop, SCREEN_BLACK);
 
 	/* kmsg=console without a logo to cover shows the text kept back. */
 	console_asked = zbl_parameter_present(configuration->parameter_record.text,
@@ -1783,9 +1956,10 @@ text_after(
  * configuration and its screen set, LEAVE, or NONE when the menu could not be
  * shown.  tried is what failed, and may be NULL.
  *
- * The menu starts from the settings of the disk as they were read; nothing it
- * chooses is kept when it is left.  After a failed start of its own choice it
- * keeps the choices.
+ * With command_line the menu opens at its command line.  It is made once a
+ * start from the settings of the disk as they were read, and keeps its choices.
+ * Leaving it opens the command line, but leaving the screen of a failed start
+ * returns.
  */
 static enum zbl_menu_action
 run_menu(
@@ -1796,7 +1970,8 @@ run_menu(
 	struct zbl6_framebuffer *framebuffer,
 	struct zbl_uefi_framebuffer_mapping *mapping,
 	const char *reason,
-	const struct zbl_config *tried)
+	const struct zbl_config *tried,
+	int command_line)
 {
 	struct zbl_uefi_menu_run run;
 	struct zbl_uefi_wait wait;
@@ -1828,8 +2003,8 @@ run_menu(
 		context->partitions_found = 1;
 	}
 
-	/* Makes the menu from what the disk holds; the one a failed start came from keeps its choices. */
-	if (reason == 0 || !context->menu_ready) {
+	/* Makes the menu from what the disk holds, once. */
+	if (!context->menu_ready) {
 		machine_fill(context, discovered);
 		zbl_boot_list_init(&boot_menu_list);
 		zbl_menu_init(&boot_menu, &boot_machine);
@@ -1848,16 +2023,22 @@ run_menu(
 	run.read_list = read_menu_list;
 	run.context = &reading;
 
-	/* The failed start's screen is shown first when there is one. */
+	/* The failed start's screen is shown first when there is one, else the command line when asked for. */
 	action = ZBL_MENU_DRAW;
 	if (reason != 0)
 		action = zbl_menu_fail(&boot_menu, reason, tried);
+	else if (command_line)
+		action = zbl_menu_open_cli(&boot_menu);
 	if (context->once_failed)
 		zbl_menu_restart_count(&boot_menu);
 
 	/* Shows it until what it chose can be started, or it is left. */
 	for (;;) {
 		action = zbl_uefi_menu_run(&run, action);
+		if (action == ZBL_MENU_LEAVE && reason == 0) {
+			action = zbl_menu_open_cli(&boot_menu);
+			continue;
+		}
 		if (action != ZBL_MENU_BOOT)
 			break;
 		chosen = start_chosen(context, discovered, configuration, gop, framebuffer, mapping);
@@ -1873,10 +2054,6 @@ run_menu(
 	/* The keys and modifiers typed in the menu are not boot keys. */
 	(void)read_typed_keys(context);
 	context->keys.held = 0U;
-
-	/* What was chosen in a menu that is left is forgotten. */
-	if (action == ZBL_MENU_LEAVE)
-		context->menu_ready = 0;
 
 	/* Reports how the menu ended. */
 	return action;
@@ -1908,9 +2085,9 @@ machine_fill(
 	/* Why the usual settings are not the ones started. */
 	notice = 0;
 	if (boot_settings.choice.source == ZBL_BOOT_SOURCE_BACKUP)
-		notice = "zedbsd.cfg cannot be used. The settings before it are used.";
+		notice = notice_backup;
 	else if (boot_settings.choice.trial_unused)
-		notice = "The settings saved before did not start zedBSD. The usual ones are used.";
+		notice = notice_trial_unused;
 
 	/*
 	 * A one-time configuration, whose file is gone already, is what this
@@ -3742,6 +3919,7 @@ parse_configuration(
 {
 	struct zbl_config_report report;
 	struct zbl_uefi_config_rejection rejection;
+	UINTN at;
 	int usable;
 
 	/* Starts with nothing to hold the screen for. */
@@ -3758,6 +3936,14 @@ parse_configuration(
 		zbl_uefi_config_rejection_describe(&rejection, file, report.reason, report.line);
 		console_ascii(context, rejection.text);
 		*hold_seconds = rejection.hold_seconds;
+
+		/* The first line of a rejected zedonce.cfg's text is what the first screen says. */
+		if (file == ZBL_UEFI_CONFIG_FILE_ZEDONCE) {
+			for (at = 0U; rejection.text[at] != 0 && rejection.text[at] != '\n' &&
+			     at + 1U < sizeof(context->once_notice); at++)
+				context->once_notice[at] = rejection.text[at];
+			context->once_notice[at] = 0;
+		}
 		return EFI_LOAD_ERROR;
 	}
 
@@ -3861,11 +4047,12 @@ tell_choice(
 
 	source = boot_settings.choice.source;
 
-	/* The backup: the reason, then a wait long enough to read it. */
+	/* The backup: the reason, and the first screen waits long enough to read it. */
 	if (source == ZBL_BOOT_SOURCE_BACKUP) {
 		tell_usual_refused(context);
 		console_ascii(context, "loader: zedbsd.bak is booted\n");
-		hold_screen(context, ZBL_UEFI_CONFIG_ONCE_HOLD_SECONDS);
+		context->notices[1] = notice_backup;
+		context->notice_seconds = ZBL_UEFI_CONFIG_ONCE_HOLD_SECONDS;
 		return;
 	}
 
@@ -3876,8 +4063,10 @@ tell_choice(
 	}
 
 	/* Settings saved that never reached the login are left unused. */
-	if (boot_settings.choice.trial_unused)
+	if (boot_settings.choice.trial_unused) {
 		console_ascii(context, "loader: the settings saved before did not reach the login; zedbsd.cfg is booted\n");
+		context->notices[1] = notice_trial_unused;
+	}
 }
 
 /* Parses the configuration chosen among the volume's files. */
@@ -3978,8 +4167,9 @@ load_selected_configuration(
 			else
 				console_ascii(context, "loader: the one-time config is rejected\n");
 
-			/* Holds the reason on the screen before the next screen replaces it. */
-			hold_screen(context, hold_seconds);
+			/* The first screen says why, and waits long enough to read it. */
+			context->notices[0] = context->once_notice;
+			context->notice_seconds = hold_seconds;
 		} else {
 			/* The wait the one-time file asks for, and its text for the boot menu. */
 			if (zbl_config_load(&once_settings, once_buffer, once_size) == ZBL_CONFIG_OK) {
@@ -5417,6 +5607,7 @@ open_root_volume(
 	const char *mount_reason;
 	unsigned same_disk_matches;
 	unsigned other_disk_matches;
+	uint32_t number;
 	int same_disk;
 	int equal;
 	int usable;
@@ -5456,6 +5647,7 @@ open_root_volume(
 	found = 0;
 	same_disk_matches = 0;
 	other_disk_matches = 0;
+	number = 0U;
 	for (index = 0; index < handle_count; index++) {
 		/* Reads the handle's device path; one that names no partition is passed over. */
 		device_path = 0;
@@ -5486,6 +5678,7 @@ open_root_volume(
 		if (same_disk) {
 			same_disk_matches++;
 			found = handles[index];
+			number = path.partition_number;
 		} else {
 			other_disk_matches++;
 		}
@@ -5571,6 +5764,7 @@ open_root_volume(
 
 	/* Succeeded: the root partition is open for reads. */
 	byte_copy(root_partition.partuuid, discovered->root_files.partuuid, sizeof(root_partition.partuuid));
+	root_partition.partition_number = number;
 	root_partition.mounted = 1;
 	console_ascii(context, "loader: the root is UFS\n");
 	return EFI_SUCCESS;
