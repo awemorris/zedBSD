@@ -182,6 +182,7 @@ main(
 
 	/* The batches, the staging memory and the retiring. */
 	run_submit_checks();
+	run_thread_checks();
 
 	/* The GPU. */
 	memset(&options, 0, sizeof(options));

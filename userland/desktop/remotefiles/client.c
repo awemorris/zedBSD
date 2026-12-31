@@ -20,6 +20,10 @@
  * answers says so first after each connection, so that a request queued after
  * it reaches a parent that knows.  A secret is written into one buffer of fixed
  * size, which is wiped as soon as the watch has taken it.
+ *
+ * While a server is connecting or asks, the list is read again every second,
+ * as the parent does not tell of a status that came back to the one it told
+ * last.
  */
 
 #include "userland/desktop/remotefiles/client.h"
@@ -47,6 +51,9 @@
 #define CLIENT_RETRY_MS		2000LL
 #define CLIENT_LOOK_MS		10000LL
 #define CLIENT_LAST_MS		500LL
+
+/* How often the list is read again while a server is on its way. */
+#define CLIENT_AGAIN_MS		1000LL
 
 /* The requests that wait or are under way, and the results not taken. */
 #define CLIENT_REQUESTS_MOST	16U
@@ -88,6 +95,7 @@ struct rf_client {
 	enum rf_client_state state;
 	int64_t started_ms;		/* when STARTING began; 0: at the next step */
 	int64_t next_ms;		/* when the parent is asked or looked for again */
+	int64_t again_ms;		/* when the list is read again; 0: no server is on its way */
 	struct client_request requests[CLIENT_REQUESTS_MOST];
 	size_t request_count;
 	uint32_t next_ticket;
@@ -118,6 +126,7 @@ static void client_watch_again(struct rf_client *client);
 static void client_hold(const struct rf_client *client);
 static int client_load(struct rf_client *client);
 static void client_state(struct rf_client *client, int running, int64_t now_ms);
+static void client_look_again(struct rf_client *client, int64_t now_ms);
 static void client_fail_unsent(struct rf_client *client, int error);
 static void client_send(struct rf_client *client);
 static void client_send_questions(struct rf_client *client);
@@ -337,6 +346,7 @@ rf_client_step(
 
 	/* Where the parent stands now, then what is to be sent. */
 	client_state(client, running, now_ms);
+	client_look_again(client, now_ms);
 	if (client->state == RF_CLIENT_READY)
 		client_send(client);
 
@@ -348,6 +358,8 @@ rf_client_step(
 			due_ms = client->next_ms;
 	} else if (client->state == RF_CLIENT_ABSENT) {
 		due_ms = client->next_ms;
+	} else {
+		due_ms = client->again_ms;
 	}
 	if (due_ms != 0 && due_ms < *wake_ms)
 		*wake_ms = due_ms;
@@ -752,6 +764,48 @@ client_fail_unsent(
 		client_push_result(client, &result);
 		client_drop_request(client, index);
 	}
+}
+
+/*
+ * Reads the list again by time while a server is on its way.  The parent tells
+ * only a status that differs from the one it told last, so a server that came
+ * back to that one within the parent's pause would stay as last read.
+ */
+static void
+client_look_again(
+	struct rf_client *client,
+	int64_t now_ms)
+{
+	const char *phase;
+	size_t index;
+	int connecting;
+	int asking;
+	int moving;
+
+	/* Whether a server is on its way; without a parent there is none. */
+	moving = 0;
+	if (client->state == RF_CLIENT_READY) {
+		for (index = 0U; index < client->server_count; index++) {
+			phase = client->servers[index].now.phase;
+			connecting = strcmp(phase, "connecting");
+			asking = strcmp(phase, "question");
+			if (connecting == 0 || asking == 0)
+				moving = 1;
+		}
+	}
+	if (moving == 0) {
+		client->again_ms = 0;
+		return;
+	}
+
+	/* Not the time yet. */
+	if (client->again_ms != 0 && now_ms < client->again_ms)
+		return;
+
+	/* The first step on the way only starts the wait. */
+	if (client->again_ms != 0)
+		client->list_wanted = 1;
+	client->again_ms = now_ms + CLIENT_AGAIN_MS / RF_TIME_DIV;
 }
 
 /* Sends what waits, the answering first. */
