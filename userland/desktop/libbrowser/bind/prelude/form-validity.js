@@ -24,7 +24,7 @@
     function local(el) { return el.localName; }
     function attr(el, name) { return el.getAttribute(name); }
     function nonNegative(v) {
-      var m = v === null ? null : /^[ \t\n\f\r]*\+?([0-9]+)/.exec(v);
+      var m = v === null ? null : /^[ \t\n\f\r]*(?:\+?|-(?=0+(?:[^0-9]|$)))([0-9]+)/.exec(v);
       return m === null ? -1 : Number(m[1]);
     }
     function daysIn(y, m) { return new Date(Date.UTC(y, m, 0)).getUTCDate(); }
