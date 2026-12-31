@@ -136,7 +136,7 @@ kwl_seat_bind(
 	int error;
 
 	/* The capability bits describe the devices open right now. */
-	word = seat->client->server->capabilities;
+	word = seat->client->server->seat_capabilities;
 	error = kwl_emit(seat->client, seat->id, SEAT_CAPABILITIES, &word, sizeof(word));
 	if (error != 0)
 		return error;
@@ -479,7 +479,7 @@ kwl_seat_capabilities(
 	uint32_t word;
 
 	/* Every client with a seat binding learns the new capability bits. */
-	word = server->capabilities;
+	word = server->seat_capabilities;
 	for (client = server->clients; client != NULL; client = client->next) {
 		/* Each live seat object of this client gets the same event. */
 		for (object = client->objects; object != NULL; object = object->next) {
