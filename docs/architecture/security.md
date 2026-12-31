@@ -1169,7 +1169,7 @@ itself:
   sleeps, or when it was freed), a number grows, and a command with the old
   number answers `ESTALE` instead of reaching a chip that forgot its context.
 - **Sleep and shutdown.** See
-  [Power management](power-management.md#the-security-chip-not-implemented-yet).
+  [Power management](power-management.md#the-security-chip).
 
 | Part | Where |
 | --- | --- |
