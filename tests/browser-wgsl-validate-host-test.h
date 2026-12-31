@@ -44,5 +44,6 @@ void validate_flow_cases(void);
 void validate_attribute_cases(void);
 void validate_uses_cases(void);
 void validate_entry_cases(void);
+void validate_alias_cases(void);
 
 #endif
