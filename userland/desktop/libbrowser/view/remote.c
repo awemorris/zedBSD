@@ -1092,7 +1092,10 @@ view_remotes_destroy(
 	struct view_remotes *remotes)
 {
 	struct remote_up *up;
+	struct remote_bridge *bridge;
+	struct remote_held *held;
 	size_t index;
+	size_t at;
 
 	/* Nothing to let go. */
 	if (remotes == NULL)
@@ -1121,10 +1124,6 @@ view_remotes_destroy(
 
 	/* The bridges left, and what they held. */
 	for (index = 0; index < remotes->bridges.count; index++) {
-		struct remote_bridge *bridge;
-		struct remote_held *held;
-		size_t at;
-
 		bridge = wb_vector_at(&remotes->bridges, index);
 		for (at = 0; at < bridge->held.count; at++) {
 			held = wb_vector_at(&bridge->held, at);
@@ -5263,8 +5262,11 @@ remote_bridge_send(
 	count = 0;
 	error = 0;
 	up = calloc(1, sizeof(*up));
-	if (up == NULL)
+	if (up == NULL) {
 		error = ENOMEM;
+		if (tape != NULL)
+			remote_drop_tape(remotes, tape);
+	}
 	if (error == 0 && tape != NULL)
 		error = remote_bridge_tape(remotes, openers, peer, tape, &made, &count);
 
@@ -5321,21 +5323,25 @@ remote_bridge_take_held(
 {
 	struct remote_held *held;
 	struct remote_held *last;
+	int64_t lowest;
 	size_t index;
 	size_t found;
 
 	/* The one asked for, or the lowest. */
 	found = bridge->held.count;
+	lowest = 0;
 	for (index = 0; index < bridge->held.count; index++) {
 		held = wb_vector_at(&bridge->held, index);
 		if (seq != 0 && held->seq == seq) {
 			found = index;
 			break;
 		}
-		if (seq == 0 && found == bridge->held.count)
+
+		/* With none asked for, the one with the lowest number so far. */
+		if (seq == 0 && (found == bridge->held.count || held->seq < lowest)) {
 			found = index;
-		else if (seq == 0 && held->seq < ((struct remote_held *)wb_vector_at(&bridge->held, found))->seq)
-			found = index;
+			lowest = held->seq;
+		}
 	}
 	if (found == bridge->held.count)
 		return 0;
