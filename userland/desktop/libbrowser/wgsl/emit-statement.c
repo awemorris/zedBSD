@@ -9,13 +9,17 @@
  * The statements of a translated shader, written in order into the current
  * block.
  *
- * So far: blocks, let (a value or a pointer), const and const_assert, the
- * discarding assignment, the assignment to memory and a return.  Nothing here
- * forks, so a return ends the function and the statements after it are never
- * run.
+ * So far: blocks, let (a value or a pointer), var, const and const_assert,
+ * the assignments (plain, compound, discarding, ++ and --), if, the calls of
+ * functions and return.  The loops and switches come later.
+ *
+ * A list stops at the first statement that cannot go on, which the check's
+ * flows say, or once the block has ended: what follows is never run.
  */
 
 #include "wgsl/emit-internal.h"
+
+#include "wgsl/names.h"
 
 #include <errno.h>
 
@@ -24,10 +28,15 @@ static void statement_let(struct wgsl_emitter *emitter, uint32_t node);
 static void statement_pointer(struct wgsl_emitter *emitter, uint32_t node);
 static int statement_is_pointer(const struct wgsl_emitter *emitter, uint32_t type);
 static void statement_assign(struct wgsl_emitter *emitter, uint32_t node);
+static void statement_compound(struct wgsl_emitter *emitter, uint32_t node);
+static void statement_step(struct wgsl_emitter *emitter, uint32_t node);
+static void statement_call(struct wgsl_emitter *emitter, uint32_t node);
+static void statement_if(struct wgsl_emitter *emitter, uint32_t branch);
+static void statement_block(struct wgsl_emitter *emitter, uint32_t node);
 static void statement_return(struct wgsl_emitter *emitter, uint32_t node);
 
 /*
- * Writes a list of statements, from its first node, until one returns.
+ * Writes a list of statements, from its first node, until one cannot go on.
  */
 void
 wgsl_emit_statements(
@@ -36,12 +45,60 @@ wgsl_emit_statements(
 {
 	uint32_t node;
 
-	/* Each statement, until the function has returned. */
-	for (node = first; node != 0U && emitter->returned == 0U; node = emitter->tree->nodes[node].next) {
+	/* Each statement, while the block takes instructions and the statement before it goes on. */
+	for (node = first; node != 0U && emitter->block_open != 0U; node = emitter->tree->nodes[node].next) {
 		wgsl_emit_count(emitter);
 		statement_one(emitter, node);
 		wgsl_emit_leave(emitter);
+		if ((emitter->validated->flows[node] & WGSL_FLOW_NEXT) == 0U)
+			break;
 	}
+}
+
+/*
+ * Runs one list of statements where a condition holds and another where it
+ * does not: then is a BLOCK, other a BLOCK, the BRANCH an if continues with,
+ * or 0.  The paths meet again in a block that takes instructions.
+ */
+void
+wgsl_emit_choice(
+	struct wgsl_emitter *emitter,
+	uint32_t condition,
+	uint32_t then,
+	uint32_t other)
+{
+	uint32_t then_label;
+	uint32_t other_label;
+	uint32_t merge_label;
+
+	/* The labels; without another list the condition falls to where the paths meet. */
+	then_label = glsl_module_id(&emitter->module);
+	merge_label = glsl_module_id(&emitter->module);
+	other_label = merge_label;
+	if (other != 0U)
+		other_label = glsl_module_id(&emitter->module);
+	wgsl_emit_merge(emitter, merge_label);
+	wgsl_emit_fork(emitter, condition, then_label, other_label);
+
+	/* The list where the condition holds. */
+	wgsl_emit_block(emitter, then_label);
+	statement_block(emitter, then);
+	if (emitter->block_open != 0U)
+		wgsl_emit_branch(emitter, merge_label);
+
+	/* The list where it does not. */
+	if (other != 0U) {
+		wgsl_emit_block(emitter, other_label);
+		if (emitter->tree->nodes[other].kind == WGSL_NODE_BRANCH)
+			statement_if(emitter, other);
+		else
+			statement_block(emitter, other);
+		if (emitter->block_open != 0U)
+			wgsl_emit_branch(emitter, merge_label);
+	}
+
+	/* Where the two ways meet; when neither leads here, the flows say the if cannot go on. */
+	wgsl_emit_block(emitter, merge_label);
 }
 
 /* Writes one statement. */
@@ -64,8 +121,20 @@ statement_one(
 	case WGSL_NODE_CONST:
 	case WGSL_NODE_CONST_ASSERT:
 		break;
+	case WGSL_NODE_VAR:
+		wgsl_emit_variable(emitter, node);
+		break;
 	case WGSL_NODE_ASSIGN:
 		statement_assign(emitter, node);
+		break;
+	case WGSL_NODE_STEP:
+		statement_step(emitter, node);
+		break;
+	case WGSL_NODE_CALL_STATEMENT:
+		statement_call(emitter, node);
+		break;
+	case WGSL_NODE_IF:
+		statement_if(emitter, statement->a);
 		break;
 	case WGSL_NODE_RETURN:
 		statement_return(emitter, node);
@@ -132,8 +201,7 @@ statement_is_pointer(
 
 /*
  * "_ = e" works out e and keeps nothing.  "a = e" makes the way into the left
- * side, then works out the right side, then writes it; the compound
- * assignments come later.
+ * side, then works out the right side, then writes it.
  */
 static void
 statement_assign(
@@ -164,9 +232,11 @@ statement_assign(
 		return;
 	}
 
-	/* The assignment alone is translated; the compound operators come later. */
-	if (statement->detail != WGSL_TOKEN_ASSIGN)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+	/* A compound assignment reads the place before its right side. */
+	if (statement->detail != WGSL_TOKEN_ASSIGN) {
+		statement_compound(emitter, node);
+		return;
+	}
 
 	/* The left side's path, the right side's value, the write. */
 	path = glsl_alloc(&emitter->arena, sizeof(*path));
@@ -175,17 +245,168 @@ statement_assign(
 	wgsl_emit_store(emitter, path, value);
 }
 
-/* A return gives the value the outputs are written from at the end. */
+/* "a op= e" makes the way into a once, reads it, then works out e and writes what the operator gives. */
+static void
+statement_compound(
+	struct wgsl_emitter *emitter,
+	uint32_t node)
+{
+	const struct wgsl_node *statement;
+	struct wgsl_path path;
+	uint32_t left;
+	uint32_t value;
+
+	/* The place, its indexes evaluated once, and the value it holds. */
+	statement = &emitter->tree->nodes[node];
+	wgsl_emit_path(emitter, statement->a, &path);
+	left = wgsl_emit_load(emitter, &path);
+
+	/* The right side, the operator and the write. */
+	value = wgsl_emit_compound(emitter, node, path.type, left);
+	wgsl_emit_store(emitter, &path, value);
+}
+
+/* "a++" and "a--" add or take away one, of the place's integer type. */
+static void
+statement_step(
+	struct wgsl_emitter *emitter,
+	uint32_t node)
+{
+	const struct wgsl_node *statement;
+	struct wgsl_path path;
+	uint32_t operator;
+	uint32_t old;
+	uint32_t one;
+	uint32_t value;
+
+	/* The place and the value it holds. */
+	statement = &emitter->tree->nodes[node];
+	wgsl_emit_path(emitter, statement->a, &path);
+	old = wgsl_emit_load(emitter, &path);
+
+	/* One of the same type, added or taken away. */
+	if (path.type == WGSL_TYPE_I32)
+		one = wgsl_emit_int(emitter, 1);
+	else
+		one = wgsl_emit_uint(emitter, 1U);
+	operator = WGSL_TOKEN_PLUS;
+	if (statement->detail == WGSL_TOKEN_MINUS_MINUS)
+		operator = WGSL_TOKEN_MINUS;
+	value = wgsl_emit_binary(emitter, operator, path.type, old, one, 0);
+	wgsl_emit_store(emitter, &path, value);
+}
+
+/* A call that stands alone, of a function of the module or a built-in one. */
+static void
+statement_call(
+	struct wgsl_emitter *emitter,
+	uint32_t node)
+{
+	uint32_t call;
+	uint32_t callee;
+	uint32_t target;
+
+	/* What the call calls. */
+	call = emitter->tree->nodes[node].a;
+	callee = emitter->tree->nodes[call].a;
+	target = emitter->checked->names.targets[callee];
+
+	/* A built-in function by its name, else a function of the module; the result is dropped. */
+	if ((target & WGSL_TARGET_PREDECLARED) != 0U)
+		(void)wgsl_emit_builtin(emitter, call, target & ~WGSL_TARGET_PREDECLARED);
+	else
+		(void)wgsl_emit_call(emitter, call);
+}
+
+/*
+ * An if from one of its branches on.  A condition the check worked out writes
+ * only the branch it picks; any other forks, the branches after it being the
+ * other way.
+ */
+static void
+statement_if(
+	struct wgsl_emitter *emitter,
+	uint32_t branch)
+{
+	const struct wgsl_node *nodes;
+	union wgsl_slot slot;
+	uint32_t number;
+	uint32_t condition;
+	uint32_t value;
+
+	/* Each branch of the chain is nested in the one before it, so it counts as depth. */
+	wgsl_emit_count(emitter);
+
+	/* The branches a known condition passes over, and the one it picks. */
+	nodes = emitter->tree->nodes;
+	while (branch != 0U) {
+		condition = nodes[branch].a;
+		if (condition == 0U) {
+			statement_block(emitter, nodes[branch].b);
+			break;
+		}
+		number = emitter->checked->node_constants[condition];
+		if (number == 0U)
+			break;
+		slot = wgsl_value_slot(&emitter->checked->values, number, 0U);
+		if (slot.integer != 0) {
+			statement_block(emitter, nodes[branch].b);
+			break;
+		}
+		branch = nodes[branch].next;
+	}
+
+	/* A condition evaluated at run time forks. */
+	if (branch != 0U && nodes[branch].a != 0U && emitter->checked->node_constants[nodes[branch].a] == 0U) {
+		value = wgsl_emit_value(emitter, nodes[branch].a);
+		wgsl_emit_choice(emitter, value, nodes[branch].b, nodes[branch].next);
+	}
+	wgsl_emit_leave(emitter);
+}
+
+/* Writes the statements of a block, if there is one. */
+static void
+statement_block(
+	struct wgsl_emitter *emitter,
+	uint32_t node)
+{
+	/* The block's statements in order. */
+	if (node != 0U)
+		wgsl_emit_statements(emitter, emitter->tree->nodes[node].a);
+}
+
+/*
+ * A return: the value the function gives, or for a function that returns early
+ * the write of its result and the way out of its loop.
+ */
 static void
 statement_return(
 	struct wgsl_emitter *emitter,
 	uint32_t node)
 {
+	struct wgsl_frame *frame;
+	uint32_t operands[2];
+	uint32_t expression;
 	uint32_t value;
 
 	/* The value, where the function gives one. */
-	value = emitter->tree->nodes[node].a;
-	if (value != 0U)
-		emitter->result = wgsl_emit_value(emitter, value);
-	emitter->returned = 1U;
+	frame = emitter->frame;
+	value = 0U;
+	expression = emitter->tree->nodes[node].a;
+	if (expression != 0U)
+		value = wgsl_emit_value(emitter, expression);
+
+	/* The last statement of a straight function gives the value. */
+	if (frame->leave == 0U) {
+		frame->value = value;
+		return;
+	}
+
+	/* An early return stores the result and leaves the loop. */
+	if (value != 0U) {
+		operands[0] = frame->result;
+		operands[1] = value;
+		wgsl_emit_void(emitter, SPV_OP_STORE, operands, 2U);
+	}
+	wgsl_emit_branch(emitter, frame->leave);
 }
