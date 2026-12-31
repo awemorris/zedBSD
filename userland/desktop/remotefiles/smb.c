@@ -9,12 +9,12 @@
  * The table of the SMB backend (backend.h) on a signed-in connection
  * (smb-connect.h).  The server object is the struct rf_smb_server itself.
  *
- * The backend reads only: every function that changes the server answers
- * EROFS.  A link or a junction the server lets be opened is shown as what it
- * leads to, in a list as in a look.  Names are given to the caller with no
- * lock held.
+ * Removing and renaming are not offered yet and answer EROFS, and the table
+ * says it is read only.  A link or a junction the server lets be opened is
+ * shown as what it leads to, in a list as in a look.  Names are given to the
+ * caller with no lock held.
  *
- * The read of a file is in smb-read.c, its write in smb-write.c.
+ * The read of a file is in smb-read.c, the other changes in smb-write.c.
  */
 
 #include "userland/desktop/remotefiles/smb.h"

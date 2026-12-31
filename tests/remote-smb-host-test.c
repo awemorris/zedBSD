@@ -867,7 +867,7 @@ test_no_share(
 	check(rf_smb_backend.open_file(server, &call, "x", RF_OPEN_READ, 0, &info, &file) == ENOENT, "open");
 	call_new(&call);
 	check(rf_smb_backend.space(server, &call, &total, &left) == ENOENT, "space");
-	check(rf_smb_backend.make_folder(server, &call, "x", 0755) == EROFS, "changes");
+	check(rf_smb_backend.make_folder(server, &call, "x", 0755) == ENOENT, "changes");
 
 	/* The list of the host's shares is what such a registration is for. */
 	found = 0;

@@ -6,12 +6,13 @@
  */
 
 /*
- * The changes of the SMB backend (smb.h): the write of a file, with up to 16
- * WRITEs under way.  The server takes a range it may write only in part, and
- * the rest is sent again before anything after it counts.  After a refusal no
- * more WRITE is sent, and every one under way is waited for, so that none
- * reaches the server after what the caller does next.  A WRITE that went and
- * was not answered may still be carried out, and the call says so.
+ * The changes of the SMB backend (smb.h): writing, resizing and flushing an
+ * open file, setting times and making folders.  A write keeps up to 16 WRITEs
+ * under way.  A range the server takes only in part has its rest sent before
+ * anything after it counts.  After a refusal no more WRITE is sent, and every
+ * one under way is waited for, so that none reaches the server after what the
+ * caller does next.  A change that went and was not answered may still be
+ * carried out, and the call says so.
  */
 
 #include "userland/desktop/remotefiles/smb.h"

@@ -76,8 +76,6 @@ int rf_smb_dead(struct rf_smb_server *server);
 int rf_smb_queue_error(int error);
 /* smb.c: puts the folder of the top in front of a path; ENOENT without a share. */
 int rf_smb_path(const struct rf_smb_server *server, struct rf_call *call, const char *path, char *full, size_t size);
-
-
 /* smb.c: says that the connection was lost, when nothing said why. */
 void rf_smb_lost_words(struct rf_call *call);
 
