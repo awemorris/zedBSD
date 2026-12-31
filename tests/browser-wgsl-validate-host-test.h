@@ -43,5 +43,6 @@ void validate_allocations(const char *label, const char *source);
 void validate_flow_cases(void);
 void validate_attribute_cases(void);
 void validate_uses_cases(void);
+void validate_alias_cases(void);
 
 #endif

@@ -192,4 +192,7 @@ const struct wgsl_io_attributes *wgsl_io_attributes_of(const struct wgsl_validat
  */
 int wgsl_entry_interface(const struct wgsl_validated *validated, const struct wgsl_entry *entry, struct wb_vector *declarations);
 
+/* The pairs of an entry point: both sides are variables of the module (handles.c). */
+const struct wgsl_pair *wgsl_entry_pairs(const struct wgsl_validated *validated, const struct wgsl_entry *entry, uint32_t *count);
+
 #endif

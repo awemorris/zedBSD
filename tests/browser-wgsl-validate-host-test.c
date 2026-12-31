@@ -105,7 +105,10 @@ static const char *const seeds[] = {
 	"@compute @workgroup_size(o, 4) fn g() { @diagnostic(info, a.b) { } }\n",
 	"var<workgroup> w: i32; var<private> p: i32; override k = 2;\n"
 	"fn g() { w += 1; p = w; } fn h() { g(); } @compute @workgroup_size(k) fn e() { h(); workgroupBarrier(); }\n",
-	"@fragment fn f() { discard; }\n"
+	"@fragment fn f() { discard; }\n",
+	"@group(0) @binding(0) var t: texture_2d<f32>; @group(0) @binding(1) var s: sampler; var<private> x: i32;\n"
+	"fn w(p: ptr<function, i32>, a: texture_2d<f32>, b: sampler) { *p += x; let q = &*p; _ = textureSampleLevel(a, b, vec2f(), 0.0); }\n"
+	"@fragment fn f() { var y: i32; var v: vec3f; w(&y, t, s); y++; v.x = v.y; _ = v.xy; }\n"
 };
 
 int
@@ -124,6 +127,7 @@ main(
 	validate_flow_cases();
 	validate_attribute_cases();
 	validate_uses_cases();
+	validate_alias_cases();
 	check_control();
 	check_mutations(MUTATIONS * times);
 
