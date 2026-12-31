@@ -80,7 +80,7 @@ for gc in usual moving; do
 		)
 		status=$?
 		case $page in
-		texture) judge $page-$gc $status interface type count picture extensions ;;
+		texture) judge $page-$gc $status interface type count picture extensions depth ;;
 		framebuffer) judge $page-$gc $status framebuffer left ;;
 		read) judge $page-$gc $status read copy life ;;
 		esac
