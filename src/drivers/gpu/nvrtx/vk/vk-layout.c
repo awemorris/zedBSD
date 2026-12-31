@@ -139,7 +139,11 @@ nvrtx_vk_layout_route(
 /*
  * vkCreateShaderModule: [device][present][VkShaderModuleCreateInfo] and
  * the create's tail -> the create's reply.  The module keeps a copy of its
- * words; one not of whole words, empty or too large is refused.
+ * words; one not of whole words, empty or shorter than it says is refused.
+ * The words are decoded in room of their own, as large as what remains of
+ * the stream, because the session's scratch is smaller than a large module.
+ * A module larger than the executor accepts is answered as out of memory,
+ * which leaves the session usable.
  */
 static int
 layout_create_shader(
@@ -148,31 +152,43 @@ layout_create_shader(
 	struct i915_wire_writer *reply)
 {
 	VkShaderModuleCreateInfo info;
+	struct i915_wire_arena arena;
 	struct nvrtx_vk_shader *shader;
 	uint64_t identity;
 	uint32_t words;
 	int error;
 
+	/* Takes room for the words: no more of them than the bytes that remain of the stream. */
+	kern_memset(&arena, 0, sizeof(arena));
+	arena.size = (reader->size - reader->offset + 7U) & ~(size_t)7U;
+	arena.base = kern_calloc(1U, arena.size);
+	if (arena.base == NULL)
+		return ENOMEM;
+
 	/* The create info behind the device and its presence word. */
 	kern_memset(&info, 0, sizeof(info));
 	(void)drv_i915_wire_read_u64(reader);
 	(void)drv_i915_wire_read_u64(reader);
-	i915_vkc_dec_VkShaderModuleCreateInfo(reader, &session->arena, &info);
+	i915_vkc_dec_VkShaderModuleCreateInfo(reader, &arena, &info);
 	identity = nvrtx_vk_create_tail(reader);
-	if (reader->error != 0)
+	if (reader->error != 0) {
+		kern_free(arena.base);
 		return EINVAL;
+	}
 
-	/* Whole words of code, some of them, within the largest module. */
+	/* Whole words of code, some of them, no fewer than it says, within the largest module. */
 	error = 0;
 	if (info.pCode == NULL || info.codeSize == 0U) {
+		error = EINVAL;
+	} else if (info.codeSize > arena.size) {
 		error = EINVAL;
 	} else if ((info.codeSize & 3U) != 0U) {
 		error = EINVAL;
 	} else if (info.codeSize > LAYOUT_SHADER_BYTES) {
-		error = ENOTSUP;
+		error = ENOMEM;
 	}
 
-	/* The module with its words behind it (the command's scratch is emptied after the command). */
+	/* The module with its words behind it. */
 	shader = NULL;
 	if (error == 0) {
 		words = (uint32_t)(info.codeSize / 4U);
@@ -183,6 +199,9 @@ layout_create_shader(
 			kern_memcpy(shader->words, info.pCode, (size_t)words * 4U);
 		}
 	}
+
+	/* The decoded words are not needed any more. */
+	kern_free(arena.base);
 
 	/* Publishes the module and answers. */
 	nvrtx_vk_create_reply(session, reply, I915_VK_OBJ_SHADER_MODULE, identity, shader, nvrtx_vk_free_payload, error);

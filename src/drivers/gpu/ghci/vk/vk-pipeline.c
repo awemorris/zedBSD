@@ -420,7 +420,14 @@ ghci_vk_pipeline_release(
 	}
 }
 
-/* vkCreateShaderModule: the create form with VkShaderModuleCreateInfo; the words are copied. */
+/*
+ * vkCreateShaderModule: the create form with VkShaderModuleCreateInfo; the
+ * words are copied.  They are decoded in room of their own, as large as
+ * what remains of the stream, because the session's scratch is smaller than
+ * a large module.  A module larger than the executor accepts, or past the
+ * session's budget, is answered as out of memory, which leaves the session
+ * usable; a malformed one fails the command.
+ */
 static int
 create_module(
 	struct ghci_vk_session *session,
@@ -429,6 +436,7 @@ create_module(
 	struct i915_wire_writer *reply)
 {
 	VkShaderModuleCreateInfo info;
+	struct i915_wire_arena arena;
 	struct ghci_vk_device *device;
 	struct ghci_vk_object *object;
 	uint64_t handle;
@@ -439,43 +447,60 @@ create_module(
 	uint32_t count;
 	int error;
 
+	/* Takes room for the words and their count: no more of them than the bytes that remain of the stream. */
+	kern_memset(&arena, 0, sizeof(arena));
+	arena.size = ((reader->size - reader->offset + 7U) & ~(size_t)7U) + sizeof(uint64_t);
+	arena.base = kern_calloc(1U, arena.size);
+	if (arena.base == NULL)
+		return ENOMEM;
+
 	/* The device, the create info and the tail. */
 	kern_memset(&info, 0, sizeof(info));
 	handle = drv_i915_wire_read_u64(reader);
 	present = drv_i915_wire_read_u64(reader);
 	if (present == 1U)
-		i915_vkc_dec_VkShaderModuleCreateInfo(reader, &session->arena, &info);
+		i915_vkc_dec_VkShaderModuleCreateInfo(reader, &arena, &info);
 	identity = ghci_vk_create_tail(reader);
-	if (reader->error != 0 || present != 1U)
+	device = NULL;
+	if (reader->error == 0 && present == 1U)
+		device = device_of(session, handle);
+	if (device == NULL) {
+		kern_free(arena.base);
 		return EINVAL;
-	device = device_of(session, handle);
-	if (device == NULL)
-		return EINVAL;
+	}
 
-	/* Whole words, the header at least, a bounded module, and all its words decoded. */
-	if (info.pCode == NULL || (info.codeSize & 3U) != 0U || info.codeSize < SPIRV_HEADER_WORDS * 4U)
+	/* Whole words, the header at least, and all its words decoded. */
+	decoded = ghci_vk_decoded_count_in(&arena, info.pCode);
+	if (info.pCode == NULL || (info.codeSize & 3U) != 0U || info.codeSize < SPIRV_HEADER_WORDS * 4U || decoded != info.codeSize / 4U) {
+		kern_free(arena.base);
 		return EINVAL;
-	if (info.codeSize > PIPELINE_MODULE_WORDS_MAX * 4U)
-		return EINVAL;
+	}
+
+	/* A module larger than the executor accepts is not made. */
+	if (info.codeSize > PIPELINE_MODULE_WORDS_MAX * 4U) {
+		kern_free(arena.base);
+		ghci_vk_reply_created(reply, requested, (uint32_t)VK_ERROR_OUT_OF_HOST_MEMORY, identity);
+		return 0;
+	}
 	count = (uint32_t)(info.codeSize / 4U);
-	decoded = ghci_vk_decoded_count(session, info.pCode);
-	if (decoded != count)
-		return EINVAL;
 
 	/* Its bytes, within the session's budget. */
 	error = ghci_vk_budget_take(session, (uint64_t)count * 4U);
 	if (error != 0) {
+		kern_free(arena.base);
 		ghci_vk_reply_created(reply, requested, (uint32_t)VK_ERROR_OUT_OF_HOST_MEMORY, identity);
 		return 0;
 	}
 
-	/* A copy of the words, which outlive the command's scratch. */
+	/* A copy of the words, which outlive the decoded create info. */
 	words = kern_malloc((size_t)count * 4U);
 	if (words == NULL) {
+		kern_free(arena.base);
 		ghci_vk_budget_give(session, (uint64_t)count * 4U);
 		return ENOMEM;
 	}
 	kern_memcpy(words, info.pCode, (size_t)count * 4U);
+	kern_free(arena.base);
 
 	/* The object. */
 	error = ghci_vk_object_add(session, GHCI_VK_SHADER_MODULE, identity, device, &object);

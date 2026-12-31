@@ -42,7 +42,8 @@
 
 /* The display extensions. */
 #define EGL_DISPLAY_EXTENSIONS_STRING \
-	"EGL_KHR_create_context EGL_KHR_surfaceless_context EGL_KHR_no_config_context EGL_ZEDBSD_unwaited_swap"
+	"EGL_KHR_create_context EGL_KHR_surfaceless_context EGL_KHR_no_config_context " \
+	"EGL_ANGLE_create_context_client_arrays EGL_ZEDBSD_unwaited_swap"
 
 /* The name libGLESv2 is opened by (eglGetProcAddress); a build under another name of the library sets it. */
 #ifndef ZEGL_GLES_LIBRARY
@@ -921,6 +922,7 @@ timed_create_context(
 	struct zegl_config *chosen;
 	EGLint version;
 	EGLint minor;
+	EGLint client_arrays;
 	unsigned index;
 
 	/* Sharing object names between contexts is not there yet. */
@@ -940,11 +942,20 @@ timed_create_context(
 	 */
 	version = 1;
 	minor = 0;
+	client_arrays = EGL_TRUE;
 	for (index = 0U; attrib_list != NULL && attrib_list[index] != EGL_NONE; index += 2U) {
 		if (attrib_list[index] == EGL_CONTEXT_MAJOR_VERSION)
 			version = attrib_list[index + 1U];
 		if (attrib_list[index] == EGL_CONTEXT_MINOR_VERSION)
 			minor = attrib_list[index + 1U];
+		if (attrib_list[index] == EGL_CONTEXT_CLIENT_ARRAYS_ENABLED_ANGLE)
+			client_arrays = attrib_list[index + 1U];
+	}
+
+	/* Client arrays are on or off (EGL_ANGLE_create_context_client_arrays). */
+	if (client_arrays != EGL_TRUE && client_arrays != EGL_FALSE) {
+		(void)egl_fail(EGL_BAD_ATTRIBUTE);
+		return EGL_NO_CONTEXT;
 	}
 
 	/* No version given is 2. */
@@ -1016,6 +1027,8 @@ timed_create_context(
 	context->display = display;
 	context->config = chosen;
 	context->version = version;
+	if (client_arrays == EGL_FALSE)
+		context->no_client_arrays = 1;
 	context->next = display->contexts;
 	display->contexts = context;
 	(void)egl_succeed();

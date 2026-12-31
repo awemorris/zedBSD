@@ -207,3 +207,72 @@ bind_webgpu_set(
 
 	return bind_throw_illegal(realm);
 }
+
+/*
+ * No interface of WebGPU is shown, so no GPUValidationError is made with new.
+ */
+int
+bind_webgpu_construct_validation(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	UNUSED_PARAMETER(result);
+
+	return bind_throw_illegal(realm);
+}
+
+/*
+ * No interface of WebGPU is shown, so no GPUOutOfMemoryError is made with new.
+ */
+int
+bind_webgpu_construct_memory(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	UNUSED_PARAMETER(result);
+
+	return bind_throw_illegal(realm);
+}
+
+/*
+ * No interface of WebGPU is shown, so no GPUInternalError is made with new.
+ */
+int
+bind_webgpu_construct_internal(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	UNUSED_PARAMETER(result);
+
+	return bind_throw_illegal(realm);
+}
+
+/*
+ * There is no GPUError.
+ */
+int
+bind_webgpu_is_error(
+	vm_value value)
+{
+	UNUSED_PARAMETER(value);
+
+	return 0;
+}

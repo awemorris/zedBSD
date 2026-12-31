@@ -492,10 +492,21 @@ present_program(
 	glGetProgramiv(context->program, GL_LINK_STATUS, &linked);
 	context->mode_location = glGetUniformLocation(context->program, "mode");
 
-	/* A vertex array of the layer's own, so that the page's is left as it is. */
+	/*
+	 * A vertex array and a buffer of the layer's own, so that the page's are
+	 * left as they are.  Both names are had before anything is bound, so the
+	 * page's default vertex array (name 0) is never the one set up.
+	 */
 	glGenVertexArrays(1, &context->vertex_array);
-	glBindVertexArray(context->vertex_array);
 	glGenBuffers(1, &context->vertex_buffer);
+	if (context->vertex_array == 0U || context->vertex_buffer == 0U) {
+		webgl_present_release(context);
+		(void)webgl_gl_failed();
+		return ENOMEM;
+	}
+
+	/* The corners, in the buffer the array reads. */
+	glBindVertexArray(context->vertex_array);
 	glBindBuffer(GL_ARRAY_BUFFER, context->vertex_buffer);
 	glBufferData(GL_ARRAY_BUFFER, sizeof(present_corners), present_corners, GL_STATIC_DRAW);
 	glVertexAttribPointer(0U, 2, GL_FLOAT, GL_FALSE, 0, NULL);

@@ -58,6 +58,7 @@ static int walker_next_sibling(struct vm_realm *realm, vm_value this_value, cons
 static int walker_previous_sibling(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int walker_next(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int walker_previous(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int traversal_node_filter(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int walker_move(struct vm_realm *realm, vm_value this_value, enum walker_direction direction, vm_value *result);
 static int walker_ancestor(struct vm_realm *realm, struct walker_state *state, struct dom_node **answer);
 static int walker_children(struct vm_realm *realm, struct walker_state *state, int forward, struct dom_node **answer);
@@ -89,7 +90,7 @@ static const struct bind_operation walker_operations[] = {
 	{ NULL, 0, NULL }
 };
 
-/* Callback-interface constants belong to an ordinary namespace, not a constructor. */
+/* The constants of the NodeFilter callback interface. */
 static const struct traversal_constant traversal_constants[] = {
 	{ "FILTER_ACCEPT", 1U },
 	{ "FILTER_REJECT", 2U },
@@ -116,14 +117,17 @@ const struct bind_interface bind_tree_walker_interface = {
 };
 
 /*
- * Installs unsigned NodeFilter constants on the realm's callback-interface namespace.
+ * Installs NodeFilter: a callback interface that has constants gets an
+ * interface object, a function with no prototype that cannot be called, which
+ * holds them.
  */
 int
 bind_traversal_install(
 	struct bind_window *window)
 {
 	struct vm_realm *realm;
-	vm_value namespace;
+	struct vm_function *function;
+	vm_value interface_object;
 	struct vm_cell *root;
 	const struct traversal_constant *entry;
 	vm_value number;
@@ -132,14 +136,15 @@ bind_traversal_install(
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
-	vm_pin_local(window->realm->heap, &namespace);
+	vm_pin_local(window->realm->heap, &interface_object);
 
-	/* The global object owns the completed ordinary constant namespace. */
+	/* The interface object. */
 	realm = window->realm;
-	namespace = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
-	if (namespace == VM_VALUE_EMPTY)
-		return vm_pin_return(window->realm->heap, mark, ENOMEM);
-	root = vm_value_as_cell(namespace);
+	status = js_builtin_function(realm, "NodeFilter", 0, traversal_node_filter, NULL, &function);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	interface_object = vm_value_cell(function);
+	root = vm_value_as_cell(interface_object);
 	status = vm_heap_add_root(realm->heap, &root);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
@@ -147,21 +152,21 @@ bind_traversal_install(
 	/* Numbers retain all unsigned bits instead of becoming negative int32 constants. */
 	for (entry = traversal_constants; entry->name != NULL; entry++) {
 		number = vm_value_number((double)entry->number);
-		status = js_builtin_value(realm, vm_object_of(namespace), entry->name, number, VM_PROPERTY_ENUMERABLE);
+		status = js_builtin_value(realm, vm_object_of(interface_object), entry->name, number, VM_PROPERTY_ENUMERABLE);
 		if (status != 0)
 			goto cleanup;
 	}
 
-	/* Publishes the complete namespace as a non-enumerable replaceable global binding. */
-	status = js_builtin_value(realm, realm->global, "NodeFilter", namespace, VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
+	/* Publishes it as a non-enumerable replaceable global binding. */
+	status = js_builtin_value(realm, realm->global, "NodeFilter", interface_object, VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
 
 cleanup:
-	/* The published global retains the namespace after temporary ownership ends. */
+	/* The published global retains it after temporary ownership ends. */
 	vm_heap_remove_root(realm->heap, &root);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 
-	/* Succeeded: the realm exposes the unsigned callback-interface constants. */
+	/* Succeeded: the realm exposes the callback interface's constants. */
 	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
@@ -1162,4 +1167,25 @@ walker_previous(
 
 	/* Succeeded: the chosen navigation produced a Node or null. */
 	return 0;
+}
+
+/* NodeFilter(): a callback interface object cannot be called. */
+static int
+traversal_node_filter(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Every call is refused. */
+	*result = VM_VALUE_UNDEFINED;
+	status = vm_throw_type_error(realm, "Illegal constructor");
+	return status;
 }
