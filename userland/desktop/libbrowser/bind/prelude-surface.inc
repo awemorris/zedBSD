@@ -5122,6 +5122,17 @@ static const char prelude_group_typed_om_convert_0[] =
 static const struct prelude_piece prelude_group_typed_om_convert[] = {
 	{ prelude_group_typed_om_convert_0, sizeof(prelude_group_typed_om_convert_0) - 1U },
 };
+static const char prelude_group_typed_om_map_0[] =
+	"(function (host) {\n"
+	"  // StylePropertyMap and StylePropertyMapReadOnly of CSS Typed OM: the declarations of an element's style attribute\n"
+	"  // or of a style rule, read and written as values.\n"
+	"  return {\n"
+	"    __proto__: null\n"
+	"  };\n"
+	"})\n";
+static const struct prelude_piece prelude_group_typed_om_map[] = {
+	{ prelude_group_typed_om_map_0, sizeof(prelude_group_typed_om_map_0) - 1U },
+};
 static const char prelude_group_typed_om_parse_0[] =
 	"(function (host) {\n"
 	"  // The parsing of CSS Typed OM's numeric values (CSSNumericValue.parse).  It builds on the functions the group\n"
@@ -11224,6 +11235,7 @@ static const struct prelude_group prelude_groups[] = {
 	{ "svg-values", prelude_group_svg_values, sizeof(prelude_group_svg_values) / sizeof(prelude_group_svg_values[0]) },
 	{ "trusted-types", prelude_group_trusted_types, sizeof(prelude_group_trusted_types) / sizeof(prelude_group_trusted_types[0]) },
 	{ "typed-om-convert", prelude_group_typed_om_convert, sizeof(prelude_group_typed_om_convert) / sizeof(prelude_group_typed_om_convert[0]) },
+	{ "typed-om-map", prelude_group_typed_om_map, sizeof(prelude_group_typed_om_map) / sizeof(prelude_group_typed_om_map[0]) },
 	{ "typed-om-parse", prelude_group_typed_om_parse, sizeof(prelude_group_typed_om_parse) / sizeof(prelude_group_typed_om_parse[0]) },
 	{ "typed-om-reify", prelude_group_typed_om_reify, sizeof(prelude_group_typed_om_reify) / sizeof(prelude_group_typed_om_reify[0]) },
 	{ "typed-om-style", prelude_group_typed_om_style, sizeof(prelude_group_typed_om_style) / sizeof(prelude_group_typed_om_style[0]) },

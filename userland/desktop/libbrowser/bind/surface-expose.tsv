@@ -1624,3 +1624,22 @@ M	WebGLRenderingContext	viewport	native:bind_webgl_call
 M	WebGLRenderingContext	drawingBufferFormat	absent
 M	WebGLRenderingContext	drawingBufferStorage	absent
 M	WebGLRenderingContext	makeXRCompatible	absent
+
+# CSS Typed OM's maps of declarations (attributeStyleMap and a style rule's styleMap), made by "typed-om-map".
+X	StylePropertyMapReadOnly	lazy	illegal	wrap
+R	StylePropertyMapReadOnly	object
+X	StylePropertyMap	lazy	illegal	wrap
+R	StylePropertyMap	surface:StylePropertyMapReadOnly
+M	StylePropertyMapReadOnly	size	script:typed-om-map
+M	StylePropertyMapReadOnly	get	script:typed-om-map
+M	StylePropertyMapReadOnly	getAll	script:typed-om-map
+M	StylePropertyMapReadOnly	has	script:typed-om-map
+M	StylePropertyMapReadOnly	entries	script:typed-om-map
+M	StylePropertyMapReadOnly	forEach	script:typed-om-map
+M	StylePropertyMapReadOnly	keys	script:typed-om-map
+M	StylePropertyMapReadOnly	values	script:typed-om-map
+M	StylePropertyMapReadOnly	@@iterator	script:typed-om-map
+M	StylePropertyMap	append	script:typed-om-map
+M	StylePropertyMap	clear	script:typed-om-map
+M	StylePropertyMap	delete	script:typed-om-map
+M	StylePropertyMap	set	script:typed-om-map
