@@ -19,6 +19,7 @@
 #include "vm/core.h"
 #include "js/builtin.h"
 #include "wasm/api.h"
+#include "wasm/reader.h"
 #include "wasm/store.h"
 #include "userland/desktop/portable.h"
 
@@ -277,6 +278,7 @@ global_value_set(
 	uint64_t bits;
 	uint8_t type;
 	size_t mark;
+	int is_reference;
 	int status;
 
 	/* Only a Global has a value, and only a mutable one takes another, before the argument is touched. */
@@ -310,7 +312,8 @@ global_value_set(
 
 	/* One write, after every conversion: the number where the code reads it, or the reference. */
 	variable = wasm_variable_of_object(this_value);
-	if (type == WASM_TYPE_FUNCREF || type == WASM_TYPE_EXTERNREF) {
+	is_reference = wasm_type_is_reference(type);
+	if (is_reference != 0) {
 		vm_native_write(realm->heap, &variable->native, &variable->reference, reference);
 	} else {
 		variable->bits = bits;

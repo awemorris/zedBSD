@@ -474,6 +474,7 @@ instruction_reftype(
 {
 	uint32_t start;
 	uint8_t byte;
+	int is_reference;
 	int status;
 
 	/* Reads a value type that must be one of the references. */
@@ -482,7 +483,8 @@ instruction_reftype(
 	if (status != 0)
 		return status;
 
-	if (byte != WASM_TYPE_FUNCREF && byte != WASM_TYPE_EXTERNREF)
+	is_reference = wasm_type_is_reference(byte);
+	if (is_reference == 0)
 		return wasm_reader_fail(reader, start, "expected a reference type, found 0x%02x", (unsigned)byte);
 
 	*type = byte;

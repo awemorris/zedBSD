@@ -271,6 +271,25 @@ wasm_read_type(
 	return 0;
 }
 
+/*
+ * Tells whether a type is one of references: funcref, externref or exnref.
+ */
+int
+wasm_type_is_reference(
+	uint8_t type)
+{
+	/* A function's reference, any value's or an exception's. */
+	if (type == WASM_TYPE_FUNCREF)
+		return 1;
+	if (type == WASM_TYPE_EXTERNREF)
+		return 1;
+	if (type == WASM_TYPE_EXNREF)
+		return 1;
+
+	/* It is a number's type. */
+	return 0;
+}
+
 /* Reads a LEB128 number of bits wide into value, sign-extended to 64 bits when it is signed. */
 static int
 reader_integer(

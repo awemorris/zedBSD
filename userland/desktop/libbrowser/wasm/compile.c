@@ -187,7 +187,6 @@ static const uint8_t compile_single_types[] = {
 	WASM_TYPE_EXTERNREF
 };
 
-static int compile_is_reference(uint8_t type);
 static struct compile_types compile_types_of(const uint8_t *types, uint32_t count);
 static void compile_function(struct compile_state *state, uint32_t function);
 static void compile_locals(struct compile_state *state, uint32_t function);
@@ -410,19 +409,6 @@ wasm_signature_shape(
 			    parameters.references, results.references);
 }
 
-/* Says whether a value of a type is a reference. */
-static int
-compile_is_reference(
-	uint8_t type)
-{
-	/* The two reference types. */
-	if (type == WASM_TYPE_FUNCREF || type == WASM_TYPE_EXTERNREF)
-		return 1;
-
-	/* The numbers. */
-	return 0;
-}
-
 /* A list of types with its references counted. */
 static struct compile_types
 compile_types_of(
@@ -438,7 +424,7 @@ compile_types_of(
 	list.count = count;
 	list.references = 0U;
 	for (index = 0U; index < count; index++) {
-		reference = compile_is_reference(types[index]);
+		reference = wasm_type_is_reference(types[index]);
 		if (reference != 0)
 			list.references++;
 	}
@@ -528,7 +514,7 @@ compile_locals(
 	state->local_count = count;
 	for (index = 0U; index < count; index++) {
 		local = &state->locals[index];
-		reference = compile_is_reference(types[index]);
+		reference = wasm_type_is_reference(types[index]);
 		local->reference = (uint8_t)reference;
 		local->top = WASM_NONE;
 		if (reference != 0) {
@@ -1403,7 +1389,7 @@ compile_end(
 		while (state->value_count > 0U)
 			compile_pop(state);
 		for (index = 0U; index < results->count; index++) {
-			reference = compile_is_reference(results->types[index]);
+			reference = wasm_type_is_reference(results->types[index]);
 			status = compile_push_own(state, reference);
 			if (status != 0)
 				return;
@@ -1542,7 +1528,7 @@ compile_else(
 	while (state->value_count > block->value_base)
 		compile_pop(state);
 	for (index = 0U; index < block->takes.count; index++) {
-		reference = compile_is_reference(block->takes.types[index]);
+		reference = wasm_type_is_reference(block->takes.types[index]);
 		status = compile_push_own(state, reference);
 		if (status != 0)
 			return;
@@ -1611,7 +1597,7 @@ compile_join(
 		compile_pop(state);
 	state->block_count--;
 	for (index = 0U; index < block->gives.count; index++) {
-		reference = compile_is_reference(block->gives.types[index]);
+		reference = wasm_type_is_reference(block->gives.types[index]);
 		status = compile_push_own(state, reference);
 		if (status != 0)
 			return;
@@ -1847,7 +1833,7 @@ compile_clause_test(
 	first = state->number_base + state->number_height;
 	reference_first = state->reference_base + state->reference_height;
 	for (index = 0U; index < takes.count; index++) {
-		reference = compile_is_reference(takes.types[index]);
+		reference = wasm_type_is_reference(takes.types[index]);
 		status = compile_push_own(state, reference);
 		if (status != 0)
 			return;
@@ -2309,7 +2295,7 @@ compile_call(
 
 	/* The results take the places the arguments had. */
 	for (index = 0U; index < gives.count; index++) {
-		reference = compile_is_reference(gives.types[index]);
+		reference = wasm_type_is_reference(gives.types[index]);
 		status = compile_push_own(state, reference);
 		if (status != 0)
 			return;
@@ -2964,7 +2950,7 @@ compile_select(
 	/* A typed select says its kind; an untyped one is of numbers. */
 	reference = 0;
 	if (state->instruction.info->code == WASM_OP_SELECT_TYPED)
-		reference = compile_is_reference((uint8_t)state->instruction.value);
+		reference = wasm_type_is_reference((uint8_t)state->instruction.value);
 
 	status = compile_require(state, 3U);
 	if (status != 0)
@@ -3106,7 +3092,7 @@ compile_global(
 	}
 
 	/* The kind of the global names its operations. */
-	reference = compile_is_reference(state->module->globals[index].type);
+	reference = wasm_type_is_reference(state->module->globals[index].type);
 
 	/* A get gives the global's value in a new register. */
 	if (state->instruction.info->code == WASM_OP_GLOBAL_GET) {

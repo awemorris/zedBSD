@@ -834,6 +834,7 @@ module_read_table_type(
 {
 	uint32_t start;
 	uint8_t element;
+	int is_reference;
 	int status;
 
 	/* Reads the type of the items. */
@@ -845,7 +846,8 @@ module_read_table_type(
 	if (element == MODULE_TABLE_WITH_START)
 		return wasm_reader_fail(reader, start, "a table with an initializer is not supported");
 
-	if (element != WASM_TYPE_FUNCREF && element != WASM_TYPE_EXTERNREF)
+	is_reference = wasm_type_is_reference(element);
+	if (is_reference == 0)
 		return wasm_reader_fail(reader, start, "expected a reference type, found 0x%02x", (unsigned)element);
 
 	table->element = element;
@@ -1474,6 +1476,7 @@ module_read_element_type(
 {
 	uint32_t start;
 	uint8_t kind;
+	int is_reference;
 	int status;
 
 	/* Expressions give a reference type. */
@@ -1483,7 +1486,8 @@ module_read_element_type(
 		if (status != 0)
 			return status;
 
-		if (element->type != WASM_TYPE_FUNCREF && element->type != WASM_TYPE_EXTERNREF)
+		is_reference = wasm_type_is_reference(element->type);
+		if (is_reference == 0)
 			return wasm_reader_fail(reader, start, "expected a reference type, found 0x%02x", (unsigned)element->type);
 
 		return 0;
@@ -1765,6 +1769,7 @@ module_skip_instruction(
 	uint8_t type;
 	int32_t small;
 	int64_t large;
+	int is_reference;
 	int status;
 
 	/* Passes over the instruction's immediate, when it has one. */
@@ -1783,7 +1788,10 @@ module_skip_instruction(
 		break;
 	case 0xd0U:
 		status = wasm_read_type(reader, &type);
-		if (status == 0 && type != WASM_TYPE_FUNCREF && type != WASM_TYPE_EXTERNREF)
+		if (status != 0)
+			break;
+		is_reference = wasm_type_is_reference(type);
+		if (is_reference == 0)
 			status = wasm_reader_fail(reader, start, "ref.null of a type that is not a reference");
 		break;
 	case 0x23U:

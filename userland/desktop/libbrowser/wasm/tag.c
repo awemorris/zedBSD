@@ -16,6 +16,7 @@
  */
 
 #include "vm/internal.h"
+#include "wasm/reader.h"
 #include "wasm/store.h"
 
 #include <errno.h>
@@ -68,6 +69,7 @@ wasm_tag_new(
 	uint32_t references;
 	uint32_t index;
 	uint8_t parameter;
+	int is_reference;
 	int status;
 
 	/* Nothing is made yet. */
@@ -85,7 +87,8 @@ wasm_tag_new(
 	references = 0U;
 	for (index = 0U; index < type.parameters; index++) {
 		parameter = type.types[index];
-		if (parameter == WASM_TYPE_FUNCREF || parameter == WASM_TYPE_EXTERNREF || parameter == WASM_TYPE_EXNREF)
+		is_reference = wasm_type_is_reference(parameter);
+		if (is_reference != 0)
 			references++;
 		else if (parameter == WASM_TYPE_V128)
 			numbers += 2U;

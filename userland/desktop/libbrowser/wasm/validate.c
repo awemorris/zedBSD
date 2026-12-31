@@ -1238,6 +1238,8 @@ validate_step_value(
 	uint8_t first;
 	uint8_t second;
 	uint8_t type;
+	int first_reference;
+	int second_reference;
 	int status;
 
 	instruction = &validator->instruction;
@@ -1259,7 +1261,9 @@ validate_step_value(
 		if (status != 0)
 			break;
 
-		if (first == WASM_TYPE_FUNCREF || first == WASM_TYPE_EXTERNREF || second == WASM_TYPE_FUNCREF || second == WASM_TYPE_EXTERNREF)
+		first_reference = wasm_type_is_reference(first);
+		second_reference = wasm_type_is_reference(second);
+		if (first_reference != 0 || second_reference != 0)
 			return wasm_reader_fail(&validator->reader, offset, "select: a number type is expected");
 
 		if (first != WASM_TYPE_NONE && second != WASM_TYPE_NONE && first != second)
@@ -1292,7 +1296,8 @@ validate_step_value(
 		if (status != 0)
 			break;
 
-		if (first != WASM_TYPE_NONE && first != WASM_TYPE_FUNCREF && first != WASM_TYPE_EXTERNREF)
+		first_reference = wasm_type_is_reference(first);
+		if (first != WASM_TYPE_NONE && first_reference == 0)
 			return wasm_reader_fail(&validator->reader, offset, "ref.is_null needs a reference, found %s", validate_type_name(first));
 
 		status = validate_push(validator, WASM_TYPE_I32);

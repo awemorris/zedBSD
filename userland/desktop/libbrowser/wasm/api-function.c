@@ -21,6 +21,7 @@
 #include "vm/core.h"
 #include "js/builtin.h"
 #include "wasm/api.h"
+#include "wasm/reader.h"
 #include "wasm/store.h"
 
 #include <errno.h>
@@ -71,7 +72,6 @@ static int import_run(struct vm_realm *realm, struct function_import *body, cons
 static int import_results(struct vm_realm *realm, const struct wasm_function_type *type, struct vm_raw_values results,
     const vm_value *answer);
 static int api_from_js(struct vm_realm *realm, uint8_t type, vm_value value, uint64_t *number, vm_value *reference);
-static int api_is_reference(uint8_t type);
 static uint64_t api_shape(const struct wasm_function_type *type);
 static int api_room_take(struct vm_heap *heap, struct api_room *room, const struct wasm_function_type *type);
 static void api_room_give(struct api_room *room);
@@ -410,7 +410,7 @@ function_run(
 	references = 0U;
 	for (index = 0U; index < type->parameters; index++) {
 		kind = type->types[index];
-		is_reference = api_is_reference(kind);
+		is_reference = wasm_type_is_reference(kind);
 		value = js_argument(args, count, index);
 		if (is_reference) {
 			status = wasm_api_from_js(realm, kind, value, &number, &room->references[references]);
@@ -442,7 +442,7 @@ function_run(
 	references = 0U;
 	for (index = 0U; index < type->results; index++) {
 		kind = type->types[type->parameters + index];
-		is_reference = api_is_reference(kind);
+		is_reference = wasm_type_is_reference(kind);
 		number = 0U;
 		reference = VM_VALUE_NULL;
 		if (is_reference) {
@@ -536,7 +536,7 @@ import_run(
 	references = 0U;
 	for (index = 0U; index < type->parameters; index++) {
 		kind = type->types[index];
-		is_reference = api_is_reference(kind);
+		is_reference = wasm_type_is_reference(kind);
 		number = 0U;
 		reference = VM_VALUE_NULL;
 		if (is_reference) {
@@ -597,7 +597,7 @@ import_results(
 	/* One value is converted and written. */
 	if (type->results == 1U) {
 		kind = type->types[type->parameters];
-		is_reference = api_is_reference(kind);
+		is_reference = wasm_type_is_reference(kind);
 		status = wasm_api_from_js(realm, kind, *answer, &number, &reference);
 		if (status != 0)
 			return status;
@@ -635,7 +635,7 @@ import_results(
 	references = 0U;
 	for (index = 0U; index < type->results; index++) {
 		kind = type->types[type->parameters + index];
-		is_reference = api_is_reference(kind);
+		is_reference = wasm_type_is_reference(kind);
 		status = vm_get(realm, list, vm_value_int32((int32_t)index), &item);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
@@ -734,21 +734,6 @@ api_from_js(
 	return 0;
 }
 
-/* Tells whether a type is one of references. */
-static int
-api_is_reference(
-	uint8_t type)
-{
-	/* A function's reference, or any value's. */
-	if (type == WASM_TYPE_FUNCREF)
-		return 1;
-	if (type == WASM_TYPE_EXTERNREF)
-		return 1;
-
-	/* It is a number's type. */
-	return 0;
-}
-
 /* Reports the shape of a call of a type (VM_RAW_SHAPE): its numbers and references, in and out. */
 static uint64_t
 api_shape(
@@ -765,7 +750,7 @@ api_shape(
 	numbers = 0U;
 	references = 0U;
 	for (index = 0U; index < type->parameters; index++) {
-		is_reference = api_is_reference(type->types[index]);
+		is_reference = wasm_type_is_reference(type->types[index]);
 		if (is_reference) {
 			references++;
 		} else {
@@ -777,7 +762,7 @@ api_shape(
 	number_results = 0U;
 	reference_results = 0U;
 	for (index = 0U; index < type->results; index++) {
-		is_reference = api_is_reference(type->types[type->parameters + index]);
+		is_reference = wasm_type_is_reference(type->types[type->parameters + index]);
 		if (is_reference) {
 			reference_results++;
 		} else {
