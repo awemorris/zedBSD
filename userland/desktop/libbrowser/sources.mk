@@ -322,6 +322,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/dom/removal.c \
 	$(LIBBROWSER_DIR)/dom/adopt.c \
 	$(LIBBROWSER_DIR)/dom/shadow.c \
+	$(LIBBROWSER_DIR)/dom/registry.c \
 	$(LIBBROWSER_DIR)/dom/names.c \
 	$(LIBBROWSER_DIR)/dom/control.c \
 	$(LIBBROWSER_DIR)/dom/datetime.c \
@@ -453,6 +454,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/range.c \
 	$(LIBBROWSER_DIR)/bind/event.c \
 	$(LIBBROWSER_DIR)/bind/abort.c \
+	$(LIBBROWSER_DIR)/bind/custom-registry.c \
 	$(LIBBROWSER_DIR)/bind/handler.c \
 	$(LIBBROWSER_DIR)/bind/timer.c \
 	$(LIBBROWSER_DIR)/bind/input.c \

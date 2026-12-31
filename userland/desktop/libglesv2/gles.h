@@ -614,10 +614,16 @@ struct gles_query {
 
 /*
  * A fence sync (glFenceSync): the frame being recorded when it was made,
- * in the context's list of them.
+ * in the context's list of them.  One made on a surface of unwaited swaps
+ * also names that surface and the submission that carries what came
+ * before it, whose fence answers it.
  */
 struct gles_sync {
 	uint64_t frame;
+
+	/* The surface (only compared, never followed), NULL for any other; the number of its submission. */
+	const struct zegl_surface *surface;
+	uint64_t submit;
 	struct gles_sync *next;
 };
 
@@ -2090,6 +2096,9 @@ struct gles_state {
 	/* The window surface whose presented frame may still run (only compared, never followed: a closed surface waited for its frames). */
 	const struct zegl_surface *flight;
 
+	/* The frame in which a glFlush last left a submission running (a surface of unwaited swaps), 0 for none. */
+	uint64_t flushed_frame;
+
 	/* The upload command buffer, its pool and fence. */
 	VkCommandPool upload_pool;
 	VkCommandBuffer upload;
@@ -2353,6 +2362,7 @@ void gles_queries_draw(struct gles_state *state, const struct gles_target *targe
 void gles_queries_suspend(struct gles_state *state);
 void gles_queries_release(struct gles_state *state);
 int gles_frame_wait(struct zegl_context *context, struct gles_state *state, uint64_t frame);
+int gles_frame_cut(struct zegl_context *context, struct gles_state *state, int wait);
 void gles_query_primitives(struct gles_state *state, GLuint stream, GLuint primitives);
 void gles_query_generated(struct gles_state *state, GLuint stream, GLuint primitives);
 int gles_queries_generating(const struct gles_state *state);

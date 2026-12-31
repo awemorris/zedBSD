@@ -2,7 +2,7 @@
 # Checks on the Linux host that a clip-path cuts all that is inside its box, wherever the containing block is: absolute,
 # fixed and relative children, those with a z-index, those of a scaled box, and those a script lets out or moves later.
 # An overflow does not cut what escapes it.  Each case is a box 40 wide with a child 60 wide that starts at its left,
-# and the expected spans are the ones Chromium draws.  Then what a clip-path cuts off is not under the pointer.
+# and the expected spans are the ones Chromium draws.  Then what a clip-path or a clip: rect() cuts off is not under the pointer.
 # Last line: browser-clip-path-positioned-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-clip-path-positioned-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -46,17 +46,20 @@ page = ['<!DOCTYPE html><meta charset="utf-8"><style>body{margin:0;background:#f
 for index, (what, box, child, width) in enumerate(CASES):
     page.append('<div style="height:50px"><div class="box" id="b%d" style="%s"><div class="child" style="%s"></div></div></div>' % (index, box, child))
 
-# The last row is green where the points are answered as they must be: inside the clip the child, outside it none.
-page.append('<div id="hit" style="width:60px;height:40px;background:#fff"></div><script>')
+# The last two rows are green where the points are answered as they must be: inside the clip-path (then the clip: rect()) the
+# child, outside it none.
+page.append('<div id="hit" style="width:60px;height:40px;margin-bottom:10px"></div><div id="cut" style="width:60px;height:40px"></div><script>')
 page.append('''setTimeout(function(){
 document.getElementById("b14").style.clipPath="inset(0)";document.getElementById("b15").style.clipPath="none";
 function at(x,row){var e=document.elementFromPoint(x,row*50+20);return !!e&&e.className=="child"}
 var good=at(30,0)&&!at(50,0)&&at(30,3)&&!at(50,3)&&at(10,7)&&!at(30,7)&&at(10,10)&&!at(30,10)&&at(50,13);
-if(good)document.getElementById("hit").style.background="#080"},200)</script>''')
+var cut=at(20,11)&&!at(35,11)&&!at(50,11)&&at(50,12)&&!document.elementsFromPoint(35,11*50+20).some(function(e){return e.id=="b11"});
+if(good)document.getElementById("hit").style.background="#080";
+if(cut)document.getElementById("cut").style.background="#080"},200)</script>''')
 with open(os.path.join(work, "page.html"), "w") as out:
     out.write("".join(page))
 
-height = (len(CASES) + 1) * 50
+height = (len(CASES) + 2) * 50
 picture = os.path.join(work, "page.ppm")
 subprocess.run([browser, "--render", "--settle-ms=600", "--width=100", "--height=%d" % height, "--output=" + picture,
                 os.path.join(work, "page.html")], check=True, timeout=60, stdout=subprocess.DEVNULL)
@@ -67,7 +70,7 @@ with open(picture, "rb") as data:
     pixels = data.read()
 
 failures = 0
-for index, (what, box, child, wide) in enumerate(CASES + [("what is under the pointer", "", "", 60)]):
+for index, (what, box, child, wide) in enumerate(CASES + [("what is under the pointer", "", "", 60), ("under the pointer in a clip: rect()", "", "", 60)]):
     row = index * 50 + 20
     got = [x for x in range(width) if pixels[3 * (row * width + x)] < 128]
     good = got == list(range(wide))
