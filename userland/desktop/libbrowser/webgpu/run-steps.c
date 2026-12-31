@@ -156,6 +156,17 @@ run_dispatch(
 	if (step->u.dispatch.indirect != NULL)
 		return ENOTSUP;
 
+	/*
+	 * A batch that holds many dispatches is sent, and this one starts the
+	 * next.  A set taken within a dispatch is used in the batch it was
+	 * taken in, so the send comes before the first set is taken.
+	 */
+	if (bound->batch == run->recording && bound->dispatches >= RUN_DISPATCHES_MOST) {
+		error = webgpu_run_send(run);
+		if (error != 0)
+			return error;
+	}
+
 	/* What the dispatch uses, in one scope. */
 	error = run_dispatch_uses(run, step);
 	if (error != 0)
@@ -166,13 +177,6 @@ run_dispatch(
 	form = pipeline->form;
 	for (set = 0; set < WEBGPU_FORM_SETS; set++) {
 		error = webgpu_run_set(run, form, set, step->u.dispatch.groups, &sets[set]);
-		if (error != 0)
-			return error;
-	}
-
-	/* A batch that holds many dispatches is sent, and this one starts the next. */
-	if (bound->batch == run->recording && bound->dispatches >= RUN_DISPATCHES_MOST) {
-		error = webgpu_run_send(run);
 		if (error != 0)
 			return error;
 	}

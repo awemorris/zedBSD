@@ -10,11 +10,11 @@
  * checked against what the GPU binds before any is made, and the descriptor
  * sets of the bind groups.
  *
- * A bind group remembers the sets made with it, by the shape and by the ids of
- * the lower groups the set looks into, so that the same combination is bound
- * again without making or writing anything.  It remembers eight; the oldest
- * goes to the retire queue.  A set is written once, when it is made, and is
- * never rewritten while it may be bound.
+ * A bind group remembers the sets made with it, by the shape, by the set
+ * number and by the ids of the lower groups the set looks into, so that the
+ * same combination is bound again without making or writing anything.  It
+ * remembers eight; the oldest goes to the retire queue.  A set is written
+ * once, when it is made, and is never rewritten while it may be bound.
  *
  * The sets come from pools of 64 that count what they have left, so that a
  * pool is never asked for more than it was made with.
@@ -74,6 +74,7 @@ struct run_set {
 	struct run_set *next;		/* among those waiting */
 	uint64_t form;
 	uint64_t others[WEBGPU_FORM_SETS - 1U];	/* the ids of the lower groups the set looks into, else 0 */
+	uint32_t number;		/* which set of the shape it is */
 	VkDescriptorSet set;
 	struct run_pool *pool;
 	uint32_t counts[RUN_TYPES];	/* what it took from the pool */
@@ -258,7 +259,7 @@ webgpu_run_set(
 	/* The same combination was made before. */
 	for (index = 0U; index < kept->count; index++) {
 		record = kept->sets[index];
-		if (record->form != form->id)
+		if (record->form != form->id || record->number != set)
 			continue;
 		differs = memcmp(record->others, others, sizeof(others));
 		if (differs != 0)
@@ -281,6 +282,7 @@ webgpu_run_set(
 	if (record == NULL)
 		return ENOMEM;
 	record->form = form->id;
+	record->number = set;
 	memcpy(record->others, others, sizeof(others));
 	memcpy(record->counts, native->counts[set], sizeof(record->counts));
 	error = run_set_take(run, native->sets[set], record);
