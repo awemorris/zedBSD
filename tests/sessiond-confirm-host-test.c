@@ -101,6 +101,7 @@ static void test_unlock_alongside(void);
 static void test_recent_unchanged(void);
 static void test_no_password(void);
 static void test_refusals(void);
+static void test_tries_kept(void);
 
 /* sessiond's own (main.c), for the test. */
 long long
@@ -166,7 +167,7 @@ main(void)
 	static void (*const scenarios[])(void) = {
 		test_change, test_recent, test_origins, test_again, test_pin_off, test_bad_lines, test_secret_lines,
 		test_busy_and_locked, test_cancel, test_running, test_cancel_collecting, test_delay_busy, test_expiry,
-		test_unlock_alongside, test_recent_unchanged, test_no_password, test_refusals,
+		test_unlock_alongside, test_recent_unchanged, test_no_password, test_refusals, test_tries_kept,
 	};
 	struct passwd *found;
 	unsigned index;
@@ -1093,5 +1094,34 @@ test_refusals(void)
 	file_put(TEST_STYLES_PATH, "FAIL");
 	say(&stage, "CHANGE - pin", 0, 1);
 	expect_line(&stage, "CHANGE FAIL internal");
+	expect_clean(&stage);
+}
+
+/* 18: a new PIN set after a recent sign-in is no check of its own: the PIN's wrong tries stay. */
+static void
+test_tries_kept(void)
+{
+	static struct test_stage stage;
+	char line[SESSIOND_LINE_MAX];
+	int got;
+
+	stage_open(&stage);
+	unlock(&stage);
+
+	/* A wrong PIN at the screen is counted. */
+	snprintf(line, sizeof(line), "UNLOCK pin");
+	check(sessiond_exchange_line(&stage.session, line) == 1, "UNLOCK taken");
+	snprintf(line, sizeof(line), "wrong");
+	check(sessiond_exchange_line(&stage.session, line) == 1, "UNLOCK's secret taken");
+	got = channel_line(&stage, &stage.unlocks, line, sizeof(line), TEST_WAIT_MS);
+	check(got && strncmp(line, "FAIL", 4U) == 0, "a wrong PIN is refused");
+	check(stage.session.count != NULL && stage.session.count->pin_wrong == 1U, "the wrong try is counted");
+
+	/* The change needs no confirmation after the sign-in, so it clears no count. */
+	say(&stage, "CHANGE - pin", 0, 1);
+	expect_need(&stage, "pin");
+	give_pin(&stage, "918273");
+	expect_line(&stage, "CHANGE OK");
+	check(stage.session.count != NULL && stage.session.count->pin_wrong == 1U, "the new PIN clears no count");
 	expect_clean(&stage);
 }
