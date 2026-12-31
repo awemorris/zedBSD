@@ -3129,6 +3129,7 @@ test_single_failures(void)
 	struct rf_info info;
 	unsigned char *bytes;
 	size_t size;
+	int64_t until;
 	unsigned which;
 	int descriptor;
 	int error;
@@ -3148,6 +3149,10 @@ test_single_failures(void)
 		spy.server = world.server;
 		(void)pthread_mutex_unlock(&spy.lock);
 		content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+		/* The failure comes before the fsync below: one asked earlier is answered by it and nothing asks again. */
+		until = now_ms() + LONG_MS;
+		while (cases[which].mode != SPY_PASS && spy_failed() == 0U && now_ms() < until)
+			pause_ms(2);
 		pause_ms(600);
 
 		/* What is left blocked is asked for once more. */
