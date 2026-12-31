@@ -119,6 +119,10 @@ webgl_buffer_run(
 		break;
 	case WEBGL_OP_DELETE_BUFFER:
 		webgl_delete_buffer(context, argument[0].object);
+
+		/* What is left of it, if something keeps it, is what the heap is told of. */
+		if (argument[0].object != NULL)
+			bind_webgl_weigh(call->realm->heap, argument[0].object, (size_t)webgl_object_bytes(argument[0].object));
 		break;
 	case WEBGL_OP_DISABLE_ARRAY:
 		webgl_disable_vertex_attrib_array(context, argument[0].number);
@@ -246,9 +250,9 @@ webgl_data_give(
 }
 
 /*
- * Tells the heap the size the bound buffer's store has after bufferData, the
- * old one when the layer refused the call.  The queries of a bound buffer
- * record no error.
+ * Tells the heap the bytes the bound buffer takes after bufferData, the old
+ * ones when the layer refused the call.  The query of a binding records no
+ * error.
  */
 static void
 webgl_data_weigh(
@@ -274,11 +278,8 @@ webgl_data_weigh(
 		return;
 	object = value.as.object;
 
-	/* Its store's size. */
-	webgl_get_buffer_parameter(call->context, target, GL_BUFFER_SIZE, &value);
-	if (value.kind != WEBGL_VALUE_INT)
-		return;
-	bind_webgl_weigh(call->realm->heap, object, (size_t)value.as.integers[0]);
+	/* What it takes: the store and the layer's copy of an element array. */
+	bind_webgl_weigh(call->realm->heap, object, (size_t)webgl_object_bytes(object));
 }
 
 /* vertexAttrib1f to vertexAttrib4f: the numbers given one by one. */
