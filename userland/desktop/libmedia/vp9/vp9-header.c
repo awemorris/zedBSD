@@ -117,6 +117,7 @@ media_vp9_split(
 	size_t i;
 	size_t j;
 
+	/* No frame is listed yet. */
 	*count = 0U;
 
 	/* An empty packet has no frame. */
@@ -162,6 +163,8 @@ media_vp9_split(
 			pieces[*count].size = length;
 			(*count)++;
 		}
+
+		/* The next frame follows this one. */
 		offset += length;
 	}
 
@@ -187,6 +190,7 @@ media_vp9_header_read(
 	size_t header_bytes;
 	int error;
 
+	/* A field the header does not carry stays 0. */
 	memset(frame, 0, sizeof(*frame));
 
 	/* An empty frame has no header. */
@@ -214,6 +218,7 @@ media_vp9_header_read(
 	if (error != 0)
 		return error;
 
+	/* Decides whether the earlier frame's motion vectors may be used. */
 	vp9_previous_motion(stream, frame);
 
 	/* Succeeded: the frame's arguments are complete. */
@@ -278,11 +283,15 @@ vp9_read_uncompressed(
 		frame->refresh_context = 0;
 		frame->parallel = 1;
 	}
+
+	/* Reads which context of probabilities the frame uses. */
 	frame->context = vcodec_bitreader_u(bits, 2U);
 
 	/* A frame that depends on no earlier one starts from the default values. */
 	if (frame->key != 0 || frame->intra_only != 0 || frame->error_resilient != 0)
 		frame->independent = 1;
+
+	/* Sets what the frame's updates change. */
 	vp9_setup_values(stream, frame);
 
 	/* Reads the loop filter, the quantizers, the segmentation and the tile layout. */
@@ -292,6 +301,8 @@ vp9_read_uncompressed(
 	error = vp9_read_tile_info(bits, frame);
 	if (error != 0)
 		return error;
+
+	/* Reads the compressed header's size. */
 	frame->compressed_size = vcodec_bitreader_u(bits, 16U);
 
 	/* Refuses a header the frame's bytes cannot hold. */
@@ -324,9 +335,13 @@ vp9_read_frame_type(
 		error = vp9_read_sync_code(bits);
 		if (error != 0)
 			return error;
+
+		/* Reads the format of the stream. */
 		error = vp9_read_color_config(bits, frame);
 		if (error != 0)
 			return error;
+
+		/* Reads the frame's size and the size to show it at. */
 		vp9_read_frame_size(bits, frame);
 		vp9_read_render_size(bits, frame);
 		frame->refresh = (1U << MEDIA_VP9_SLOTS) - 1U;
@@ -338,6 +353,8 @@ vp9_read_frame_type(
 	/* Only a hidden frame may be intra-only, and an error resilient one resets no context. */
 	if (frame->show == 0)
 		frame->intra_only = (int)vcodec_bitreader_u1(bits);
+
+	/* Reads which contexts to reset, unless the frame is error resilient. */
 	if (frame->error_resilient == 0)
 		frame->reset_context = vcodec_bitreader_u(bits, 2U);
 
@@ -355,6 +372,8 @@ vp9_read_frame_type(
 	error = vp9_read_sync_code(bits);
 	if (error != 0)
 		return error;
+
+	/* Profile 0 codes no format here. */
 	if (frame->profile > 0U) {
 		error = vp9_read_color_config(bits, frame);
 		if (error != 0)
@@ -365,6 +384,8 @@ vp9_read_frame_type(
 		frame->subsampling_y = 1U;
 		frame->bit_depth = 8U;
 	}
+
+	/* Reads which slots take the frame, and its size. */
 	frame->refresh = vcodec_bitreader_u(bits, 8U);
 	vp9_read_frame_size(bits, frame);
 	vp9_read_render_size(bits, frame);
@@ -390,6 +411,8 @@ vp9_read_inter(
 		frame->reference[i] = vcodec_bitreader_u(bits, 3U);
 		frame->sign_bias[i + 1U] = vcodec_bitreader_u1(bits);
 	}
+
+	/* The slot numbers must have been read from the frame. */
 	if (bits->error != 0)
 		return EINVAL;
 
@@ -404,6 +427,8 @@ vp9_read_inter(
 		frame->reference_width[i] = stream->slots[slot].width;
 		frame->reference_height[i] = stream->slots[slot].height;
 	}
+
+	/* The format is that of the last key or intra-only frame. */
 	frame->bit_depth = stream->bit_depth;
 	frame->subsampling_x = stream->subsampling_x;
 	frame->subsampling_y = stream->subsampling_y;
@@ -414,6 +439,8 @@ vp9_read_inter(
 	vp9_read_frame_size_with_refs(bits, frame);
 	if (bits->error != 0)
 		return EINVAL;
+
+	/* Checks the size and format against the references. */
 	error = media_vp9_references_check(stream, frame);
 	if (error != 0)
 		return error;
@@ -471,12 +498,16 @@ vp9_read_color_config(
 	odd_profile = 0;
 	if ((frame->profile & 1U) != 0U)
 		odd_profile = 1;
+
+	/* Reads the color space. */
 	frame->color_space = vcodec_bitreader_u(bits, 3U);
 
 	/* RGB is full range and 4:4:4, which only profiles 1 and 3 have. */
 	if (frame->color_space == VP9_COLOR_RGB) {
 		if (odd_profile == 0)
 			return EINVAL;
+
+		/* RGB takes the whole range, and a reserved bit that must be 0. */
 		frame->full_range = 1;
 		reserved = vcodec_bitreader_u1(bits);
 		if (reserved != 0U)
@@ -495,6 +526,8 @@ vp9_read_color_config(
 		/* Succeeded. */
 		return 0;
 	}
+
+	/* Reads the subsampling and a reserved bit that must be 0. */
 	frame->subsampling_x = vcodec_bitreader_u1(bits);
 	frame->subsampling_y = vcodec_bitreader_u1(bits);
 	reserved = vcodec_bitreader_u1(bits);
@@ -514,6 +547,7 @@ vp9_read_frame_size(
 	uint32_t width;
 	uint32_t height;
 
+	/* Reads the width and height, each coded as one less. */
 	width = vcodec_bitreader_u(bits, 16U);
 	height = vcodec_bitreader_u(bits, 16U);
 	frame->width = width + 1U;
@@ -530,6 +564,7 @@ vp9_read_render_size(
 	uint32_t width;
 	uint32_t height;
 
+	/* Takes the frame's own size unless another one is coded. */
 	differs = vcodec_bitreader_u1(bits);
 	frame->render_width = frame->width;
 	frame->render_height = frame->height;
@@ -566,6 +601,8 @@ vp9_read_frame_size_with_refs(
 	/* Without one the size is coded. */
 	if (found == 0U)
 		vp9_read_frame_size(bits, frame);
+
+	/* Reads the size to show the frame at. */
 	vp9_read_render_size(bits, frame);
 }
 
@@ -578,6 +615,7 @@ vp9_read_interpolation_filter(
 	uint32_t switchable;
 	uint32_t literal;
 
+	/* Reads whether the filter is chosen block by block. */
 	switchable = vcodec_bitreader_u1(bits);
 
 	/* Switchable is chosen block by block; otherwise the frame names one. */
@@ -629,6 +667,8 @@ vp9_read_loop_filter(
 	frame->loop_delta = (int)vcodec_bitreader_u1(bits);
 	if (frame->loop_delta == 0)
 		return;
+
+	/* Reads whether any delta changes in this frame. */
 	frame->loop_update = (int)vcodec_bitreader_u1(bits);
 	if (frame->loop_update == 0)
 		return;
@@ -679,6 +719,7 @@ vp9_read_delta_q(
 	uint32_t coded;
 	int delta;
 
+	/* Reads the delta when the bit says it is coded. */
 	coded = vcodec_bitreader_u1(bits);
 	delta = 0;
 	if (coded != 0U)
@@ -704,6 +745,8 @@ vp9_read_segmentation(
 	/* The probabilities that are not coded are 255. */
 	for (i = 0U; i < MEDIA_VP9_TREE_PROBS; i++)
 		frame->segment_tree[i] = VP9_PROB_UNCODED;
+
+	/* The prediction probabilities too. */
 	for (i = 0U; i < MEDIA_VP9_PREDICTION_PROBS; i++)
 		frame->segment_prediction[i] = VP9_PROB_UNCODED;
 
@@ -721,6 +764,8 @@ vp9_read_segmentation(
 	if (frame->segment_update_map != 0) {
 		for (i = 0U; i < MEDIA_VP9_TREE_PROBS; i++)
 			frame->segment_tree[i] = vp9_read_prob(bits);
+
+		/* Reads whether the map is coded against the earlier one's. */
 		frame->segment_temporal = (int)vcodec_bitreader_u1(bits);
 		if (frame->segment_temporal != 0) {
 			for (i = 0U; i < MEDIA_VP9_PREDICTION_PROBS; i++)
@@ -750,6 +795,8 @@ vp9_read_segmentation(
 						value = -value;
 				}
 			}
+
+			/* Keeps the feature's value. */
 			frame->segment_value[i][j] = (int16_t)value;
 		}
 	}
@@ -763,6 +810,7 @@ vp9_read_prob(
 	uint32_t coded;
 	unsigned probability;
 
+	/* Reads the probability when the bit says it is coded. */
 	coded = vcodec_bitreader_u1(bits);
 	probability = VP9_PROB_UNCODED;
 	if (coded != 0U)
@@ -782,6 +830,7 @@ vp9_read_signed(
 	uint32_t negative;
 	int value;
 
+	/* Reads the magnitude, then the sign bit that negates it. */
 	magnitude = vcodec_bitreader_u(bits, count);
 	negative = vcodec_bitreader_u1(bits);
 	value = (int)magnitude;
@@ -808,9 +857,13 @@ vp9_read_tile_info(
 	minimum = 0U;
 	while ((VP9_TILE_WIDTH_MAX << minimum) < superblocks)
 		minimum++;
+
+	/* Finds the most columns that leave each tile wide enough. */
 	maximum = 1U;
 	while ((superblocks >> maximum) >= VP9_TILE_WIDTH_MIN)
 		maximum++;
+
+	/* The loop went one past the most. */
 	maximum--;
 
 	/* Each 1 bit doubles the number of columns, up to the maximum. */
@@ -819,6 +872,8 @@ vp9_read_tile_info(
 		more = vcodec_bitreader_u1(bits);
 		if (more == 0U)
 			break;
+
+		/* One more doubling. */
 		frame->tile_columns_log2++;
 	}
 
@@ -861,6 +916,8 @@ vp9_find_tiles(
 		if (i + 1U < count) {
 			if (size - offset < VP9_TILE_SIZE_BYTES)
 				return EINVAL;
+
+			/* Reads the tile's size before its data. */
 			length = ((size_t)data[offset] << 24) | ((size_t)data[offset + 1U] << 16) | ((size_t)data[offset + 2U] << 8) | (size_t)data[offset + 3U];
 			offset += VP9_TILE_SIZE_BYTES;
 		} else {
@@ -870,6 +927,8 @@ vp9_find_tiles(
 		/* A tile has at least one byte and ends inside the frame. */
 		if (length == 0U || length > size - offset)
 			return EINVAL;
+
+		/* Keeps where the tile's data lies. */
 		frame->tile_offset[i] = offset;
 		frame->tile_size[i] = length;
 		offset += length;
