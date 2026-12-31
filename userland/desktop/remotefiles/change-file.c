@@ -400,10 +400,10 @@ rf_change_resize_file(
 
 	/*
 	 * What was cut off the server no longer has; the head of the unit it is in
-	 * it still has, unless all is sent again.
+	 * it still has.
 	 */
 	rf_change_forget_beyond(change, size);
-	if (known != 0 && change->resend == 0 && unit < change->unit_count)
+	if (known != 0 && unit < change->unit_count)
 		change->units[unit] = head;
 	change->size_low = size;
 	change->size_high = size;

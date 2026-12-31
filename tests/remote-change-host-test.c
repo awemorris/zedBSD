@@ -9213,6 +9213,21 @@ test_cut_unflushed(void)
 		scene_done(&scene, names[which]);
 		scene_close(&scene);
 	}
+
+	/* A growth with a flush owed: what it wrote of the unit the end was in is kept as what is there. */
+	scene_open(&scene, 4U * UNIT - 100U);
+	scene_cut(SPY_FLUSH, 1, SPY_CUT_BEFORE);
+	scene_first(&scene, 41832U, 2, 1);
+	CHECK(scene_offline(&scene));
+	CHECK(scene_over(&scene, 297389U, 3));
+	scene_cut(SPY_WRITE, 3, SPY_CUT_BEFORE);
+	scene_back(&scene);
+	CHECK(scene_offline(&scene));
+	CHECK(scene_over(&scene, 2299U, 4));
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	scene_back(&scene);
+	scene_done(&scene, "grown with a flush owed, cut, then saved shorter");
+	scene_close(&scene);
 	printf("cut with a flush owed: the new save arrives\n");
 }
 

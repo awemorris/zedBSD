@@ -710,16 +710,16 @@ change_send_edge(
 	start = unit * RF_UNIT;
 
 	/*
-	 * The head, before anything of this round is written.  While all is sent
-	 * again the head is not counted as the server's: the whole unit is sent
-	 * by the units after.
+	 * The head, before anything of this round is written.  The table keeps what
+	 * the server has of the unit also while all is sent again: it is what the
+	 * marks keep as what was there.
 	 */
 	error = rf_change_read_head(sender, change, *offset, &known);
 	if (error != 0)
 		return error;
 	if (unit < change->unit_count) {
 		change->units[unit].length = 0;
-		if (known != 0 && change->resend == 0)
+		if (known != 0)
 			rf_unit_hash_take(sender->buffer, (size_t)(*offset - start), &change->units[unit]);
 	}
 
@@ -743,7 +743,7 @@ change_send_edge(
 		error = change_write_bytes(sender, change, *offset, sender->buffer + at, length, end, unit, 1U, &batch);
 		if (unit < change->unit_count) {
 			change->units[unit].length = 0;
-			if (error == 0 && known != 0 && change->resend == 0)
+			if (error == 0 && known != 0)
 				change->units[unit] = batch;
 		}
 		if (error != 0)
