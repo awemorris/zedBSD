@@ -8,10 +8,11 @@
 /*
  * A reusable in-memory storage backend for host tests of storage/queue.c and
  * higher storage layers.  It simulates slow writes, gated execution, single
- * and burst failures, probabilistic failure rates, and abrupt power loss
- * after N mutations, also with only a part of the changes that no directory
- * flush covered, while keeping the resulting store inspectable after the
- * queue closes.
+ * and burst failures, probabilistic failure rates, a change that is placed
+ * yet reported as failed, reads that fail, lie or return damaged bytes, and
+ * abrupt power loss after N mutations, also with only a part of the changes
+ * that no directory flush covered, while keeping the resulting store
+ * inspectable after the queue closes.
  */
 
 #ifndef BROWSER_STORAGE_CRASH_H
@@ -75,6 +76,36 @@ void wb_crash_store_fail_always(struct wb_crash_store *store, int error_code);
 
 /* Fails every read with error_code when nonzero (0 disables). */
 void wb_crash_store_fail_reads(struct wb_crash_store *store, int error_code);
+
+/*
+ * The mutation attempt number call (0-based, as fail_at counts), a write or a
+ * remove, is carried out, as a change no directory flush covered yet, and reported as failed
+ * with error_code (0 disables): a rename that was done and whose flush was
+ * not.  It is not counted as completed.
+ */
+void wb_crash_store_fail_placed(struct wb_crash_store *store, size_t call, int error_code);
+
+/*
+ * The next times reads of key (any space; times 0 for every read from now)
+ * go wrong: ENOENT answers that the record is absent, EINVAL answers the
+ * record with its last byte changed, any other error_code fails the read with
+ * it.  A later call for the same key replaces the earlier one.  Returns 0,
+ * EINVAL, or ENOSPC when too many keys have a fault.
+ */
+int wb_crash_store_read_fault(struct wb_crash_store *store, const char *key, int error_code, size_t times);
+
+/* Forgets every read fault. */
+void wb_crash_store_read_faults_clear(struct wb_crash_store *store);
+
+/*
+ * Puts a record directly, as if it had been written and flushed: nothing is
+ * counted or logged, and changes of the key noted as unflushed are forgotten.
+ * Returns 0, EINVAL or ENOMEM.
+ */
+int wb_crash_store_put(struct wb_crash_store *store, unsigned space, const char *key, const void *bytes, size_t length);
+
+/* Takes a record out directly, as wb_crash_store_put puts one; a missing one is not an error. */
+void wb_crash_store_take(struct wb_crash_store *store, unsigned space, const char *key);
 
 /*
  * Simulates power loss at the stop_call-th mutation attempt (0-based):

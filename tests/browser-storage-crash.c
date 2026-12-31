@@ -30,6 +30,9 @@
 /* Maximum number of calls kept in the execution log when logging is enabled. */
 #define CRASH_LOG_CAPACITY	8192U
 
+/* The most keys that can have a read fault at once. */
+#define CRASH_FAULTS		128U
+
 /*
  * One stored record in a bucket chain of struct wb_crash_store.
  */
@@ -66,6 +69,17 @@ struct crash_change {
 };
 
 /*
+ * One key whose reads go wrong: how (error) and how many reads are left
+ * (forever when times_forever).  A slot of an empty key is free.
+ */
+struct crash_fault {
+	char key[BROWSER_STORAGE_KEY_MAX + 1];
+	int error;
+	size_t times;
+	int times_forever;
+};
+
+/*
  * State of a reusable fault-injecting storage backend.
  */
 struct wb_crash_store {
@@ -92,6 +106,9 @@ struct wb_crash_store {
 	int fail_rate_error;
 	int fail_always_error;
 	int fail_read_error;
+	size_t placed_call;
+	int placed_error;
+	struct crash_fault faults[CRASH_FAULTS];
 	int stop_enabled;
 	size_t stop_at;
 	int stopped;
@@ -132,14 +149,16 @@ static unsigned crash_hash(unsigned space, const char *key);
 static struct crash_record *crash_find_locked(struct wb_crash_store *store, unsigned space, const char *key, struct crash_record ***prev_out);
 static int crash_set_locked(struct wb_crash_store *store, unsigned space, const char *key, int present, const unsigned char *bytes, size_t length);
 static int crash_note_locked(struct wb_crash_store *store, unsigned space, const char *key, int present, const unsigned char *bytes, size_t length);
-static int crash_apply_change_locked(struct wb_crash_store *store, unsigned space, const char *key, int present, const unsigned char *bytes, size_t length);
+static int crash_apply_change_locked(struct wb_crash_store *store, unsigned space, const char *key, int present, const unsigned char *bytes, size_t length, int unflushed);
+static void crash_forget_changes_locked(struct wb_crash_store *store, unsigned space, const char *key);
+static int crash_take_fault_locked(struct wb_crash_store *store, const char *key);
 static void crash_flush_locked(struct wb_crash_store *store, unsigned space);
 static void crash_cut_locked(struct wb_crash_store *store);
 static void crash_drop_changes_locked(struct wb_crash_store *store);
 static void crash_enter(struct wb_crash_store *store, char kind, unsigned space, const char *key, unsigned *delay_out);
 static void crash_leave(struct wb_crash_store *store);
 static void crash_sleep_us(unsigned delay_us);
-static int crash_should_fail_locked(struct wb_crash_store *store, int count_rate, int *stopped_out);
+static int crash_should_fail_locked(struct wb_crash_store *store, int count_rate, int *stopped_out, int *placed_out);
 static uint64_t crash_next_rand(uint64_t *state);
 static void crash_deadline_from_ms(unsigned timeout_ms, struct timespec *deadline);
 
@@ -257,6 +276,9 @@ wb_crash_store_reset_controls(
 	store->fail_rate_error = 0;
 	store->fail_always_error = 0;
 	store->fail_read_error = 0;
+	store->placed_call = 0;
+	store->placed_error = 0;
+	memset(store->faults, 0, sizeof(store->faults));
 	store->stop_enabled = 0;
 	store->stop_at = 0;
 	store->stopped = 0;
@@ -447,6 +469,153 @@ wb_crash_store_fail_reads(
 	pthread_mutex_lock(&store->lock);
 
 	store->fail_read_error = error_code;
+
+	pthread_mutex_unlock(&store->lock);
+}
+
+/*
+ * Configures the mutation attempt that is placed yet reported as failed.
+ */
+void
+wb_crash_store_fail_placed(
+	struct wb_crash_store *store,
+	size_t call,
+	int error_code)
+{
+	/* Records the attempt and its error under the lock. */
+	pthread_mutex_lock(&store->lock);
+
+	store->placed_call = call;
+	store->placed_error = error_code;
+
+	pthread_mutex_unlock(&store->lock);
+}
+
+/*
+ * Gives the reads of a key a fault.
+ */
+int
+wb_crash_store_read_fault(
+	struct wb_crash_store *store,
+	const char *key,
+	int error_code,
+	size_t times)
+{
+	struct crash_fault *fault;
+	struct crash_fault *slot;
+	size_t key_length;
+	unsigned index;
+	int difference;
+
+	/* Refuses a fault without a key or an error. */
+	if (key == NULL)
+		return EINVAL;
+	if (error_code == 0)
+		return EINVAL;
+	key_length = strlen(key);
+	if (key_length == 0 || key_length > BROWSER_STORAGE_KEY_MAX)
+		return EINVAL;
+
+	/* Finds the slot of the key, or else the first free one. */
+	pthread_mutex_lock(&store->lock);
+
+	slot = NULL;
+	for (index = 0; index < CRASH_FAULTS; index++) {
+		fault = &store->faults[index];
+		if (fault->key[0] == '\0') {
+			if (slot == NULL)
+				slot = fault;
+			continue;
+		}
+		difference = strcmp(fault->key, key);
+		if (difference == 0) {
+			slot = fault;
+			break;
+		}
+	}
+	if (slot == NULL) {
+		pthread_mutex_unlock(&store->lock);
+		return ENOSPC;
+	}
+
+	/* Fills the slot. */
+	memcpy(slot->key, key, key_length + 1U);
+	slot->error = error_code;
+	slot->times = times;
+	slot->times_forever = 0;
+	if (times == 0)
+		slot->times_forever = 1;
+
+	pthread_mutex_unlock(&store->lock);
+
+	/* Succeeded: the fault is set. */
+	return 0;
+}
+
+/*
+ * Forgets every read fault.
+ */
+void
+wb_crash_store_read_faults_clear(
+	struct wb_crash_store *store)
+{
+	/* Frees every slot under the lock. */
+	pthread_mutex_lock(&store->lock);
+
+	memset(store->faults, 0, sizeof(store->faults));
+
+	pthread_mutex_unlock(&store->lock);
+}
+
+/*
+ * Puts a record directly, as a flushed one.
+ */
+int
+wb_crash_store_put(
+	struct wb_crash_store *store,
+	unsigned space,
+	const char *key,
+	const void *bytes,
+	size_t length)
+{
+	int error;
+
+	/* Refuses a record without a key or its bytes. */
+	if (key == NULL)
+		return EINVAL;
+	if (bytes == NULL && length > 0)
+		return EINVAL;
+
+	/* Stores it and forgets what was noted of the key. */
+	pthread_mutex_lock(&store->lock);
+
+	crash_forget_changes_locked(store, space, key);
+	error = crash_set_locked(store, space, key, 1, bytes, length);
+
+	pthread_mutex_unlock(&store->lock);
+
+	/* Reports why it could not be stored. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the record is stored. */
+	return 0;
+}
+
+/*
+ * Takes a record out directly.
+ */
+void
+wb_crash_store_take(
+	struct wb_crash_store *store,
+	unsigned space,
+	const char *key)
+{
+	/* Removes it and forgets what was noted of the key. */
+	pthread_mutex_lock(&store->lock);
+
+	crash_forget_changes_locked(store, space, key);
+	(void)crash_set_locked(store, space, key, 0, NULL, 0);
 
 	pthread_mutex_unlock(&store->lock);
 }
@@ -1062,7 +1231,10 @@ crash_note_locked(
 	return 0;
 }
 
-/* Applies a successful change: noted as unflushed, or flushed with all of its space. */
+/*
+ * Applies a change: noted as unflushed, or flushed with all of its space; with
+ * unflushed, noted even where a write would flush.
+ */
 static int
 crash_apply_change_locked(
 	struct wb_crash_store *store,
@@ -1070,7 +1242,8 @@ crash_apply_change_locked(
 	const char *key,
 	int present,
 	const unsigned char *bytes,
-	size_t length)
+	size_t length,
+	int unflushed)
 {
 	int flushes;
 	int error;
@@ -1079,6 +1252,8 @@ crash_apply_change_locked(
 	flushes = 0;
 	if (present != 0 && space < 32U && (store->flushed_spaces & (1U << space)) != 0)
 		flushes = 1;
+	if (unflushed != 0)
+		flushes = 0;
 
 	/* Notes a change the power cut may still lose. */
 	if (store->cut_enabled != 0 && store->cut_done == 0 && flushes == 0) {
@@ -1118,6 +1293,65 @@ crash_flush_locked(
 		store->changes[kept++] = store->changes[index];
 	}
 	store->change_count = kept;
+}
+
+/* Forgets the noted changes of one record; the lock is held. */
+static void
+crash_forget_changes_locked(
+	struct wb_crash_store *store,
+	unsigned space,
+	const char *key)
+{
+	size_t index;
+	size_t kept;
+	int difference;
+
+	/* Keeps every other change in its order. */
+	kept = 0;
+	for (index = 0; index < store->change_count; index++) {
+		difference = strcmp(store->changes[index].key, key);
+		if (store->changes[index].space == space && difference == 0) {
+			free(store->changes[index].before);
+			free(store->changes[index].after);
+			continue;
+		}
+		store->changes[kept++] = store->changes[index];
+	}
+	store->change_count = kept;
+}
+
+/* Gives the error the next read of key meets, 0 for none, and counts it; the lock is held. */
+static int
+crash_take_fault_locked(
+	struct wb_crash_store *store,
+	const char *key)
+{
+	struct crash_fault *fault;
+	unsigned index;
+	int difference;
+	int error;
+
+	/* Finds the fault of the key. */
+	for (index = 0; index < CRASH_FAULTS; index++) {
+		fault = &store->faults[index];
+		if (fault->key[0] == '\0')
+			continue;
+		difference = strcmp(fault->key, key);
+		if (difference != 0)
+			continue;
+
+		/* A fault of a number of reads is used up by them. */
+		error = fault->error;
+		if (fault->times_forever == 0) {
+			fault->times--;
+			if (fault->times == 0)
+				fault->key[0] = '\0';
+		}
+		return error;
+	}
+
+	/* The key has no fault. */
+	return 0;
 }
 
 /* Cuts the power: each unflushed change is kept or lost as a whole. */
@@ -1283,13 +1517,15 @@ static int
 crash_should_fail_locked(
 	struct wb_crash_store *store,
 	int count_rate,
-	int *stopped_out)
+	int *stopped_out,
+	int *placed_out)
 {
 	size_t attempt;
 	uint64_t sample;
 
 	/* Assigns the 0-based attempt index. */
 	*stopped_out = 0;
+	*placed_out = 0;
 	attempt = store->mutation_attempts;
 	store->mutation_attempts++;
 
@@ -1299,6 +1535,13 @@ crash_should_fail_locked(
 		*stopped_out = 1;
 		pthread_cond_broadcast(&store->changed);
 		return 0;
+	}
+
+	/* Applies the change that is placed and still reported as failed. */
+	if (store->placed_error != 0 && attempt == store->placed_call) {
+		*placed_out = 1;
+		pthread_cond_broadcast(&store->changed);
+		return store->placed_error;
 	}
 
 	/* Applies persistent mutation failure when enabled. */
@@ -1344,6 +1587,9 @@ crash_read(
 	size_t length;
 	int read_error;
 	int present;
+	int fault_error;
+	int damaged;
+	int absent;
 	int error;
 
 	/* Marks entry and waits at any gate. */
@@ -1355,10 +1601,21 @@ crash_read(
 	pthread_mutex_lock(&store->lock);
 
 	read_error = store->fail_read_error;
+	damaged = 0;
+	absent = 0;
+	if (read_error == 0) {
+		fault_error = crash_take_fault_locked(store, key);
+		if (fault_error == ENOENT)
+			absent = 1;
+		else if (fault_error == EINVAL)
+			damaged = 1;
+		else
+			read_error = fault_error;
+	}
 	copy = NULL;
 	length = 0;
 	present = 0;
-	if (read_error == 0) {
+	if (read_error == 0 && absent == 0) {
 		record = crash_find_locked(store, space, key, NULL);
 		if (record != NULL) {
 			present = 1;
@@ -1372,6 +1629,8 @@ crash_read(
 			}
 		}
 	}
+	if (damaged != 0 && copy != NULL)
+		copy[length - 1U] ^= 1;
 
 	pthread_mutex_unlock(&store->lock);
 
@@ -1407,6 +1666,7 @@ crash_write(
 	unsigned char *copy;
 	unsigned delay_us;
 	int stopped;
+	int placed;
 	int error;
 
 	/* Marks entry and sleeps if a slow backend is simulated. */
@@ -1429,12 +1689,16 @@ crash_write(
 	/* Checks fault/crash injection and applies the write under the lock. */
 	pthread_mutex_lock(&store->lock);
 
-	error = crash_should_fail_locked(store, 1, &stopped);
+	error = crash_should_fail_locked(store, 1, &stopped, &placed);
 	if (stopped != 0 && store->cut_enabled != 0 && store->cut_done == 0) {
 		/* The change in flight may or may not reach the disk. */
 		error = crash_note_locked(store, space, key, 1, copy, length);
 		if (error == 0)
 			crash_cut_locked(store);
+	}
+	if (placed != 0) {
+		(void)crash_apply_change_locked(store, space, key, 1, copy, length, 1);
+		pthread_cond_broadcast(&store->changed);
 	}
 	if (error != 0 || stopped != 0) {
 		pthread_mutex_unlock(&store->lock);
@@ -1443,7 +1707,7 @@ crash_write(
 		return error;
 	}
 
-	error = crash_apply_change_locked(store, space, key, 1, copy, length);
+	error = crash_apply_change_locked(store, space, key, 1, copy, length, 0);
 	if (error != 0) {
 		pthread_mutex_unlock(&store->lock);
 		free(copy);
@@ -1471,6 +1735,7 @@ crash_remove(
 	struct wb_crash_store *store;
 	unsigned delay_us;
 	int stopped;
+	int placed;
 	int error;
 
 	/* Marks entry and sleeps if a slow backend is simulated. */
@@ -1482,12 +1747,16 @@ crash_remove(
 	/* Checks fault/crash injection and removes the record under the lock. */
 	pthread_mutex_lock(&store->lock);
 
-	error = crash_should_fail_locked(store, 1, &stopped);
+	error = crash_should_fail_locked(store, 1, &stopped, &placed);
 	if (stopped != 0 && store->cut_enabled != 0 && store->cut_done == 0) {
 		/* The removal in flight may or may not reach the disk. */
 		error = crash_note_locked(store, space, key, 0, NULL, 0);
 		if (error == 0)
 			crash_cut_locked(store);
+	}
+	if (placed != 0) {
+		(void)crash_apply_change_locked(store, space, key, 0, NULL, 0, 1);
+		pthread_cond_broadcast(&store->changed);
 	}
 	if (error != 0 || stopped != 0) {
 		pthread_mutex_unlock(&store->lock);
@@ -1495,7 +1764,7 @@ crash_remove(
 		return error;
 	}
 
-	error = crash_apply_change_locked(store, space, key, 0, NULL, 0);
+	error = crash_apply_change_locked(store, space, key, 0, NULL, 0, 0);
 	if (error != 0) {
 		pthread_mutex_unlock(&store->lock);
 		crash_leave(store);
@@ -1596,6 +1865,7 @@ crash_clear(
 	unsigned delay_us;
 	unsigned bucket;
 	int stopped;
+	int placed;
 	int error;
 
 	/* Marks entry and sleeps if a slow backend is simulated. */
@@ -1607,7 +1877,7 @@ crash_clear(
 	/* Checks fault/crash injection and unlinks matching records under the lock. */
 	pthread_mutex_lock(&store->lock);
 
-	error = crash_should_fail_locked(store, 0, &stopped);
+	error = crash_should_fail_locked(store, 0, &stopped, &placed);
 	if (error != 0 || stopped != 0) {
 		pthread_mutex_unlock(&store->lock);
 		crash_leave(store);
