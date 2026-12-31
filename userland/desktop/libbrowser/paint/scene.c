@@ -151,7 +151,10 @@ static struct scene_image *scene_slot(struct scene_image *table, size_t capacity
 static void scene_put(struct paint_scene *scene);
 static void scene_holds_release(struct wb_vector *holds);
 static size_t scene_item_drawn(const struct paint_list *list, size_t index);
-static int scene_group_grown(const struct paint_list *list, size_t start, const struct paint_item *whole);
+static void scene_item_placed(const struct paint_list *list, struct paint_item *item, layout_unit scroll_y);
+static uint32_t scene_pin_loose(const struct paint_list *list, uint32_t pin, layout_unit scroll_y, layout_unit painted_scroll);
+static size_t scene_pin_pass(const struct paint_list *list, size_t index, uint32_t pin, size_t *passed);
+static int scene_group_grown(const struct paint_list *list, size_t start, const struct paint_item *group, const struct paint_item *whole);
 static int scene_item_repainted(const struct paint_scene *scene, size_t index);
 
 /*
@@ -1260,24 +1263,35 @@ paint_spans_hold(
 /*
  * Names the first thing a scene made again differs in from the page painted
  * whole, the item's index in the scene's list in *at (SIZE_MAX: not an
- * item), or NULL when they draw the same.  Items that draw nothing are
- * passed over on both sides.  *grown counts the groups let through with a
- * larger rectangle than the whole painting gives them: the maps given again
+ * item), or NULL when they draw the same at scroll_y.  Each item is compared
+ * where the drawing puts it at that scroll: one a pin holds is moved by what
+ * the pin moved since it was painted, so the two may be painted at different
+ * scrolls (the scene at painted_scroll).  Items that draw nothing are passed
+ * over on both sides, and so are those of a pin whose pixel edges may differ
+ * at a fraction of a pixel (scene_pin_loose), counted in *skipped from the
+ * scene's side.  *grown counts the groups let through with a larger
+ * rectangle than the whole painting gives them: the maps given again
  * (paint_list_remap) grow a group around a turned one and never shrink it.
  */
 const char *
 paint_scene_differs(
 	const struct paint_scene *scene,
 	const struct paint_list *whole,
+	layout_unit scroll_y,
+	layout_unit painted_scroll,
 	size_t *at,
-	size_t *grown)
+	size_t *grown,
+	size_t *skipped)
 {
 	const struct paint_item *items;
 	const struct paint_item *others;
 	struct paint_item item;
+	struct paint_item whole_item;
 	const char *name;
 	size_t index;
 	size_t other;
+	size_t passed;
+	uint32_t pin;
 	int larger;
 	int painted;
 	int holds;
@@ -1299,32 +1313,50 @@ paint_scene_differs(
 		if (index == scene->list.items.count && other == whole->items.count)
 			break;
 
+		/* A run of a pin whose pixel edges may differ at a fraction of a pixel is passed over on both sides. */
+		pin = 0;
+		if (index < scene->list.items.count)
+			pin = scene_pin_loose(&scene->list, items[index].pin, scroll_y, painted_scroll);
+		if (pin == 0 && other < whole->items.count)
+			pin = scene_pin_loose(&scene->list, others[other].pin, scroll_y, painted_scroll);
+		if (pin != 0) {
+			index = scene_pin_pass(&scene->list, index, pin, skipped);
+			passed = 0;
+			other = scene_pin_pass(whole, other, pin, &passed);
+			continue;
+		}
+
 		/* One side has items the other does not. */
 		*at = index;
 		if (index == scene->list.items.count || other == whole->items.count)
 			return "items.count";
 
+		/* The two where the drawing puts them at this scroll. */
+		item = items[index];
+		scene_item_placed(&scene->list, &item, scroll_y);
+		whole_item = others[other];
+		scene_item_placed(whole, &whole_item, scroll_y);
+
 		/*
 		 * A group grown around a turned one is compared with the whole painting's rectangle, but not in a run painted
 		 * again for this scene, which the maps are not given to.
 		 */
-		item = items[index];
-		larger = scene_group_grown(&scene->list, index, &others[other]);
+		larger = scene_group_grown(&scene->list, index, &item, &whole_item);
 		if (larger) {
 			painted = scene_item_repainted(scene, index);
 			if (painted)
 				larger = 0;
 		}
 		if (larger) {
-			item.x = others[other].x;
-			item.y = others[other].y;
-			item.width = others[other].width;
-			item.height = others[other].height;
+			item.x = whole_item.x;
+			item.y = whole_item.y;
+			item.width = whole_item.width;
+			item.height = whole_item.height;
 			(*grown)++;
 		}
 
 		/* The two items, the boxes they name too (both were painted of the page's tree). */
-		name = paint_items_differ(&item, &others[other], 1);
+		name = paint_items_differ(&item, &whole_item, 1);
 		if (name != NULL)
 			return name;
 		index++;
@@ -1363,23 +1395,114 @@ scene_item_drawn(
 }
 
 /*
- * Tells whether the group at start has a larger rectangle than the group of
- * the whole painting it stands for, around it, and holds a group a box
- * turns (whose map given again grows it).
+ * Moves a copy of an item of a list to where the drawing puts it at a scroll
+ * of the page: an item of a pin that moves stands further by what that pin
+ * moved since the item was painted.
+ */
+static void
+scene_item_placed(
+	const struct paint_list *list,
+	struct paint_item *item,
+	layout_unit scroll_y)
+{
+	const struct layout_pin *pin;
+	layout_unit shift;
+
+	/* The end of a clip or a group has no place. */
+	if (item->kind == PAINT_UNCLIP || item->kind == PAINT_GROUP_END)
+		return;
+
+	/* An item no pin moves stands where it was painted. */
+	if (item->pin == 0 || item->pin >= list->pin_count)
+		return;
+	pin = &list->pins[item->pin];
+	if (pin->kind == LAYOUT_PIN_NONE)
+		return;
+	shift = layout_pin_shift(pin, scroll_y) - pin->baked;
+	item->y += shift;
+	if (item->transformed)
+		item->map_y += shift;
+}
+
+/*
+ * Gives the pin back when the pixel edges of its items may differ between
+ * the items as painted at painted_scroll and moved to scroll_y and the items
+ * painted again at scroll_y, 0 when they may not: at a scroll of a fraction
+ * of a pixel, a box that moves by a fraction that the scroll makes up for
+ * may round its edges either way.  At a whole scroll none may.
+ */
+static uint32_t
+scene_pin_loose(
+	const struct paint_list *list,
+	uint32_t pin,
+	layout_unit scroll_y,
+	layout_unit painted_scroll)
+{
+	const struct layout_pin *own;
+	layout_unit moved;
+	layout_unit scrolled;
+
+	/* Only an item of a pin that moves. */
+	if (pin == 0 || pin >= list->pin_count)
+		return 0;
+	own = &list->pins[pin];
+	if (own->kind == LAYOUT_PIN_NONE)
+		return 0;
+
+	/* A fraction of a pixel on the way, and another between the pin's move and the scroll's. */
+	moved = layout_pin_shift(own, scroll_y) - own->baked;
+	scrolled = scroll_y - painted_scroll;
+	if (scroll_y % LAYOUT_UNIT == 0 || moved % LAYOUT_UNIT == 0)
+		return 0;
+	if ((moved - scrolled) % LAYOUT_UNIT != 0)
+		return 0;
+
+	/* Succeeded: the items of this pin are not told apart at this scroll. */
+	return pin;
+}
+
+/* Passes over the run of items of one pin from index on (the ones that draw nothing with them), counting those that draw in *passed. */
+static size_t
+scene_pin_pass(
+	const struct paint_list *list,
+	size_t index,
+	uint32_t pin,
+	size_t *passed)
+{
+	const struct paint_item *items;
+
+	/* Each drawn item while it is of the pin. */
+	items = list->items.items;
+	for (;;) {
+		index = scene_item_drawn(list, index);
+		if (index == list->items.count || items[index].pin != pin)
+			break;
+		index++;
+		(*passed)++;
+	}
+
+	/* Succeeded: the first item of another pin, or the end. */
+	return index;
+}
+
+/*
+ * Tells whether the group of a list that starts at start has a larger
+ * rectangle than the group of the whole painting it stands for, around it,
+ * and holds a group a box turns (whose map given again grows it).  group and
+ * whole are those two as the drawing places them.
  */
 static int
 scene_group_grown(
 	const struct paint_list *list,
 	size_t start,
+	const struct paint_item *group,
 	const struct paint_item *whole)
 {
-	const struct paint_item *group;
 	const struct paint_item *item;
 	size_t index;
 	size_t depth;
 
 	/* Two groups, the one of the list around the whole painting's and larger. */
-	group = wb_vector_at(&list->items, start);
 	if (group->kind != PAINT_GROUP || whole->kind != PAINT_GROUP)
 		return 0;
 	if (group->x == whole->x && group->y == whole->y && group->width == whole->width && group->height == whole->height)
