@@ -419,6 +419,9 @@ attach_controller(
 		goto fail;
 	device->irq_registered = 1;
 
+	/* Names the line for lsirq. */
+	kern_irq_name((int)device->config.irq, genet_interrupt, device, "genet");
+
 	/* Obtains a registry slot only after all hardware resources are ready. */
 	stage = "network allocation";
 	device->net = net_device_alloc();

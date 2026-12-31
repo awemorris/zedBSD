@@ -9,7 +9,7 @@
  * WebGL's layer under the JavaScript bindings: sessions, contexts, their
  * drawing buffers and the shared images that carry what they drew to the
  * page.  It draws with zedBSD's EGL and OpenGL ES, in a session of its own
- * for each origin and thread, so that a shader that loses one device leaves
+ * for each origin and agent, so that a shader that loses one device leaves
  * the page's renderer alone.
  *
  * The calls on a session and on its contexts are made by one thread at a time.
@@ -37,7 +37,7 @@
 struct gpu_share;
 struct paint_shared_image;
 
-/* One origin's drawing on one thread: an EGL display with a Vulkan device of its own. */
+/* One origin's drawing for one agent: an EGL display with a Vulkan device of its own. */
 struct webgl_session;
 
 /* One canvas's context. */
@@ -54,11 +54,13 @@ struct webgl_attributes {
 };
 
 /*
- * Opens the session of an origin on the calling thread, or takes one more
- * hold of the one that is open.  Reports 0, ENOTSUP when EGL cannot give this
- * machine a device, EBUSY when WEBGL_SESSIONS are open, ENOMEM or EIO.
+ * Opens the session of an origin for an agent, or takes one more hold of the
+ * one that is open.  agent is only compared, never read; the calls of one
+ * agent's session are made by one thread at a time.  Reports 0, ENOTSUP when
+ * EGL cannot give this machine a device, EBUSY when WEBGL_SESSIONS are open,
+ * ENOMEM or EIO.
  */
-int webgl_session_open(struct gpu_share *share, const char *origin, struct webgl_session **session);
+int webgl_session_open(struct gpu_share *share, const void *agent, const char *origin, struct webgl_session **session);
 void webgl_session_close(struct webgl_session *session);
 
 /* Leaves the calling thread without a current context, so that another thread may call or end any of them. */
@@ -86,6 +88,17 @@ int webgl_context_resize(struct webgl_context *context, uint32_t width, uint32_t
  * drawing stays, to be presented later), ENOMEM, or EIO (lost).
  */
 int webgl_context_present(struct webgl_context *context, struct paint_shared_image **image);
+
+/*
+ * What happened to the drawing buffer's picture.  pending tells whether
+ * something was drawn since it was last shown or taken.  shown: it was given
+ * to the page, and a buffer that is not preserved is cleared before the next
+ * use.  taken: it was given away, and every attachment is cleared before the
+ * next use, whatever the attributes say.
+ */
+int webgl_context_pending(const struct webgl_context *context);
+void webgl_context_shown(struct webgl_context *context);
+void webgl_context_taken(struct webgl_context *context);
 
 /* Whether the context is lost. */
 int webgl_context_lost(const struct webgl_context *context);

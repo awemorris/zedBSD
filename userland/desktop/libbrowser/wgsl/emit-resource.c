@@ -6,9 +6,10 @@
  */
 
 /*
- * The buffers a translated entry point uses: for each uniform and storage
- * variable its shader reaches, a block and a variable of the Uniform class at
- * the set and binding the caller gave.
+ * The buffers and the workgroup variables a translated entry point uses: for
+ * each uniform and storage variable its shader reaches, a block and a variable
+ * of the Uniform class at the set and binding the caller gave; for each
+ * workgroup variable, a variable of the Workgroup class.
  */
 
 #include "wgsl/emit-internal.h"
@@ -16,12 +17,17 @@
 #include <errno.h>
 #include <string.h>
 
+/* The bytes each workgroup variable's size is rounded up to when they are added up. */
+#define RESOURCE_SHARED_ALIGN	16U
+
+static void resource_workgroup(struct wgsl_emitter *emitter, uint32_t node);
 static void resource_buffer(struct wgsl_emitter *emitter, uint32_t node);
 static const struct wgsl_binding *resource_binding(const struct wgsl_emitter *emitter, uint32_t node);
 static void resource_access(struct wgsl_emitter *emitter, uint32_t node, uint32_t block);
 
 /*
- * Declares the buffers the entry point uses, before anything names them.
+ * Declares the buffers and the workgroup variables the entry point uses,
+ * before anything names them.
  */
 void
 wgsl_emit_resources(
@@ -52,16 +58,59 @@ wgsl_emit_resources(
 		memcpy(nodes, items, count * sizeof(*nodes));
 	wb_vector_release(&declarations);
 
-	/* The buffers among them; the others are declared by the parts that translate them. */
+	/* The list of the workgroup variables, which are zeroed before the shader begins. */
+	emitter->workgroup = glsl_alloc(&emitter->arena, (count + 1U) * sizeof(*emitter->workgroup));
+
+	/* The buffers and the workgroup variables among them; the others are declared by the parts that translate them. */
 	for (index = 0U; index < count; index++) {
 		node = nodes[index];
 		if (emitter->tree->nodes[node].kind != WGSL_NODE_VAR)
 			continue;
 		found = wgsl_type_at(&emitter->checked->types, emitter->checked->node_types[node]);
+		if (found->count == (uint32_t)WGSL_SPACE_WORKGROUP) {
+			resource_workgroup(emitter, node);
+			continue;
+		}
 		if (found->count != (uint32_t)WGSL_SPACE_UNIFORM && found->count != (uint32_t)WGSL_SPACE_STORAGE)
 			continue;
 		resource_buffer(emitter, node);
 	}
+}
+
+/* Declares one workgroup variable and counts its bytes. */
+static void
+resource_workgroup(
+	struct wgsl_emitter *emitter,
+	uint32_t node)
+{
+	const struct wgsl_type *found;
+	const struct wgsl_type *store;
+	uint32_t operands[3];
+	uint32_t type_id;
+	uint32_t pointer;
+	uint32_t id;
+	uint64_t bytes;
+
+	/* The variable, of its type in the workgroup's memory, which has no layout to say. */
+	found = wgsl_type_at(&emitter->checked->types, emitter->checked->node_types[node]);
+	type_id = wgsl_emit_type(emitter, found->element, WGSL_FORM_WORKGROUP);
+	pointer = wgsl_emit_pointer_type(emitter, SPV_STORAGE_WORKGROUP, type_id);
+	id = glsl_module_id(&emitter->module);
+	operands[0] = pointer;
+	operands[1] = id;
+	operands[2] = SPV_STORAGE_WORKGROUP;
+	glsl_words_add(&emitter->module, &emitter->module.globals, SPV_OP_VARIABLE, operands, 3U);
+	emitter->variables[node] = id;
+
+	/* Its size rounded up, added to what the shader takes of the memory. */
+	store = wgsl_type_at(&emitter->checked->types, found->element);
+	bytes = (uint64_t)store->size + RESOURCE_SHARED_ALIGN - 1U;
+	bytes -= bytes % RESOURCE_SHARED_ALIGN;
+	emitter->shared += bytes;
+
+	/* Kept for the zeroing. */
+	emitter->workgroup[emitter->workgroup_count] = node;
+	emitter->workgroup_count++;
 }
 
 /* Declares the block and the variable of one buffer. */

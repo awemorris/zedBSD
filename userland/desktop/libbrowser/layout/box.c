@@ -199,6 +199,11 @@ static int box_pseudo_image(struct layout_tree *tree, struct layout_box *generat
 static int box_img_has_source(const struct dom_element *element, const struct css_style *style);
 static int box_build_broken_alt(struct layout_tree *tree, struct layout_box *box, const struct css_style *style, const struct vm_string *text);
 static struct layout_counter *box_counter_scoped(struct layout_tree *tree, const struct vm_string *key);
+static void box_counter_read_note(struct layout_tree *tree, const struct vm_string *key);
+static uint32_t box_counter_values(const struct layout_tree *tree, const struct vm_string *key);
+static void box_counter_reads_keep(struct layout_tree *tree, struct layout_box *box);
+static void box_counter_reads_give(struct layout_tree *tree, size_t saved_mark);
+static void box_counter_reads_close(struct layout_tree *tree);
 static void box_counters_apply(struct layout_tree *tree, const struct dom_element *element, const struct css_style *style, int depth);
 static void box_counters_leave(struct layout_tree *tree, int depth);
 static int box_style_counts(const struct css_style *style);
@@ -519,6 +524,7 @@ box_build_tree(
 			tree->counter_count = 0;
 			tree->counter_capacity = 0;
 			tree->counter_floor = 0;
+			box_counter_reads_close(tree);
 			return error;
 		}
 		break;
@@ -531,6 +537,7 @@ box_build_tree(
 	tree->counter_capacity = 0;
 	tree->counter_floor = 0;
 	tree->quote_depth = 0;
+	box_counter_reads_close(tree);
 
 	/* The styles are all given: the computing ahead is done, and tells what it did. */
 	layout_ahead_close(tree->ahead);
@@ -777,6 +784,7 @@ layout_build_unskipped_within(
 	tree->counter_capacity = 0;
 	tree->counter_floor = 0;
 	tree->quote_depth = 0;
+	box_counter_reads_close(tree);
 	if (error != 0 || !*made) {
 		*made = 0;
 		layout_release(tree);
@@ -817,6 +825,67 @@ layout_within_unknown(
 	/* The box, then its parents up to the root. */
 	for (; box != NULL; box = box->parent)
 		box->within |= LAYOUT_WITHIN_UNKNOWN;
+}
+
+/*
+ * Tells whether the counters a box of the previous tree read would read the same in this build, where its element stands now:
+ * the element's counters are set and a list's count is where the items left it, as when the box is taken, the values are
+ * compared, and the counters are put back as they were.  Without memory the box is built again.
+ */
+int
+layout_counter_reads_hold(
+	struct layout_tree *tree,
+	const struct dom_element *element,
+	const struct layout_box *box,
+	int depth)
+{
+	const struct layout_counter_read *read;
+	struct layout_counter *saved;
+	size_t count;
+	uint32_t values;
+	int list_value;
+	int ordered;
+	int holds;
+
+	/* A box that read none. */
+	if (box->counter_reads == NULL)
+		return 1;
+
+	/* Saves what setting the element's counters changes. */
+	count = tree->counter_count;
+	saved = NULL;
+	if (count > 0) {
+		saved = malloc(count * sizeof(*saved));
+		if (saved == NULL)
+			return 0;
+		memcpy(saved, tree->counters, count * sizeof(*saved));
+	}
+	list_value = tree->list_value;
+	ordered = tree->ordered_content;
+
+	/* The counters as they are after the element. */
+	box_counters_apply(tree, element, box->style, depth);
+	box_list_end_give(tree, element, box, depth);
+	box_counters_leave(tree, depth);
+
+	/* Each name reads the same values. */
+	holds = 1;
+	for (read = box->counter_reads; read != NULL; read = read->next) {
+		values = box_counter_values(tree, read->name);
+		if (values != read->values)
+			holds = 0;
+	}
+
+	/* Puts them back: the caller sets them again, whether it takes the box or builds it. */
+	if (count > 0)
+		memcpy(tree->counters, saved, count * sizeof(*saved));
+	tree->counter_count = count;
+	tree->list_value = list_value;
+	tree->ordered_content = ordered;
+	free(saved);
+
+	/* Reports whether every name reads the same. */
+	return holds;
 }
 
 /* Tells whether a length is a percentage, or a calculation with one: what it comes to depends on the containing block. */
@@ -1064,7 +1133,7 @@ box_unskip_within(
 		return 0;
 
 	/* What the whole tree lays out otherwise: what counters and quotes before it give, a writing mode, an anchor, a sticky box. */
-	if (tree->ordered_content || tree->vertical_seen || !box_unskip_apart(root, 0))
+	if (tree->ordered_content || tree->counter_read || tree->vertical_seen || !box_unskip_apart(root, 0))
 		return 0;
 
 	/* It is the root, under a box that stands for holder's parent while it is laid out (nothing the layout writes is outside the tree). */
@@ -4079,6 +4148,8 @@ box_build_element(
 	int saved_ordered;
 	int saved_slotted;
 	int sets_counter;
+	size_t saved_read_mark;
+	const struct layout_counter_read *read;
 	int scoped_style;
 	int atomic;
 	int kind;
@@ -4102,7 +4173,7 @@ box_build_element(
 		started = 0;
 		if (tree->construct_profile)
 			started = layout_profile_construct_start();
-		box = layout_reuse_take(tree, css, element, parent);
+		box = layout_reuse_take(tree, css, element, parent, depth);
 		if (tree->construct_profile)
 			layout_profile_construct_add(LAYOUT_CONSTRUCT_REUSE, started);
 		if (box != NULL) {
@@ -4118,6 +4189,12 @@ box_build_element(
 			sets_counter = box_style_counts(box->style);
 			if (sets_counter != 0)
 				tree->ordered_content = 1;
+
+			/* What holds it reads the counters it read. */
+			for (read = box->counter_reads; read != NULL; read = read->next) {
+				tree->counter_read = 1;
+				box_counter_read_note(tree, read->name);
+			}
 			if (box->slotted)
 				tree->slotted_content = 1;
 
@@ -4183,6 +4260,10 @@ box_build_element(
 
 	/* Whether its box has one is told apart from that. */
 	tree->slotted_content = 0;
+
+	/* The counters the element's content reads are told apart from those read before it. */
+	saved_read_mark = tree->read_mark;
+	tree->read_mark = tree->read_count;
 
 	/* A button whose display is inline-level is laid out as an inline block (HTML's button layout). */
 	layout_button_style(element, style);
@@ -4646,11 +4727,18 @@ done:
 	if (error == 0 && box != NULL)
 		box_list_end_take(tree, element, box, depth);
 
-	/* The box keeps whether its own part read or set a counter or a quote (its own counter properties are set again when it is taken). */
+	/* The box keeps whether its own part set a counter or moved a quote (its own counter properties are set again when it is taken). */
 	if (box != NULL) {
 		box->ordered = tree->ordered_content;
 		box->slotted = tree->slotted_content;
 	}
+
+	/* The box keeps what its content read, and what holds the element reads it too. */
+	if (box != NULL &&
+	    error == 0 &&
+	    !box->ordered)
+		box_counter_reads_keep(tree, box);
+	box_counter_reads_give(tree, saved_read_mark);
 
 	/* What holds the element has its slots. */
 	if (saved_slotted)
@@ -5590,6 +5678,135 @@ box_counter_scoped(
 			return &tree->counters[index - 1U];
 	}
 	return NULL;
+}
+
+/* The most names of counters a box keeps as read; one whose content reads more is built again. */
+#define BOX_COUNTER_READS_MAX 8
+
+/* Notes that the content of the element being built reads the counters of a name (once for each name). */
+static void
+box_counter_read_note(
+	struct layout_tree *tree,
+	const struct vm_string *key)
+{
+	const struct vm_string **grown;
+	size_t capacity;
+	size_t index;
+
+	/* A name the element's content read already. */
+	for (index = tree->read_mark; index < tree->read_count; index++) {
+		if (tree->read_names[index] == key)
+			return;
+	}
+
+	/* No more are kept: the element's box, and so what holds it, is built again. */
+	if (tree->read_count - tree->read_mark >= BOX_COUNTER_READS_MAX) {
+		tree->ordered_content = 1;
+		return;
+	}
+
+	/* Makes room for the name; without memory the box is built again too. */
+	if (tree->read_count == tree->read_capacity) {
+		capacity = tree->read_capacity == 0 ? 16U : tree->read_capacity * 2U;
+		grown = realloc(tree->read_names, capacity * sizeof(*grown));
+		if (grown == NULL) {
+			tree->ordered_content = 1;
+			return;
+		}
+		tree->read_names = grown;
+		tree->read_capacity = capacity;
+	}
+	tree->read_names[tree->read_count] = key;
+	tree->read_count++;
+}
+
+/*
+ * Hashes the values of the counters of a name in scope, the outermost first, with their number (no counter and a counter of
+ * 0 differ: a counter an element before made is seen only where none of the name is outside it).
+ */
+static uint32_t
+box_counter_values(
+	const struct layout_tree *tree,
+	const struct vm_string *key)
+{
+	uint32_t hash;
+	uint32_t found;
+	size_t index;
+	int named;
+
+	/* FNV-1a over the values, then over how many there are. */
+	hash = 2166136261U;
+	found = 0;
+	for (index = 0; index < tree->counter_count; index++) {
+		named = box_counter_named(&tree->counters[index], key);
+		if (!named)
+			continue;
+		hash = (hash ^ (uint32_t)tree->counters[index].value) * 16777619U;
+		found++;
+	}
+	hash = (hash ^ found) * 16777619U;
+
+	/* The hash of the values read. */
+	return hash;
+}
+
+/*
+ * Keeps with a box the counters its element's content read, with their values as they are now that the element is built:
+ * only the counters in scope after it are in the stack (box_counters_leave).  Without memory the box is built again.
+ */
+static void
+box_counter_reads_keep(
+	struct layout_tree *tree,
+	struct layout_box *box)
+{
+	struct layout_counter_read *read;
+	size_t index;
+
+	/* One record for each name. */
+	for (index = tree->read_mark; index < tree->read_count; index++) {
+		read = wb_arena_alloc(&tree->arena, sizeof(*read));
+		if (read == NULL) {
+			box->counter_reads = NULL;
+			box->ordered = 1;
+			tree->ordered_content = 1;
+			return;
+		}
+		read->name = tree->read_names[index];
+		read->values = box_counter_values(tree, read->name);
+		read->next = box->counter_reads;
+		box->counter_reads = read;
+	}
+}
+
+/* Gives the names an element's content read to what holds the element, whose own begin at saved_mark. */
+static void
+box_counter_reads_give(
+	struct layout_tree *tree,
+	size_t saved_mark)
+{
+	size_t first;
+	size_t end;
+	size_t index;
+
+	/* Notes each again for the holder; a note never writes past the one it reads. */
+	first = tree->read_mark;
+	end = tree->read_count;
+	tree->read_count = first;
+	tree->read_mark = saved_mark;
+	for (index = first; index < end; index++)
+		box_counter_read_note(tree, tree->read_names[index]);
+}
+
+/* Frees the names of the counters read, which are kept only while the boxes are built. */
+static void
+box_counter_reads_close(
+	struct layout_tree *tree)
+{
+	free(tree->read_names);
+	tree->read_names = NULL;
+	tree->read_count = 0;
+	tree->read_capacity = 0;
+	tree->read_mark = 0;
 }
 
 /* Makes a counter in the stack (none when the room runs out); returns it, or NULL. */
@@ -6809,8 +7026,9 @@ box_content_item_text(
 	/* A counter's number (0 when none is in scope), or every one in scope of the name joined by the separator. */
 	error = 0;
 	if (item->kind == CSS_CONTENT_ITEM_COUNTER || item->kind == CSS_CONTENT_ITEM_COUNTERS) {
-		tree->ordered_content = 1;
 		key = box_counter_key(item->text);
+		tree->counter_read = 1;
+		box_counter_read_note(tree, key);
 		if (item->kind == CSS_CONTENT_ITEM_COUNTER) {
 			counter = box_counter_innermost(tree, key);
 			return box_counter_format(text, counter != NULL ? counter->value : 0, item->counter_style);
@@ -9895,6 +10113,7 @@ box_anonymous_style(
 	style->writing_mode = parent->writing_mode;
 	style->writing_sideways = parent->writing_sideways;
 	style->text_orientation = parent->text_orientation;
+	style->text_combine = parent->text_combine;
 	style->border_spacing[0] = parent->border_spacing[0];
 	style->border_spacing[1] = parent->border_spacing[1];
 	style->border_collapse = parent->border_collapse;

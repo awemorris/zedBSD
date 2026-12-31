@@ -34,6 +34,12 @@
 #define UAS_TABLE_TRIES 3U
 
 /*
+ * The room for the serial number string, NUL included.  It is wider than the
+ * disk's field so that a long serial is cut there rather than refused.
+ */
+#define UAS_SERIAL_MAX 128U
+
+/*
  * How long a command may take.  Those of a disk that is being attached, and
  * all that are no media access, get the short limit; the reads, writes and
  * cache flushes of a published disk get what a Bulk-Only disk gets.
@@ -59,6 +65,8 @@ struct uas_disk {
 	struct drv_usb_device *device;
 	struct drv_usb_endpoint *pipes[4];
 	uint8_t inquiry[36];
+	/* The device's serial number string, "" when it has none or cannot be read; read once at attach. */
+	char serial[UAS_SERIAL_MAX];
 	struct drv_usb_uas_transport transport;
 	struct disk *disk;
 	struct mutex lock;
@@ -93,6 +101,7 @@ static int uas_ioctl(struct disk *, unsigned long, void *);
 static int uas_probe(struct uas_disk *, struct uas_media *, int);
 static int uas_reset_recover(struct uas_disk *);
 static int uas_publish_media(struct uas_disk *, const struct uas_media *);
+static void uas_read_serial(struct uas_disk *);
 static int uas_command(struct uas_disk *, const void *, size_t, void *, size_t, enum drv_usb_uas_direction, struct drv_usb_uas_result *, struct drv_usb_scsi_sense *);
 static int uas_control_step(struct uas_disk *);
 static int uas_media_transport_recover(struct uas_disk *);
@@ -749,10 +758,30 @@ uas_ioctl(struct disk *disk, unsigned long request, void *argument)
 	return 0;
 }
 
+/* Reads the device's serial number string, leaving it empty when there is none or the read fails. */
+static void
+uas_read_serial(
+	struct uas_disk *owner)
+{
+	const struct drv_usb_device_descriptor *descriptor;
+	int error;
+
+	/* A device without a serial number names no string. */
+	descriptor = drv_usb_device_descriptor(owner->device);
+	if (descriptor == NULL || descriptor->serial_string == 0U)
+		return;
+
+	/* A string that cannot be read leaves the name empty; the disk works without it. */
+	error = drv_usb_device_get_string(owner->device, descriptor->serial_string, 0U, owner->serial, sizeof(owner->serial));
+	if (error != 0)
+		owner->serial[0] = '\0';
+}
+
 /* Disk mutex prevents admitted BIOs from observing partial publication. */
 static int
 uas_publish_media(struct uas_disk *owner, const struct uas_media *media)
 {
+	struct disk_identity identity;
 	struct disk *disk;
 	int error;
 
@@ -780,6 +809,17 @@ uas_publish_media(struct uas_disk *owner, const struct uas_media *media)
 
 	/* hw.diskstats lists it as a UAS disk (ws134-p006). */
 	disk_set_stats_kind(disk, DISK_STATS_KIND_UAS);
+
+	/* Names the disk with its INQUIRY vendor and product and the device's serial number. */
+	kern_memset(&identity, 0, sizeof(identity));
+	identity.vendor = media->inquiry + 8;
+	identity.vendor_length = 8U;
+	identity.model = media->inquiry + 16;
+	identity.model_length = 16U;
+	identity.serial = owner->serial;
+	identity.serial_length = kern_strlen(owner->serial);
+	disk_set_identity(disk, &identity);
+
 	error = disk_create(disk);
 	if (error != 0)
 		goto failed;
@@ -1002,6 +1042,10 @@ uas_attach(struct drv_usb_interface *interface, const struct drv_usb_id *id)
 		owner->pipes[i] = pipes[i];
 	(void)mutex_init(&owner->lock, LOCK_RANK_DISK, "usb-uas");
 	(void)mutex_init(&owner->control_lock, LOCK_RANK_DEVICE, "usb-uas control");
+
+	/* Reads the serial number once, here on the attach thread, for the names of the disks. */
+	uas_read_serial(owner);
+
 	error = drv_usb_uas_transport_init(&owner->transport, device, pipes,
 	    DRV_USB_TRANSFER_RESERVE_MAX_SIZE);
 	if (error != 0)

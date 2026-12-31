@@ -71,6 +71,52 @@ bind_webgl_make(
 }
 
 /*
+ * Makes no context.
+ */
+int
+bind_webgl_offscreen_make(
+	struct vm_realm *realm,
+	struct canvas_offscreen *offscreen,
+	vm_value options,
+	struct vm_object **made)
+{
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(offscreen);
+	UNUSED_PARAMETER(options);
+
+	/* Succeeded: none is made. */
+	*made = NULL;
+	return 0;
+}
+
+/*
+ * There is no picture to take.
+ */
+int
+bind_webgl_offscreen_taken(
+	struct vm_realm *realm,
+	struct canvas_offscreen *offscreen,
+	struct img_bitmap *taken)
+{
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(offscreen);
+	UNUSED_PARAMETER(taken);
+
+	/* Succeeded: no context has a picture. */
+	return EINVAL;
+}
+
+/*
+ * There is no picture that was given.
+ */
+void
+bind_webgl_offscreen_delivered(
+	struct canvas_offscreen *offscreen)
+{
+	UNUSED_PARAMETER(offscreen);
+}
+
+/*
  * Gives no picture.
  */
 const struct img_bitmap *
@@ -132,9 +178,9 @@ bind_webgl_deliver(
  */
 void
 bind_webgl_process(
-	void *host)
+	struct vm_heap *heap)
 {
-	UNUSED_PARAMETER(host);
+	UNUSED_PARAMETER(heap);
 }
 
 /*

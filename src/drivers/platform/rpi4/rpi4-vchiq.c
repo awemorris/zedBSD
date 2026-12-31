@@ -842,6 +842,9 @@ start(
 	if (error != 0)
 		return error;
 
+	/* Names the line for lsirq. */
+	kern_irq_name((int)vchiq->irq, vchiq_interrupt, vchiq, "vchiq");
+
 	/* The receive thread, which also notices the VPU without the doorbell. */
 	error = kthread_create(receive_main, vchiq, SCHED_PRIORITY_DEFAULT, &vchiq->thread);
 	if (error != 0) {

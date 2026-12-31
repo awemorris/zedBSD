@@ -38,7 +38,11 @@
  *   LOGOUT                  QUIT: the greeter is up, the session ends
  *   LOCKED, UNLOCKED        (none): the session's lock screen shows, or has
  *                           gone (a session that crashes starts again with
- *                           it then)
+ *                           it then); the login screen says LOCKED once,
+ *                           after OK, when the person asks for the session
+ *                           to start locked
+ *   LOCK                    (said by sessiond to a session, before GO): the
+ *                           session is to lock at once
  *   RELEASED                (none): the display has been given back
  *   ADMIN ASK id client locale streams action [word...]
  *                           ADMIN TITLE, ADMIN MESSAGE and ADMIN SHOW (the
@@ -370,7 +374,8 @@ kl_backend_session_logout(
 
 /*
  * Tells sessiond that the session's lock screen shows (LOCKED) or has gone
- * (UNLOCKED); it has no answer.
+ * (UNLOCKED); it has no answer.  The login screen says LOCKED alone, for the
+ * session that is starting.
  */
 int
 kl_backend_session_lock_state(
@@ -379,15 +384,25 @@ kl_backend_session_lock_state(
 {
 	int error;
 
-	/* Only a session sessiond started and still listens to. */
+	/* Only a compositor sessiond started and still listens to. */
 	if (backend == NULL)
 		return EINVAL;
-	if (backend->options.session_descriptor < 0 || backend->session_gone)
+	if (backend->session_gone)
+		return ENOTSUP;
+	if (backend->options.greeter_descriptor < 0 && backend->options.session_descriptor < 0)
+		return ENOTSUP;
+
+	/* The login screen has no lock screen to take away. */
+	if (backend->options.greeter_descriptor >= 0 && !locked)
 		return ENOTSUP;
 
 	/* The word, which asks for nothing. */
 	error = session_send(backend, KL_BACKEND_SESSION_NONE, locked ? "LOCKED\n" : "UNLOCKED\n");
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: sessiond has the word, or will. */
+	return 0;
 }
 
 /*
@@ -1972,6 +1987,14 @@ session_answered(
 	if (same == 0) {
 		if (backend->host.session_answer != NULL)
 			backend->host.session_answer(backend->host.data, KL_BACKEND_SESSION_REPLUG, 0);
+		return;
+	}
+
+	/* LOCK: a lock asked for on the login screen; the session locks at once, and no request is answered. */
+	same = strcmp(line, "LOCK");
+	if (same == 0 && backend->options.greeter_descriptor < 0) {
+		if (backend->host.session_answer != NULL)
+			backend->host.session_answer(backend->host.data, KL_BACKEND_SESSION_LOCK, 0);
 		return;
 	}
 

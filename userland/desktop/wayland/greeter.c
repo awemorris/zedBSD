@@ -16,6 +16,7 @@
  *   READY                   GO: the display may be taken (handoff.c)
  *   STYLES name             STYLES password[ pin]: how the user may log in now
  *   AUTH name style         then the secret's line: OK, the user is in; FAIL reason
+ *   LOCKED                  (none; after OK only) the session is to start locked
  *   POWER poweroff|reboot   OK (sent by libkeiland-backend's power, ws131-p005);
  *                           a failure is said under the field, and the
  *                           screen takes input again.  A login granted
@@ -23,7 +24,9 @@
  *
  * After OK the screen says "Starting session..." and takes no input until
  * sessiond closes the descriptor, once the session is ready to take the
- * display (ws035-p101); the compositor then ends.  libkeiland-backend speaks
+ * display; the compositor then ends.  A lock asked for in that time (Super+L,
+ * the lid, a sleep) is sent once as LOCKED, and the session starts with its
+ * lock screen.  libkeiland-backend speaks
  * these lines (ws131-p006): this screen asks through
  * kl_backend_session_authenticate, kl_backend_session_unlock and
  * kl_backend_power_action, and the answers come back through handoff.c as
@@ -385,6 +388,12 @@ static unsigned greeter_waiting;
 static unsigned greeter_starting;
 
 /*
+ * Set once the login screen has said LOCKED for the session that is
+ * starting, so that it is said only once; cleared with greeter_starting.
+ */
+static unsigned greeter_lock_asked;
+
+/*
  * The room (pixels) the card keeps for the further lines of a message that
  * has gone, 0 for none, and the face of the card it is kept for: only
  * greeter_message_room touches them.
@@ -604,7 +613,9 @@ kwl_greeter_open(
  * Locks a session (ws035-p102): the lock screen covers the desktop and
  * takes every key and button until the user's password unlocks it.
  * Returns 1 when locked, 0 when this compositor cannot be unlocked (no
- * sessiond to check the password) and so is not locked.
+ * sessiond to check the password) and so is not locked.  The login screen
+ * is not locked; once the person has signed in it asks sessiond for the
+ * session to start locked, and returns 0.
  */
 int
 kwl_lock(
@@ -613,10 +624,21 @@ kwl_lock(
 {
 	struct passwd *entry;
 	int managed;
+	int error;
+
+	/* The login screen: a lock asked for after the sign in is the session's to make. */
+	if (server->greeter) {
+		if (greeter_starting && !greeter_lock_asked) {
+			greeter_lock_asked = 1U;
+			error = kl_backend_session_lock_state(server->backend, 1U);
+			printf("KWL GREETER lock asked error=%d\n", error);
+		}
+
+		/* Not locked: the login screen goes on. */
+		return 0;
+	}
 
 	/* Only a session a session manager started (it unlocks), and once. */
-	if (server->greeter)
-		return 0;
 	managed = kl_backend_session_managed(server->backend);
 	if (!managed)
 		return 0;
@@ -635,6 +657,7 @@ kwl_lock(
 	greeter_message[0] = '\0';
 	greeter_waiting = 0U;
 	greeter_starting = 0U;
+	greeter_lock_asked = 0U;
 
 	/* Whether the user's PIN can unlock it: sessiond is asked; no key is listened to before the card (ws199-p001). */
 	greeter_styles_reset();

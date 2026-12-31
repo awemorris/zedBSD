@@ -539,6 +539,9 @@ drv_dw_eqos_attach(
 	if (error != 0)
 		goto fail;
 
+	/* Names the line for lsirq. */
+	kern_irq_name((int)config->irq, eqos_interrupt, device, "dw-eqos");
+
 	/* Records the binding, which a failed attach undoes. */
 	device->irq_registered = 1;
 

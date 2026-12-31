@@ -253,7 +253,8 @@ static void x86_sse(struct vm_masm *m, unsigned prefix, unsigned wide, unsigned 
 static void x86_fmov(struct vm_masm *m, unsigned dst, unsigned src);
 static void x86_farith(struct vm_masm *m, unsigned prefix, unsigned opcode, int commutative, enum vm_masm_freg dst, enum vm_masm_freg a, enum vm_masm_freg b);
 static void x86_fbranch(struct vm_masm *m, unsigned prefix, enum vm_masm_fcond cond, enum vm_masm_freg a, enum vm_masm_freg b, vm_masm_label label);
-static void x86_fsqrt(struct vm_masm *m, unsigned prefix, enum vm_masm_freg dst, enum vm_masm_freg a);
+static void x86_funary(struct vm_masm *m, unsigned prefix, unsigned opcode, enum vm_masm_freg dst, enum vm_masm_freg a);
+static void x86_fcvt_from_i64(struct vm_masm *m, unsigned prefix, enum vm_masm_freg dst, enum vm_masm_reg src);
 static void x86_arguments_move(struct vm_masm *m, uint32_t count, const struct vm_masm_arg *args);
 static int x86_reaches(uint64_t from, uint64_t to);
 static int x86_call_reaches(const struct vm_masm *m, uint64_t address);
@@ -1900,6 +1901,89 @@ vm_masm_fcvt_to_i32(
 }
 
 /*
+ * Makes the double of a single.
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (CVTSS2SD, F3 0F 5A /r).
+ */
+void
+vm_masm_fpromote(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_freg a)
+{
+	/* cvtss2sd dst, a. */
+	x86_funary(m, X86_PREFIX_SINGLE, 0x0f5aU, dst, a);
+}
+
+/*
+ * Makes the single of a double.
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (CVTSD2SS, F2 0F 5A /r).
+ */
+void
+vm_masm_fdemote(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_freg a)
+{
+	/* cvtsd2ss dst, a. */
+	x86_funary(m, X86_PREFIX_SCALAR, 0x0f5aU, dst, a);
+}
+
+/*
+ * Makes the double of a register's int64.
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (CVTSI2SD r64, F2 REX.W 0F 2A /r).
+ */
+void
+vm_masm_fcvt_from_i64(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_reg src)
+{
+	/* cvtsi2sd dst, src64. */
+	x86_fcvt_from_i64(m, X86_PREFIX_SCALAR, dst, src);
+}
+
+/*
+ * Makes the single of a register's int64.
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (CVTSI2SS r64, F3 REX.W 0F 2A /r).
+ */
+void
+vm_masm_fcvt32_from_i64(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_reg src)
+{
+	/* cvtsi2ss dst, src64. */
+	x86_fcvt_from_i64(m, X86_PREFIX_SINGLE, dst, src);
+}
+
+/*
+ * Makes the int64 of a double's whole part; a NaN, and one out of range, give
+ * the least int64 (the exception is masked).
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (CVTTSD2SI r64, F2 REX.W 0F 2C /r).
+ */
+void
+vm_masm_fcvt_to_i64(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_freg src)
+{
+	unsigned d;
+	unsigned s;
+
+	/* The physical registers. */
+	d = x86_reg(m, dst);
+	s = x86_freg(m, src);
+
+	/* cvttsd2si dst64, src. */
+	x86_sse(m, X86_PREFIX_SCALAR, 1, 0x0f2cU, d, s);
+}
+
+/*
  * Loads a double from the constant table.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
  * Manual (325462-093US), Volume 2 (MOVSD, F2 0F 10 /r).
@@ -2005,7 +2089,7 @@ vm_masm_fsqrt(
 	enum vm_masm_freg dst,
 	enum vm_masm_freg a)
 {
-	x86_fsqrt(m, X86_PREFIX_SCALAR, dst, a);
+	x86_funary(m, X86_PREFIX_SCALAR, 0x0f51U, dst, a);
 }
 
 /*
@@ -2094,7 +2178,7 @@ vm_masm_fsqrt32(
 	enum vm_masm_freg dst,
 	enum vm_masm_freg a)
 {
-	x86_fsqrt(m, X86_PREFIX_SINGLE, dst, a);
+	x86_funary(m, X86_PREFIX_SINGLE, 0x0f51U, dst, a);
 }
 
 /*
@@ -2981,15 +3065,46 @@ x86_fbranch(
 }
 
 /*
- * Writes the square root of a double or a single (by the prefix).
+ * Writes the conversion of a register's int64 to a double or a single (by the
+ * prefix).
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual (325462-093US), Volume 2 (XORPS, 0F 57 /r; SQRTSD and SQRTSS, 0F 51
- * /r, which keep the high part of their destination).
+ * Manual (325462-093US), Volume 2 (XORPS, 0F 57 /r; CVTSI2SD and CVTSI2SS
+ * r64, REX.W 0F 2A /r, which keep the high part of their destination).
  */
 static void
-x86_fsqrt(
+x86_fcvt_from_i64(
 	struct vm_masm *m,
 	unsigned prefix,
+	enum vm_masm_freg dst,
+	enum vm_masm_reg src)
+{
+	unsigned d;
+	unsigned s;
+
+	/* The physical registers. */
+	d = x86_freg(m, dst);
+	s = x86_reg(m, src);
+
+	/* The destination cleared, so that the conversion does not wait for what was in it. */
+	x86_sse(m, X86_PREFIX_NONE, 0, 0x0f57U, d, d);
+
+	/* cvtsi2sd or cvtsi2ss dst, src64. */
+	x86_sse(m, prefix, 1, 0x0f2aU, d, s);
+}
+
+/*
+ * Writes an operation that makes a double or a single of one double register
+ * (SQRTSD and SQRTSS, CVTSS2SD and CVTSD2SS, by the prefix and the opcode).
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (XORPS, 0F 57 /r; SQRTSD and SQRTSS, 0F 51
+ * /r; CVTSS2SD, F3 0F 5A /r, and CVTSD2SS, F2 0F 5A /r; all of which keep the
+ * high part of their destination).
+ */
+static void
+x86_funary(
+	struct vm_masm *m,
+	unsigned prefix,
+	unsigned opcode,
 	enum vm_masm_freg dst,
 	enum vm_masm_freg a)
 {
@@ -3000,12 +3115,12 @@ x86_fsqrt(
 	d = x86_freg(m, dst);
 	s = x86_freg(m, a);
 
-	/* A destination that is not the input cleared, so that the root does not wait for what was in it. */
+	/* A destination that is not the input cleared, so that the operation does not wait for what was in it. */
 	if (d != s)
 		x86_sse(m, X86_PREFIX_NONE, 0, 0x0f57U, d, d);
 
-	/* sqrtsd or sqrtss dst, a. */
-	x86_sse(m, prefix, 0, 0x0f51U, d, s);
+	/* op dst, a. */
+	x86_sse(m, prefix, 0, opcode, d, s);
 }
 
 /*

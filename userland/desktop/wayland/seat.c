@@ -29,6 +29,7 @@
 #include "keymap.h"
 #include "ime.h"
 #include "record.h"
+#include "typed-character.h"
 #include "userland/desktop/typed-log.h"
 #include <fcntl.h>
 #include <unistd.h>
@@ -1248,6 +1249,8 @@ kwl_seat_key(
 	int secret;
 	int hidden;
 	int shown;
+	int shortcut;
+	char character;
 
 	/* A key pressed while a secret is typed is marked, so that its release stays out of the log too. */
 	secret = kwl_input_unknown(server);
@@ -1377,10 +1380,18 @@ kwl_seat_key(
 			return;
 	}
 
+	/*
+	 * A character typed with Super held is a shortcut: the fields of the lock
+	 * screen and the login screen do not get it (Super+L leaves no "l" there).
+	 */
+	character = kwl_typed_character(key, server->modifiers, server->locked_modifiers);
+	shortcut = (server->modifiers & SEAT_MODIFIER_SUPER) != 0U && character != 0;
+
 	/* The lock screen takes every key; Super+L locks a session (ws035-p102). */
 	server->lock_input_ms = kwl_milliseconds();
 	if (server->locked) {
-		(void)kwl_greeter_key(server, key, state);
+		if (!shortcut)
+			(void)kwl_greeter_key(server, key, state);
 		return;
 	}
 
@@ -1393,7 +1404,8 @@ kwl_seat_key(
 
 	/* The login screen takes every key; it has no clients to give one to (greeter.c). */
 	if (server->greeter) {
-		(void)kwl_greeter_key(server, key, state);
+		if (!shortcut)
+			(void)kwl_greeter_key(server, key, state);
 		return;
 	}
 

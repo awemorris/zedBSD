@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  The values of CSS Typed OM keep working on a page that replaced built-ins before using them first:
+  the methods of arrays, WeakMap, strings and regular expressions, setters on Array.prototype and
+  Object.prototype, String, TypeError, Proxy, Reflect and members of Object.prototype a descriptor or a
+  handler has.
+  The expected values are worked out by hand.  Prints SURFACE PASS name / SURFACE FAIL name why, and
+  SURFACE DONE at the end.
+-->
+<html><body>
+<script>
+var failed = 0, passed = 0;
+var originals = {
+  get: WeakMap.prototype.get, iterator: Array.prototype[Symbol.iterator], push: Array.prototype.push, map: Array.prototype.map,
+  join: Array.prototype.join, exec: RegExp.prototype.exec, lower: String.prototype.toLowerCase, string: String, typeError: TypeError,
+  proxy: Proxy, reflectGet: Reflect.get, reflectOwnKeys: Reflect.ownKeys, getOwn: Object.getOwnPropertyDescriptor
+};
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why || '')); }
+}
+function thrower() { throw 'replaced'; }
+
+// Everything is replaced before a typed value is made for the first time.
+Array.prototype.push = thrower;
+Array.prototype.map = thrower;
+Array.prototype.join = thrower;
+Array.prototype[Symbol.iterator] = thrower;
+Object.defineProperty(Array.prototype, '0', { set: thrower, get: function () { return undefined; }, configurable: true });
+Object.defineProperty(Array.prototype, '1', { set: thrower, get: function () { return undefined; }, configurable: true });
+WeakMap.prototype.get = thrower;
+RegExp.prototype.exec = thrower;
+String.prototype.toLowerCase = thrower;
+String = thrower;
+TypeError = thrower;
+Proxy = thrower;
+Reflect.get = thrower;
+Reflect.ownKeys = thrower;
+Object.getOwnPropertyDescriptor = thrower;
+Object.prototype.get = thrower;
+Object.prototype.set = thrower;
+Object.prototype.has = thrower;
+Object.prototype.isExtensible = thrower;
+Object.prototype.getPrototypeOf = thrower;
+Object.defineProperty(Object.prototype, '0', { set: thrower, get: function () { return undefined; }, configurable: true });
+Object.defineProperty(Object.prototype, '1', { set: thrower, get: function () { return undefined; }, configurable: true });
+Object.prototype.value = thrower;
+
+var got = {}, error = null;
+try {
+  // The first use parses, so the values' group and then the parsing group are made on this page.
+  var sum = CSSNumericValue.parse('calc(1px + 1em)');
+  got.text = '' + sum;
+  got.added = '' + new CSSUnitValue(1, 'PX').add(new CSSUnitValue(1, 'em'));
+  got.first = sum.values[0].unit;
+  got.keys = Object.keys(sum.values);
+  got.length = sum.values.length;
+  got.has = '1' in sum.values;
+  got.descriptor = originals.getOwn(sum.values, '1');
+  got.parsed = '' + CSSNumericValue.parse('calc(1px * 2 + 3em - 1cm * 0)');
+  got.toSum = '' + sum.toSum('px', 'em');
+  got.to = '' + new CSSUnitValue(1, 'in').to('PX');
+  got.type = sum.type().length;
+  // An unparsed value: its indexes are assigned, appended to and defined, and its text is written.  The page's
+  // array iterator is replaced, so the list gets the original one as its own.
+  var list = ['a'];
+  list[Symbol.iterator] = originals.iterator;
+  var unparsed = new CSSUnparsedValue(list);
+  unparsed[0] = 'b';
+  unparsed[1] = 'c';
+  Object.defineProperty(unparsed, '0', { __proto__: null, value: 'd' });
+  got.unparsed = '' + unparsed;
+  got.items = unparsed.length + unparsed[0] + unparsed[1];
+  // A transform: a component is assigned to, an index is appended to and the matrix is made.
+  var moved = new CSSTranslate(new CSSUnitValue(9, 'px'), new CSSUnitValue(2, 'px'));
+  moved.x = new CSSUnitValue(1, 'px');
+  var components = [moved];
+  components[Symbol.iterator] = originals.iterator;
+  var transform = new CSSTransformValue(components);
+  transform[1] = new CSSRotate(new CSSUnitValue(90, 'deg'));
+  got.transform = '' + transform;
+  got.matrix = '' + transform.toMatrix();
+  // Values parsed from a property's text: a transform, a position, a list, a variable reference and a keyword.
+  got.read = '' + CSSStyleValue.parse('transform', 'translate(1px) matrix(1,0,0,1,2,3)');
+  got.position = '' + CSSStyleValue.parse('object-position', 'left 1px top 2px');
+  var times = CSSStyleValue.parseAll('transition-duration', '1s, 2s');
+  got.times = times.length + ' ' + times[0] + ' ' + times[1];
+  got.reference = '' + CSSStyleValue.parse('--x', 'a var(--b, c)');
+  got.keyword = '' + CSSStyleValue.parse('display', 'Block');
+} catch (e) {
+  error = e;
+}
+
+// The page's built-ins come back for the checks.
+delete Object.prototype.get;
+delete Object.prototype.set;
+delete Object.prototype.has;
+delete Object.prototype.isExtensible;
+delete Object.prototype.getPrototypeOf;
+delete Object.prototype['0'];
+delete Object.prototype['1'];
+delete Object.prototype.value;
+delete Array.prototype['0'];
+delete Array.prototype['1'];
+Array.prototype.push = originals.push;
+Array.prototype.map = originals.map;
+Array.prototype.join = originals.join;
+Array.prototype[Symbol.iterator] = originals.iterator;
+WeakMap.prototype.get = originals.get;
+RegExp.prototype.exec = originals.exec;
+String.prototype.toLowerCase = originals.lower;
+String = originals.string;
+TypeError = originals.typeError;
+Proxy = originals.proxy;
+Reflect.get = originals.reflectGet;
+Reflect.ownKeys = originals.reflectOwnKeys;
+Object.getOwnPropertyDescriptor = originals.getOwn;
+
+check('ran', error === null, '' + error);
+if (error === null) {
+  check('text', got.text === 'calc(1px + 1em)', got.text);
+  check('added', got.added === 'calc(1px + 1em)', got.added);
+  check('values', got.first === 'px' && got.length === 2 && got.has === true, got.first + ' ' + got.length + ' ' + got.has);
+  check('keys', got.keys.join() === '0,1', got.keys.join());
+  check('descriptor', got.descriptor.value.unit === 'em' && got.descriptor.writable === false && got.descriptor.enumerable === true,
+    JSON.stringify(got.descriptor));
+  check('parse', got.parsed === 'calc(2px + 3em)', got.parsed);
+  check('to-sum', got.toSum === 'calc(1px + 1em)', got.toSum);
+  check('to', got.to === '96px', got.to);
+  check('unparsed-text', got.unparsed === 'd/**/c', got.unparsed);
+  check('unparsed-items', got.items === '2dc', got.items);
+  check('transform-text', got.transform === 'translate(1px, 2px) rotate(90deg)', got.transform);
+  check('transform-matrix', got.matrix === 'matrix(0, 1, -1, 0, 1, 2)', got.matrix);
+  check('parse-transform', got.read === 'translate(1px, 0px) matrix(1, 0, 0, 1, 2, 3)', got.read);
+  check('parse-position', got.position === '1px 2px', got.position);
+  check('parse-list', got.times === '2 1s 2s', got.times);
+  check('parse-variable', got.reference === 'a var(--b, c)', got.reference);
+  check('parse-keyword', got.keyword === 'block', got.keyword);
+}
+console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
+</script>
+</body></html>

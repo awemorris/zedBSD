@@ -135,8 +135,12 @@ CONFIG_USERLAND_PROGRAMS          += \
 	ls \
 	lsblk \
 	lscpu \
+	lsfd \
 	lsipc \
+	lsirq \
+	lslocks \
 	lsmem \
+	lsof \
 	m4 \
 	make \
 	man \

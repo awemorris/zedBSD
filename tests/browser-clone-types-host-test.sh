@@ -101,6 +101,10 @@ function makeCases(xwin, tamperTags) {
   var ownTag = { x: 1 };
   Object.defineProperty(ownTag, Symbol.toStringTag, { value: 'Promise', enumerable: true, configurable: true });
   var sparse = [1, , 3];
+  var props = [1, , 3];
+  props.id = 7;
+  props['01'] = 'z';
+  props.self = props;
   var dvBuf = makeBuffer([1, 2, 3, 4]);
   var getterCount = 0;
   var withGetter = { get g() { getterCount++; return 9; } };
@@ -127,6 +131,7 @@ function makeCases(xwin, tamperTags) {
       ['map', srcMap, function (v) { return v instanceof Map && ORIG_MAP_SIZE(v) === 1 && ORIG_MAP_GET(v, 'k') === 7; }],
       ['set', srcSet, function (v) { return v instanceof Set && ORIG_SET_SIZE(v) === 2 && ORIG_SET_HAS(v, 3) && ORIG_SET_HAS(v, 4); }],
       ['arr', sparse, function (v) { return Array.isArray(v) && v.length === 3 && (0 in v) && v[0] === 1 && !(1 in v) && v[2] === 3; }],
+      ['arrprop', props, function (v) { return Array.isArray(v) && v.length === 3 && !(1 in v) && v[2] === 3 && v.id === 7 && v['01'] === 'z' && v.self === v && Object.keys(v).join() === '0,2,id,01,self'; }],
       ['buf', makeBuffer([9, 8]), function (v) { var u = new Uint8Array(v); return v instanceof ArrayBuffer && u.length === 2 && u[0] === 9 && u[1] === 8; }],
       ['ta', new Int16Array([10, -20]), function (v) { return v instanceof Int16Array && v.length === 2 && v[0] === 10 && v[1] === -20; }],
       ['dv', new DataView(dvBuf, 1, 2), function (v) { return v instanceof DataView && v.byteOffset === 1 && v.byteLength === 2 && v.getUint8(0) === 2 && v.getUint8(1) === 3; }],
@@ -211,6 +216,7 @@ onmessage = function (e) {
     case 'map': ok = v instanceof Map && v.size === 1 && v.get('k') === 7; break;
     case 'set': ok = v instanceof Set && v.size === 2 && v.has(3) && v.has(4); break;
     case 'arr': ok = Array.isArray(v) && v.length === 3 && (0 in v) && v[0] === 1 && !(1 in v) && v[2] === 3; break;
+    case 'arrprop': ok = Array.isArray(v) && v.length === 3 && !(1 in v) && v[2] === 3 && v.id === 7 && v['01'] === 'z' && v.self === v && Object.keys(v).join() === '0,2,id,01,self'; break;
     case 'buf': ok = v instanceof ArrayBuffer && new Uint8Array(v).join(',') === '9,8'; break;
     case 'ta': ok = v instanceof Int16Array && v.length === 2 && v[0] === 10 && v[1] === -20; break;
     case 'dv': ok = v instanceof DataView && v.byteOffset === 1 && v.byteLength === 2 && v.getUint8(0) === 2 && v.getUint8(1) === 3; break;

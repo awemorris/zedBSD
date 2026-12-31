@@ -161,6 +161,54 @@ layout_sticky_build(
 }
 
 /*
+ * Tells whether a box that its pin moves is inside a box painted scaled: the
+ * drawing would have to move it by the scaled move, which the pins do not say.
+ */
+int
+layout_sticky_scaled(
+	const struct layout_tree *tree)
+{
+	const struct layout_box *box;
+	const struct layout_box *up;
+	layout_unit origin_x;
+	layout_unit origin_y;
+	float scale_x;
+	float scale_y;
+	size_t index;
+	int depth;
+	int scaled;
+	int fixed;
+
+	/* Each box that moves, up to the next one that does (which is looked at in its own turn). */
+	for (index = 0; index < tree->sticky_count; index++) {
+		if (tree->pins[index + 1U].kind == LAYOUT_PIN_NONE)
+			continue;
+		box = tree->sticky[index];
+		up = box->out_of_flow && box->style->position == CSS_POSITION_FIXED ? layout_containing_box(box) : layout_above(box);
+		depth = 0;
+		while (up != NULL) {
+			if (depth > STICKY_DEPTH)
+				return 1;
+			depth++;
+			if (up->pin_serial == tree->serial && up->pin != 0 && up->pin < tree->pin_count && tree->pins[up->pin].kind != LAYOUT_PIN_NONE)
+				break;
+
+			/* A box painted scaled around it (a fixed box in the viewport can be the one). */
+			scaled = layout_paint_scale(up, &scale_x, &scale_y, &origin_x, &origin_y);
+			if (scaled)
+				return 1;
+			fixed = layout_fixed_to_viewport(up);
+			if (fixed)
+				break;
+			up = up->out_of_flow && up->style->position == CSS_POSITION_FIXED ? layout_containing_box(up) : layout_above(up);
+		}
+	}
+
+	/* No box that moves is in a scaled one. */
+	return 0;
+}
+
+/*
  * Moves the sticky boxes for a page scrolled by scroll_y; reports whether
  * any box moved (the display list is then built again).  Each box's pin is
  * made with the move: how far the boxes it holds move for any other scroll.

@@ -119,7 +119,11 @@ lsblk_collect(
 			need_table = 1;
 	}
 
-	/* Step 3: fills EACCES records from the public block table when available. */
+	/* The names of the hardware come only from the public block table. */
+	if ((wanted & LSBLK_WANT_HARDWARE) != 0U)
+		need_table = 1;
+
+	/* Step 3: fills EACCES records and the hardware names from the public block table when available. */
 	if (need_table != 0) {
 		table_entries = NULL;
 		table_count = 0U;
@@ -130,6 +134,8 @@ lsblk_collect(
 		}
 
 		error = lsblk_attach_table(list, table_entries, table_count, wanted);
+		if (error == 0)
+			error = lsblk_attach_hardware(list, table_entries, table_count);
 		free(table_entries);
 		if (error != 0) {
 			lsblk_list_free(list);
@@ -455,6 +461,56 @@ lsblk_attach_table(
 	}
 
 	/* Succeeded: matching EACCES records were updated. */
+	return 0;
+}
+
+/*
+ * Gives each record the names of its hardware and its partition table's kind.
+ */
+int
+lsblk_attach_hardware(
+	struct lsblk_list *list,
+	const struct system_block_info *entries,
+	size_t count)
+{
+	struct lsblk_device *device;
+	const struct system_block_info *entry;
+	size_t name_length;
+	size_t i;
+	size_t j;
+
+	/* Refuses a missing list, or missing entries for a nonzero count. */
+	if (list == NULL)
+		return EINVAL;
+	if (entries == NULL && count != 0U)
+		return EINVAL;
+
+	/* Matches every record against the table by device name. */
+	for (i = 0U; i < list->count; i++) {
+		device = &list->devices[i];
+		for (j = 0U; j < count; j++) {
+			entry = &entries[j];
+			if (entry->version != KERN_SYSTEM_BLOCK_VERSION ||
+			    entry->info.version != KERN_BLOCK_VERSION)
+				continue;
+
+			name_length = strnlen(entry->info.name, KERN_BLOCK_NAME_MAX);
+			if (name_length == 0U || name_length >= KERN_BLOCK_NAME_MAX)
+				continue;
+			if (strcmp(device->name, entry->info.name) != 0)
+				continue;
+
+			/* The strings are terminated whatever the kernel wrote. */
+			lsblk_copy_string(device->vendor, sizeof(device->vendor), entry->vendor, sizeof(entry->vendor));
+			lsblk_copy_string(device->model, sizeof(device->model), entry->model, sizeof(entry->model));
+			lsblk_copy_string(device->serial, sizeof(device->serial), entry->serial, sizeof(entry->serial));
+			lsblk_copy_string(device->table, sizeof(device->table), entry->table, sizeof(entry->table));
+			device->known |= LSBLK_KNOWN_HARDWARE;
+			break;
+		}
+	}
+
+	/* Succeeded: matching records hold their names. */
 	return 0;
 }
 

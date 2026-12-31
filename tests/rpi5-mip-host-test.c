@@ -249,6 +249,20 @@ kern_irq_unmask(
 	last_unmasked_irq = irq;
 }
 
+/* A line's name is only for listing, so there is nothing to record. */
+void
+kern_irq_name(
+	int irq,
+	kern_irq_handler_t function,
+	void *argument,
+	const char *name)
+{
+	(void)irq;
+	(void)function;
+	(void)argument;
+	(void)name;
+}
+
 int
 kern_irq_register(
 	int irq,

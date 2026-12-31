@@ -70,6 +70,11 @@ enum css_token_type {
 	CSS_TOKEN_EOF
 };
 
+/* What namespace a selector asks for: it says nothing (or *|), none (|), or one that @namespace declares. */
+#define CSS_NS_FREE	0
+#define CSS_NS_NONE	1
+#define CSS_NS_ONE	2
+
 /*
  * The kinds of simple selector.
  */
@@ -451,6 +456,7 @@ enum css_property {
 	CSS_PROP_MARGIN_BLOCK_START,
 	CSS_PROP_MARGIN_BLOCK_END,
 	CSS_PROP_TEXT_ORIENTATION,
+	CSS_PROP_TEXT_COMBINE,
 	CSS_PROP_OVERFLOW_INLINE,
 	CSS_PROP_OVERFLOW_BLOCK,
 	CSS_PROP_TRANSFORM_LIST,
@@ -767,6 +773,13 @@ struct css_simple {
 	int match;
 	/* An attribute selector's *|: the attribute may be in any namespace (otherwise only in none). */
 	int any_namespace;
+	/*
+	 * What namespace a type, universal or attribute selector asks for (CSS_NS_*), for CSS_NS_ONE its DOM_NS_* class, and for
+	 * a class of DOM_NS_OTHER the URI (an atom).
+	 */
+	int space;
+	int space_class;
+	struct vm_string *space_uri;
 	int case_insensitive;
 	int case_sensitive;
 	int pseudo;
