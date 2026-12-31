@@ -29,6 +29,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Why a value cannot cross between a script and a module. */
+static const char api_incompatible_text[] = "type incompatibility when transforming from/to JS";
+
 /* The most parameters or results a call keeps on the C stack; a call of more takes memory for them. */
 #define API_INLINE_VALUES	8U
 
@@ -368,6 +371,12 @@ function_called(
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
+	/* A type with a value scripts never see refuses the call before any argument is converted. */
+	if (type.closed != 0U) {
+		status = vm_throw_type_error(realm, api_incompatible_text);
+		return vm_pin_return(realm->heap, mark, status);
+	}
+
 	/* The places of the values, held until the call is done. */
 	status = api_room_take(realm->heap, &room, &type);
 	if (status != 0)
@@ -490,6 +499,12 @@ import_called(
 	status = wasm_type_of(body->type_number, &type);
 	if (status != 0)
 		return status;
+
+	/* A type with a value scripts never see refuses the call, and the script's function is not called. */
+	if (type.closed != 0U) {
+		status = vm_throw_type_error(realm, api_incompatible_text);
+		return status;
+	}
 
 	/* What the script gives back, and the places of the values. */
 	mark = vm_pin_enter(realm->heap);
@@ -721,7 +736,7 @@ api_from_js(
 		}
 		inside = wasm_api_function_inside(value);
 		if (inside == VM_VALUE_EMPTY) {
-			status = vm_throw_type_error(realm, "type incompatibility when transforming from/to JS");
+			status = vm_throw_type_error(realm, api_incompatible_text);
 			return status;
 		}
 		*reference = inside;
