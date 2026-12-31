@@ -16,6 +16,7 @@
 
 #include "glass.h"
 #include "ime.h"
+#include "notify-view.h"
 #include "record.h"
 
 #include <assert.h>
@@ -284,6 +285,13 @@ kwl_record_toggle(struct kwl_server *server, const char *why)
 {
 	(void)server;
 	(void)why;
+}
+
+/* Reports whether the notifications' log is open. */
+int
+kwl_notify_log_showing(void)
+{
+	return stub_notify_log_open;
 }
 
 /* The screen recording's panel is never open here. */

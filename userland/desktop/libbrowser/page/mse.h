@@ -95,10 +95,11 @@ void mse_buffer_remove(struct mse_source *source, struct mse_buffer *buffer);	/*
  * Makes room for incoming bytes before an append (coded frame eviction):
  * removes, first, the groups of frames that end at or before position
  * and either lie in a buffered range not holding position or were read
- * by the feed already; then, from the far end, the groups of the ranges
- * after position, but not the range of the last frame appended.  Returns
- * 0 when the buffer then holds incoming more within its quota, else
- * ENOSPC (what was removed stays removed).
+ * by the feed already; then, from the far end, the groups after position
+ * back to the group appended to last, which stays; then, where nothing is
+ * buffered at position, the groups from it on up to that one.  Returns 0
+ * when the buffer then holds incoming more within its quota, else ENOSPC
+ * (what was removed stays removed).
  */
 int mse_buffer_evict(struct mse_buffer *buffer, size_t incoming, double position);
 int mse_buffer_append(struct mse_buffer *buffer, const unsigned char *bytes, size_t length, struct mse_append *append);

@@ -457,6 +457,45 @@ kwl_bar_popups_dismiss(
 }
 
 /*
+ * Tells which of the bar's popups are open: bit 1 << kind for each kind of
+ * enum kwl_bar_popup.
+ */
+unsigned
+kwl_bar_popups_open(
+	void)
+{
+	unsigned open;
+	unsigned output;
+
+	/* The status panel and the menus its rows open. */
+	open = 0U;
+	if (kwl_status_panel_is_open())
+		open |= 1U << KWL_BAR_POPUP_STATUS;
+	if (kwl_volume_is_open())
+		open |= 1U << KWL_BAR_POPUP_VOLUME;
+	if (kwl_network_is_open())
+		open |= 1U << KWL_BAR_POPUP_NETWORK;
+	if (kwl_bluetooth_is_open())
+		open |= 1U << KWL_BAR_POPUP_BLUETOOTH;
+	if (kwl_power_menu_is_open())
+		open |= 1U << KWL_BAR_POPUP_POWER;
+	if (kwl_cloud_is_open())
+		open |= 1U << KWL_BAR_POPUP_CLOUD;
+	if (kwl_record_panel_is_open())
+		open |= 1U << KWL_BAR_POPUP_RECORD;
+	if (kwl_notify_log_showing())
+		open |= 1U << KWL_BAR_POPUP_NOTIFY_LOG;
+
+	/* The arrangement menu, on any output. */
+	output = kwl_arrange_menu_open_output();
+	if (output != KWL_PLANE_SLOTS)
+		open |= 1U << KWL_BAR_POPUP_ARRANGE;
+
+	/* Succeeded: what is open. */
+	return open;
+}
+
+/*
  * Dismisses any bar popup anchored to output slot.
  */
 void
@@ -500,6 +539,7 @@ kwl_bar_popups_bar_press(
 	uint32_t button,
 	uint32_t state)
 {
+	unsigned open;
 	int32_t left;
 	int32_t top;
 	int placed;
@@ -507,9 +547,11 @@ kwl_bar_popups_bar_press(
 	(void)button;
 	if (state == 0U)
 		return 0;
-	if (!kwl_status_panel_is_open() && !kwl_volume_is_open() &&
-	    !kwl_network_is_open() && !kwl_bluetooth_is_open() && !kwl_power_menu_is_open() && !kwl_cloud_is_open() &&
-	    !kwl_record_panel_is_open())
+
+	/* Only while one is open that is not the arrangement menu or the notifications' log, which have their own presses. */
+	open = kwl_bar_popups_open();
+	open &= ~(1U << KWL_BAR_POPUP_ARRANGE | 1U << KWL_BAR_POPUP_NOTIFY_LOG);
+	if (open == 0U)
 		return 0;
 	if (server->pointer_output >= KWL_PLANE_SLOTS)
 		return 0;

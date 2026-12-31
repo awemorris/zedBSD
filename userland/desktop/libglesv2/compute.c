@@ -284,6 +284,11 @@ compute_run(
 	if (skip)
 		return;
 
+	/* Room in the sampler cache, made while nothing of the dispatch is recorded yet. */
+	status = gles_samplers_room(context, state);
+	if (status != 0)
+		return;
+
 	/* The buffer ranges the storage blocks and the named uniform blocks read. */
 	status = compute_storages(context, state, program, storages);
 	if (status != 0)

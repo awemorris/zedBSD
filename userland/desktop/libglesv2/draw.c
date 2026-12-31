@@ -1927,6 +1927,11 @@ draw_program(
 	if (count == 0 || instances == 0)
 		return;
 
+	/* Room in the sampler cache, made while nothing of the draw is recorded yet. */
+	status = gles_samplers_room(context, state);
+	if (status != 0)
+		return;
+
 	/* Indices of a form Vulkan draws as they stand come from the element buffer's device copy, without being read again. */
 	direct = 0;
 	largest = (uint32_t)first + (uint32_t)count - 1U;
