@@ -290,6 +290,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/object.c \
 	$(LIBBROWSER_DIR)/webgpu/sampler.c \
 	$(LIBBROWSER_DIR)/webgpu/session.c \
+	$(LIBBROWSER_DIR)/webgpu/set-form.c \
 	$(LIBBROWSER_DIR)/webgpu/stage.c \
 	$(LIBBROWSER_DIR)/webgpu/stream.c \
 	$(LIBBROWSER_DIR)/webgpu/submit.c \
@@ -669,6 +670,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/run-format.c \
 	$(LIBBROWSER_DIR)/webgpu/run-memory.c \
 	$(LIBBROWSER_DIR)/webgpu/run-retire.c \
+	$(LIBBROWSER_DIR)/webgpu/run-sets.c \
 	$(LIBBROWSER_DIR)/webgpu/run-staging.c \
 	$(LIBBROWSER_DIR)/webgpu/run-submit.c \
 	$(LIBBROWSER_DIR)/paint/shared-image.c \

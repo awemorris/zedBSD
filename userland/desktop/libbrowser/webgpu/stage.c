@@ -169,7 +169,8 @@ webgpu_stage_layout_check(
 
 /*
  * Translates a stage that passed into SPIR-V with its constants; flags are
- * WGSL_EMIT_*.  The bindings are kept as the translation numbered them.
+ * WGSL_EMIT_*.  The bindings are kept as they were numbered: by the shape of the
+ * pipeline (set-form.c), else by the translation.
  */
 int
 webgpu_stage_translate(
@@ -180,8 +181,10 @@ webgpu_stage_translate(
 	struct wgsl_emit_request request;
 	int status;
 
-	/* The rows of the descriptors, which the translation decorates. */
-	status = wgsl_emit_bindings(stage->validated, stage->entry, &stage->bindings);
+	/* The rows of the descriptors, which the translation decorates; a shape may have numbered them already. */
+	status = 0;
+	if (stage->bindings.count == 0U)
+		status = wgsl_emit_bindings(stage->validated, stage->entry, &stage->bindings);
 	if (status != 0)
 		return status;
 

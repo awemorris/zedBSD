@@ -60,6 +60,7 @@ webgpu_device_open(
 	device->lost = 1;
 	device->object.invalid = 1;
 	wb_vector_init(&device->scopes, sizeof(struct webgpu_error_scope));
+	wb_vector_init(&device->forms, sizeof(struct webgpu_form *));
 
 	/* The adapter must have every feature that is asked for. */
 	if ((descriptor->features & ~session->features) != 0) {
@@ -194,6 +195,9 @@ webgpu_device_free(
 	/* The scopes still pushed. */
 	webgpu_errors_release(device);
 	wb_vector_release(&device->scopes);
+
+	/* Every pipeline is gone, and with it its shape. */
+	wb_vector_release(&device->forms);
 }
 
 /* Makes the limits of the device from the defaults and the requests; EINVAL with a text when one cannot be given. */

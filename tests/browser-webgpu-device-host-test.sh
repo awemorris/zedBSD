@@ -38,6 +38,7 @@ $directory/webgpu/client-buffer.c
 $directory/webgpu/compute-pipeline.c
 $directory/webgpu/layout-default.c
 $directory/webgpu/stage.c
+$directory/webgpu/set-form.c
 $directory/webgpu/dispatch.c
 $directory/webgpu/stream.c
 $directory/webgpu/format.c
