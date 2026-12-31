@@ -10984,7 +10984,6 @@ page_paint_verify_scene(
 	layout_unit whole_baked;
 	size_t at;
 	size_t grown;
-	size_t skipped;
 	uint32_t pin;
 	int was_verifying;
 	int error;
@@ -11014,10 +11013,8 @@ page_paint_verify_scene(
 	scroll_y = page->layout.sticky_scroll;
 	painted_scroll = page->painted_scroll_y;
 	grown = 0;
-	skipped = 0;
-	name = paint_scene_differs(scene, &whole, scroll_y, painted_scroll, &at, &grown, &skipped);
+	name = paint_scene_differs(scene, &whole, scroll_y, &at, &grown);
 	page->cache.scene_grown += grown;
-	page->cache.scene_skipped += skipped;
 
 	/* The pin of the item that differs and how far each side had moved its box, for the line that tells it. */
 	pin = 0;
@@ -11240,7 +11237,8 @@ page_set_paint_follow(
  * Takes a move of the boxes that stay with the viewport (moved says whether
  * the sticky pass moved any): the display list stands when the drawing can
  * move its items there by their pins, and is dropped to be painted again
- * when not.
+ * when not (a list painted again places its boxes at the whole scroll, so
+ * that a fraction of the scroll is left to the pins).
  */
 void
 page_paint_scrolled(
@@ -12248,14 +12246,14 @@ page_cache_report(
 
 	/* The styles of the engine that is still there too. */
 	page_cache_fold(page);
-	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu gated=%llu parallel_verified=%llu parallel_differ=%llu scenes=%llu scene_grown=%llu scene_skipped=%llu frames=%llu frame_engines=%llu frame_verified=%llu frame_mismatches=%llu frame_gated=%llu frame_grafts=%llu sizes_kept=%llu sizes_laid=%llu\n",
+	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu gated=%llu parallel_verified=%llu parallel_differ=%llu scenes=%llu scene_grown=%llu frames=%llu frame_engines=%llu frame_verified=%llu frame_mismatches=%llu frame_gated=%llu frame_grafts=%llu sizes_kept=%llu sizes_laid=%llu\n",
 	    names[page_cache_mode()], (unsigned long long)page->cache.engines, (unsigned long long)page->cache.styles,
 	    (unsigned long long)page->cache.style_hits, (unsigned long long)page->cache.invalidated, (unsigned long long)page->cache.layouts,
 	    (unsigned long long)page->cache.roots, (unsigned long long)page->cache.grafts, (unsigned long long)page->cache.graft_boxes,
 	    (unsigned long long)page->cache.intrinsic, (unsigned long long)page->cache.mismatches,
 	    (unsigned long long)page->cache.restyles, (unsigned long long)page->cache.restyle_hits, (unsigned long long)page->cache.gated,
 	    (unsigned long long)page->cache.parallel_verified, (unsigned long long)page->cache.parallel_differ,
-	    (unsigned long long)page->cache.scenes, (unsigned long long)page->cache.scene_grown, (unsigned long long)page->cache.scene_skipped,
+	    (unsigned long long)page->cache.scenes, (unsigned long long)page->cache.scene_grown,
 	    (unsigned long long)page->cache.frames,
 	    (unsigned long long)wb_stats_get(WB_STAT_STYLE_FRAME_ENGINES_COUNT), (unsigned long long)page->cache.frame_verified,
 	    (unsigned long long)page->cache.frame_mismatches, (unsigned long long)page->cache.frame_gated, (unsigned long long)page->cache.frame_grafts,
