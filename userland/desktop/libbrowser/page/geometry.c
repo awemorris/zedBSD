@@ -5179,8 +5179,8 @@ page_box_content_origin(
 }
 
 /*
- * Reports what scrollIntoView and focus() read of a box's scroll-margin, scroll-padding and scroll-snap-align, in the
- * layout's pixels.  The root element's scroll-padding is of the viewport, which its document scrolls.
+ * Reports what scrollIntoView and focus() read of a box's scroll-margin and scroll-padding, in the layout's
+ * pixels.  The root element's scroll-padding is of the viewport, which its document scrolls.
  */
 static void
 geometry_scroll_snap(
@@ -5197,8 +5197,6 @@ geometry_scroll_snap(
 	style = first->style;
 	for (side = 0; side < 4; side++)
 		box->scroll_margin[side] = (double)style->scroll_margin[side];
-	box->snap_align[0] = style->scroll_snap_align[0];
-	box->snap_align[1] = style->scroll_snap_align[1];
 	box->scroll_smooth = style->scroll_behavior == CSS_SCROLL_BEHAVIOR_SMOOTH;
 
 	/* The padding box, or for the root element the viewport and the way its document scrolls. */

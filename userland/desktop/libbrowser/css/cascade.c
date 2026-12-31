@@ -758,6 +758,8 @@ struct cascade_work {
 	int vt_class_count;
 	int vt_names;
 	int vt_siblings;
+	/* Whether a script set the time of its animations, which a paused one shows then too. */
+	int vt_timed;
 	/* The seconds the view transition's animations have run for the pseudo-element being styled (negative: no clock). */
 	float vt_elapsed;
 	/* The element being styled. */
@@ -6713,6 +6715,7 @@ cascade_style_same_but_custom(
  * https://drafts.csswg.org/css-will-change-1/#will-change
  * https://drafts.csswg.org/css-contain-2/#containment-paint
  * https://drafts.csswg.org/css-position-3/#fixed-pos
+ * https://drafts.csswg.org/css-view-transitions-1/#named-and-transitioning
  */
 int
 css_style_makes_context(
@@ -6727,7 +6730,7 @@ css_style_makes_context(
 	    style->clip_shape != NULL || style->transform_set || style->transform_own != 0 ||
 	    style->offset_path != NULL ||
 	    style->isolation != 0 || style->mix_blend_mode != 0 ||
-	    style->perspective.unit != CSS_UNIT_NONE || style->transform_3d ||
+	    style->perspective.unit != CSS_UNIT_NONE || style->transform_3d || style->view_transition_name != NULL ||
 	    (style->will_change_contains & CSS_WILL_CHANGE_CONTEXT) != 0 || masked)
 		return 1;
 
@@ -6743,8 +6746,8 @@ css_style_makes_context(
  * Tells whether a style's transform-style keeps the depth of its children:
  * preserve-3d, and nothing that paints the element and its content as one
  * (opacity under one, an overflow other than visible, a filter, a clip-path,
- * a mask, isolation, a blend mode, or paint containment), which makes the
- * used value flat.
+ * a mask, isolation, a blend mode, a view transition's name, or paint
+ * containment), which makes the used value flat.
  * https://drafts.csswg.org/css-transforms-2/#grouping-property-values
  */
 int
@@ -6757,7 +6760,7 @@ css_style_preserves_3d(
 
 	/* The effects that group the painting of the element with its content. */
 	if (style->opacity < 1.0f || style->filter_count != 0 || style->clip_url != NULL || style->clip_shape != NULL ||
-	    style->isolation != 0 || style->mix_blend_mode != 0 || css_style_masked(style))
+	    style->isolation != 0 || style->mix_blend_mode != 0 || style->view_transition_name != NULL || css_style_masked(style))
 		return 0;
 
 	/* Clipped or scrolled content. */
@@ -8139,7 +8142,8 @@ css_engine_compute_vt_pseudo(
 
 	/* The classes are the words of a list; the first four count. */
 	engine->work.vt_name = name;
-	engine->work.vt_siblings = siblings;
+	engine->work.vt_siblings = siblings & (CSS_VT_FIRST | CSS_VT_LAST);
+	engine->work.vt_timed = (siblings & CSS_VT_TIMED) != 0;
 	engine->work.vt_class_count = 0;
 	if (classes != NULL) {
 		length = classes->length;
@@ -8806,6 +8810,7 @@ cascade_compute(
 	int reverts;
 	int inside;
 	int input_type;
+	int list_rows;
 	int decorates;
 	int key;
 	const struct css_declaration *font_size;
@@ -9495,6 +9500,13 @@ cascade_compute(
 		if (style->native_look) {
 			decorates = cascade_author_decorates(style, matches, list.count);
 			if (decorates)
+				style->native_look = 0;
+		}
+
+		/* A drop-down shown as a menu's button is drawn from its own background and border. */
+		if (style->native_look && element->tag == DOM_TAG_SELECT && style->appearance == CSS_APPEARANCE_MENULIST_BUTTON) {
+			list_rows = dom_select_list_rows(element);
+			if (list_rows == 0)
 				style->native_look = 0;
 		}
 
@@ -34258,6 +34270,7 @@ cascade_animation_one(
 	float *at)
 {
 	struct cascade_interval interval;
+	struct css_animation timed;
 	int ends;
 	const struct css_keyframe *frame;
 	struct css_style *scratch;
@@ -34297,7 +34310,10 @@ cascade_animation_one(
 	clocked = clocks && cascade_animation_clocked(engine, element, pseudo, style, parent, rule, animation, index_of, scratch, &progress, &got);
 	if (!clocked && engine->work.vt_names && engine->work.vt_elapsed >= 0.0f) {
 		/* A view transition's pseudo-element runs by the transition's clock (the group's UA transform is not yet known, so it is left). */
-		got = cascade_animation_timed(animation, engine->work.vt_elapsed, &progress);
+		timed = *animation;
+		if (engine->work.vt_timed)
+			timed.paused = 0;
+		got = cascade_animation_timed(&timed, engine->work.vt_elapsed, &progress);
 		if (got && !cascade_animation_vt(engine, style, parent, rule, animation, scratch, progress)) {
 			free(scratch);
 			return 0;

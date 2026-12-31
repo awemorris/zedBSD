@@ -1108,6 +1108,8 @@ struct dom_document {
 	/* Loaded Documents own their final URL and normalized declared MIME essence. */
 	struct vm_string *resource_url;
 	struct vm_string *resource_mime;
+	/* A frame's blank document a navigation brought in place of another: it is not the frame's initial one. */
+	int blank_navigated;
 	/* The XML declaration's: the encoding it names (NULL: none) and standalone, and whether a script set the version of an HTML document. */
 	struct vm_string *xml_encoding;
 	int xml_standalone;
