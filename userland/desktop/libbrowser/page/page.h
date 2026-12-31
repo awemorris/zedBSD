@@ -472,6 +472,8 @@ struct page_frame_calls {
 	void (*remote_layers)(void *context, struct page *page);
 	/* Has the document the iframe's frame shows go to a fragment of its URL (attribute: the element's source names it; replace: its entry is replaced).  0 when it was asked; page_remote_fragment_done tells how it went. */
 	int (*remote_fragment)(void *context, struct dom_element *element, const char *url, int attribute, int replace);
+	/* The latest scene of a frame of another agent by its number, held, and its scroll (a view transition's picture keeps it). */
+	struct paint_scene *(*remote_scene)(void *context, uint64_t frame, layout_unit *scroll_x, layout_unit *scroll_y);
 };
 
 /*
@@ -3208,6 +3210,10 @@ int page_caret_rect(void *context, struct dom_node *node, uint32_t offset, int p
 int page_position_at(void *context, struct dom_node *root, double x, double y, struct dom_node **node, uint32_t *offset);
 int page_text_rects(void *context, struct dom_node *node, uint32_t start, uint32_t end, struct bind_rect *rects, size_t max, size_t *count);
 int page_view_transition(void *context, int step);
+/* The most names a view transition takes and the most memory its pictures of the old state hold (more: it is skipped). */
+#define PAGE_TRANSITION_NAMES_MAX	256U
+#define PAGE_TRANSITION_BYTES_MAX	((size_t)64U << 20)
+int page_view_transition_capture(struct page *page, const struct layout_tree *tree, struct layout_transition *transition);
 int page_vt_pseudo_style(void *context, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
 int page_view_transition_tick(struct page *page);
 int page_view_transition_follow(struct page *page);
