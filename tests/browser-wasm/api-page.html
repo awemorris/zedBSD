@@ -96,6 +96,18 @@ onload = async function () {
 		await new Promise(function (resolve) { setTimeout(resolve, 100); });
 		is(group + ' removed frame', (await WebAssembly.instantiate(made)) instanceof WebAssembly.Instance, true);
 
+		// The frame's Tag, JSTag and Exception are its own, and each takes the other's tag.
+		is(group + ' frame Tag', other.WebAssembly.Tag !== WebAssembly.Tag && other.WebAssembly.Exception !== WebAssembly.Exception, true);
+		is(group + ' frame JSTag', other.WebAssembly.JSTag !== WebAssembly.JSTag && other.WebAssembly.JSTag instanceof other.WebAssembly.Tag, true);
+		var theirTag = new other.WebAssembly.Tag({ parameters: ['i32'] });
+		var theirException = new other.WebAssembly.Exception(theirTag, [4]);
+		is(group + ' frame exception', theirException instanceof other.WebAssembly.Exception && !(theirException instanceof WebAssembly.Exception), true);
+		var mixed = new WebAssembly.Exception(theirTag, [5]);
+		is(group + ' their tag', Object.getPrototypeOf(mixed) === WebAssembly.Exception.prototype && mixed.is(theirTag), true);
+		is(group + ' their method', other.WebAssembly.Exception.prototype.getArg.call(mixed, theirTag, 0), 5);
+		var theirStack = new other.WebAssembly.Exception(theirTag, [6], { traceStack: true }).stack;
+		is(group + ' frame exception stack', typeof theirStack, 'string');
+
 		// A memory of the frame's, and what may not be done with the buffer of one.
 		var foreign = new other.WebAssembly.Memory({ initial: 1 });
 		var theirBuffer = foreign.buffer;
@@ -130,7 +142,10 @@ onload = async function () {
 
 		// Every object of WebAssembly's but a Module (clone.js) is refused by the clone, told by what it holds and not
 		// by what a script says of it.
+		var tag = new WebAssembly.Tag({ parameters: ['externref'] });
 		var objects = {
+			Tag: tag,
+			Exception: new WebAssembly.Exception(tag, [{}]),
 			Instance: new WebAssembly.Instance(new WebAssembly.Module(answering)),
 			Memory: new WebAssembly.Memory({ initial: 1 }),
 			Table: new WebAssembly.Table({ element: 'anyfunc', initial: 1 }),
@@ -171,6 +186,8 @@ onload = async function () {
 		poster.terminate();
 		var pipe = new MessageChannel();
 		is(group + ' post port', thrownBy(function () { pipe.port1.postMessage(held, [spare]); }), postRefused('MessagePort'));
+		is(group + ' post exception', thrownBy(function () { window.postMessage(objects.Exception, '*'); }),
+		    "DataCloneError: Failed to execute 'postMessage' on 'Window': #<Exception> could not be cloned.");
 		is(group + ' post kept', spare.byteLength, 8);
 
 		// A class of a frame's that has not read its WebAssembly gives the prototype the frame's object has when it is
@@ -191,6 +208,8 @@ onload = async function () {
 			Memory: [WebAssembly.Memory, [{ initial: 1 }]],
 			Table: [WebAssembly.Table, [{ element: 'anyfunc', initial: 1 }]],
 			Global: [WebAssembly.Global, [{ value: 'i32' }]],
+			Tag: [WebAssembly.Tag, [{ parameters: [] }]],
+			Exception: [WebAssembly.Exception, [tag, [null]]],
 			CompileError: [WebAssembly.CompileError, ['said']]
 		};
 		Object.keys(made).forEach(function (name) {
@@ -220,7 +239,7 @@ onload = async function () {
 		});
 		is(group + ' realm-gone runs no getter', getterRuns, 0);
 
-		is(group + ' worker', await fromWorker(), 'object,true,0,CompileError,true');
+		is(group + ' worker', await fromWorker(), 'object,true,0,CompileError,3,true,DataCloneError,true');
 	}
 	console.log('WASMAPI DONE');
 };

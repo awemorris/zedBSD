@@ -237,6 +237,8 @@ LIBBROWSER_SCRIPT_SOURCES += $(LIBBROWSER_DIR)/wasm/memory.c \
 	$(LIBBROWSER_DIR)/wasm/api-memory.c \
 	$(LIBBROWSER_DIR)/wasm/api-table.c \
 	$(LIBBROWSER_DIR)/wasm/api-global.c \
+	$(LIBBROWSER_DIR)/wasm/api-tag.c \
+	$(LIBBROWSER_DIR)/wasm/api-exception.c \
 	$(LIBBROWSER_DIR)/wasm/api-async.c \
 	$(LIBBROWSER_DIR)/wasm/compile-job.c
 endif
