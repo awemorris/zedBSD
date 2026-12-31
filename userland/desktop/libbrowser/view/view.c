@@ -609,7 +609,10 @@ struct browser_view {
 	struct wb_mutex render_lock;
 	struct text_system render_text;
 	int render_text_open;
-	/* When the glyphs of the drawing thread's text system, and of the page's (drawings of the caller's thread), are forgotten. */
+	/*
+	 * When the glyphs of the drawing text system (the drawing thread's, or a drawing of the caller's thread of a list
+	 * holding pictures), and of the page's (the other drawings of the caller's thread), are forgotten.
+	 */
 	struct view_glyph_budget render_budget;
 	struct view_glyph_budget page_budget;
 	/* The generation of the text system whose glyphs the GPU's atlas holds now (0: none yet). */
@@ -1063,6 +1066,7 @@ static void view_gpu_filters_again(struct browser_view *view, uint64_t frame, la
 static void view_trim_page_text(struct browser_view *view);
 static int view_trim_glyphs(struct view_glyph_budget *budget, struct text_system *system, uint32_t page_serial);
 static void view_render_frames(struct browser_view *view, const struct paint_scene *scene, struct paint_drawing *drawing);
+static int view_open_held(struct browser_view *view, struct paint_drawing *drawing, const struct paint_list **list, struct text_system **text);
 static uint64_t view_route_at(struct browser_view *view, uint64_t frame, float x, float y, struct page_pointer *pointer);
 static const struct paint_item *view_route_frame_item(const struct paint_list *list, uint64_t frame);
 static int view_route_page_hits(struct browser_view *view, float x, float y, uint64_t frame);
@@ -6213,6 +6217,9 @@ browser_view_draw_pixels(
 	size_t stride)
 {
 	struct paint_bitmap bitmap;
+	struct paint_drawing drawing;
+	const struct paint_list *list;
+	struct text_system *text;
 	unsigned char *row_start;
 	unsigned row;
 	int error;
@@ -6247,12 +6254,18 @@ browser_view_draw_pixels(
 	/* The frame this call draws is the navigation's frame, when it is the first or shows the first content. */
 	view_stats_note_list(&view->stats, &view->page->paint, view_drawn_scroll(view), view->height);
 
+	/* The list, with the pictures it holds in their places. */
+	error = view_open_held(view, &drawing, &list, &text);
+	if (error != 0)
+		return error;
+
 	/* Rows packed one after another are drawn in place. */
 	if (stride == (size_t)width * sizeof(uint32_t)) {
 		bitmap.pixels = pixels;
 		bitmap.width = (int)width;
 		bitmap.height = (int)height;
-		error = view_draw_software(&view->page->paint, &view->page->text, view_drawn_scroll(view), &bitmap, NULL);
+		error = view_draw_software(list, text, view_drawn_scroll(view), &bitmap, NULL);
+		paint_drawing_release(&drawing);
 		if (error != 0)
 			return error;
 
@@ -6262,9 +6275,12 @@ browser_view_draw_pixels(
 
 	/* Rows further apart are drawn into a packed bitmap first. */
 	error = paint_bitmap_create(&bitmap, (int)width, (int)height);
-	if (error != 0)
+	if (error != 0) {
+		paint_drawing_release(&drawing);
 		return error;
-	error = view_draw_software(&view->page->paint, &view->page->text, view_drawn_scroll(view), &bitmap, NULL);
+	}
+	error = view_draw_software(list, text, view_drawn_scroll(view), &bitmap, NULL);
+	paint_drawing_release(&drawing);
 	if (error != 0) {
 		paint_bitmap_release(&bitmap);
 		return error;
@@ -6503,6 +6519,9 @@ browser_view_draw(
 	VkSemaphore signal)
 {
 	const struct paint_list *used;
+	const struct paint_list *list;
+	struct paint_drawing drawing;
+	struct text_system *text;
 	struct paint_list turned;
 	VkFramebuffer framebuffer;
 	VkExtent2D extent;
@@ -6544,14 +6563,20 @@ browser_view_draw(
 	/* The drawing, submitted and waited for. */
 	extent.width = target->width;
 	extent.height = target->height - target->offset_y;
-	view_gpu_glyphs(view, &view->page->text);
-	error = view_turn_list(&view->page->paint, view->turn_degrees, &turned, &used);
+	error = view_open_held(view, &drawing, &list, &text);
 	if (error != 0)
 		return error;
+	view_gpu_glyphs(view, text);
+	error = view_turn_list(list, view->turn_degrees, &turned, &used);
+	if (error != 0) {
+		paint_drawing_release(&drawing);
+		return error;
+	}
 	view->gpu.turned = view->turn_degrees != 0;
-	result = paint_gpu_draw(&view->gpu, used, &view->page->text, view_drawn_scroll(view), framebuffer, extent, wait, signal, NULL);
+	result = paint_gpu_draw(&view->gpu, used, text, view_drawn_scroll(view), framebuffer, extent, wait, signal, NULL);
 	if (used == &turned)
 		wb_vector_release(&turned.items);
+	paint_drawing_release(&drawing);
 	if (result != VK_SUCCESS) {
 		error = view_gpu_failed(view, view->gpu.operation, result);
 		return error;
@@ -6573,6 +6598,9 @@ browser_view_record(
 	VkCommandBuffer commands)
 {
 	const struct paint_list *used;
+	const struct paint_list *list;
+	struct paint_drawing drawing;
+	struct text_system *text;
 	struct paint_list turned;
 	VkFramebuffer framebuffer;
 	VkExtent2D extent;
@@ -6620,12 +6648,25 @@ browser_view_record(
 	/* The frame's instances and atlas, written by the host now. */
 	extent.width = target->width;
 	extent.height = target->height - target->offset_y;
-	view_gpu_glyphs(view, &view->page->text);
-	error = view_turn_list(&view->page->paint, view->turn_degrees, &turned, &used);
+	error = view_open_held(view, &drawing, &list, &text);
+	if (error != 0)
+		return error;
+
+	/* The pictures the recording draws are kept until the next one (the caller's commands may run until then). */
+	if (view->drawn_frames_set)
+		paint_drawing_release(&view->drawn_frames);
+	view->drawn_frames = drawing;
+	view->drawn_frames_set = 1;
+	if (drawing.resolved)
+		list = &view->drawn_frames.list;
+
+	/* The frame's glyphs and items. */
+	view_gpu_glyphs(view, text);
+	error = view_turn_list(list, view->turn_degrees, &turned, &used);
 	if (error != 0)
 		return error;
 	view->gpu.turned = view->turn_degrees != 0;
-	result = paint_gpu_prepare(&view->gpu, used, &view->page->text, view_drawn_scroll(view), extent, NULL);
+	result = paint_gpu_prepare(&view->gpu, used, text, view_drawn_scroll(view), extent, NULL);
 	if (result != VK_SUCCESS) {
 		if (used == &turned)
 			wb_vector_release(&turned.items);
@@ -7763,6 +7804,44 @@ view_render_frames(
 	if (frames != NULL)
 		remotes = view_frames_remotes(frames);
 	(void)paint_frames_resolve(scene, view_remotes_scene, remotes, drawing);
+}
+
+/*
+ * Gives the list and the text system a drawing of the caller's thread reads: the page's own, or, when its list holds
+ * pictures (a view transition's), the list resolved into drawing, with the drawing text system for the faces.  The
+ * caller releases drawing.
+ */
+static int
+view_open_held(
+	struct browser_view *view,
+	struct paint_drawing *drawing,
+	const struct paint_list **list,
+	struct text_system **text)
+{
+	int changed;
+	int error;
+
+	/* The page's own, when its list holds no picture. */
+	paint_drawing_init(drawing);
+	*list = &view->page->paint;
+	*text = &view->page->text;
+	error = paint_list_open_held(&view->page->paint, &view->page->text, drawing);
+	if (error != 0 || !drawing->resolved)
+		return error;
+
+	/* The faces of the page and the pictures (a GPU atlas of other glyphs starts over). */
+	error = view_render_text(view, drawing->faces, drawing->adjust, view->page_serial, &changed);
+	if (error != 0) {
+		paint_drawing_release(drawing);
+		return error;
+	}
+	if (changed && view->gpu_open)
+		paint_gpu_forget_glyphs(&view->gpu);
+
+	/* Succeeded: the pictures are drawn in their places. */
+	*list = &drawing->list;
+	*text = &view->render_text;
+	return 0;
 }
 
 /*

@@ -171,14 +171,18 @@ xfer_get(
 	const struct xfer_copy_options *options)
 {
 	struct copy_context context;
-	int result;
+	int error;
 
 	/* The server is the source, this machine the target. */
 	memset(&context, 0, sizeof(context));
 	context.options = options;
 	context.source = link;
-	result = copy_run(&context, from, to);
-	return result;
+	error = copy_run(&context, from, to);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: everything was copied. */
+	return 0;
 }
 
 /*
@@ -192,14 +196,18 @@ xfer_put(
 	const struct xfer_copy_options *options)
 {
 	struct copy_context context;
-	int result;
+	int error;
 
 	/* This machine is the source, the server the target. */
 	memset(&context, 0, sizeof(context));
 	context.options = options;
 	context.target = link;
-	result = copy_run(&context, from, to);
-	return result;
+	error = copy_run(&context, from, to);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: everything was copied. */
+	return 0;
 }
 
 /*
@@ -214,15 +222,19 @@ xfer_relay(
 	const struct xfer_copy_options *options)
 {
 	struct copy_context context;
-	int result;
+	int error;
 
 	/* Both sides are servers. */
 	memset(&context, 0, sizeof(context));
 	context.options = options;
 	context.source = source;
 	context.target = target;
-	result = copy_run(&context, from, to);
-	return result;
+	error = copy_run(&context, from, to);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: everything was copied. */
+	return 0;
 }
 
 /* Expands the source, looks at the destination and copies each match. */
@@ -274,6 +286,8 @@ copy_run(
 		length = strlen(from);
 		while (length > 1U && from[length - 1U] == '/')
 			length--;
+
+		/* "~" or "~/": the home directory itself. */
 		same = strncmp(from, "~", length);
 		if (length == 1U && same == 0)
 			home = 1;
@@ -282,11 +296,15 @@ copy_run(
 		error = xfer_remote_match(context->source, source_path, &matches);
 		if (matches.refused)
 			copy_report_text(context, from, "refused a name the server sent", NULL, 0);
+
+		/* A pattern that matched nothing ends here. */
 		if (error != 0) {
 			copy_report(context, context->source, from, error);
 			xfer_list_free(&matches);
 			if (context->broken)
 				return EPIPE;
+
+			/* The pattern failed and said why. */
 			return EIO;
 		}
 	} else {
@@ -304,6 +322,8 @@ copy_run(
 	error = copy_stat(context->target, target_path, 1, &attrs);
 	if (error == EPIPE)
 		copy_report(context, context->target, to, error);
+
+	/* Notes whether there is one, and whether it is a directory. */
 	if (error == 0) {
 		to_exists = 1;
 		kind = copy_kind_of(&attrs);
@@ -312,7 +332,9 @@ copy_run(
 	}
 
 	/* Several sources need a directory to go into. */
-	if (matches.count > 1U && !to_is_directory && !context->broken) {
+	if (matches.count > 1U &&
+	    !to_is_directory &&
+	    !context->broken) {
 		copy_report(context, NULL, to, ENOTDIR);
 		xfer_list_free(&matches);
 		return EIO;
@@ -323,6 +345,8 @@ copy_run(
 		stopped = copy_stopped(context);
 		if (context->broken || stopped)
 			break;
+
+		/* Copies this match. */
 		copy_source(context, matches.entries[index].name, target_path, to_is_directory, to_exists, home);
 	}
 
@@ -332,9 +356,13 @@ copy_run(
 	/* Reports how the copy ended. */
 	if (context->broken)
 		return EPIPE;
+
+	/* A lost connection is reported before a signal. */
 	stopped = copy_stopped(context);
 	if (stopped)
 		return EINTR;
+
+	/* Something failed on the way. */
 	if (context->failed)
 		return EIO;
 
@@ -370,7 +398,8 @@ copy_source(
 
 	/* Only files, and directories with -r, are copied. */
 	kind = copy_kind_of(&attrs);
-	if (kind != COPY_FILE && !(kind == COPY_DIRECTORY && context->options->recurse)) {
+	if (kind != COPY_FILE &&
+	    !(kind == COPY_DIRECTORY && context->options->recurse)) {
 		copy_report_text(context, from, "not a regular file", NULL, 0);
 		return;
 	}
@@ -405,7 +434,9 @@ copy_source(
 
 		/* The destination is the joined path. */
 		to = joined;
-	} else if (kind == COPY_DIRECTORY && to_exists && !to_is_directory) {
+	} else if (kind == COPY_DIRECTORY &&
+		   to_exists &&
+		   !to_is_directory) {
 		copy_report(context, NULL, to, ENOTDIR);
 		return;
 	}
@@ -455,6 +486,7 @@ copy_directory(
 	uint32_t mode;
 	size_t index;
 	enum copy_kind kind;
+	size_t from_size;
 	int abandoned;
 	int created;
 	int stopped;
@@ -502,12 +534,17 @@ copy_directory(
 		}
 	}
 
-	/* The room for the paths of the entries. */
+	/* The room for the path of an entry in the source. */
 	child_from = malloc(XFER_PATH_MAX + 1U);
+	if (child_from == NULL) {
+		copy_report(context, NULL, from, ENOMEM);
+		return;
+	}
+
+	/* And for its path in the destination. */
 	child_to = malloc(XFER_PATH_MAX + 1U);
-	if (child_from == NULL || child_to == NULL) {
+	if (child_to == NULL) {
 		free(child_from);
-		free(child_to);
 		copy_report(context, NULL, from, ENOMEM);
 		return;
 	}
@@ -515,7 +552,8 @@ copy_directory(
 	/* Says which directory is being copied. */
 	if (context->options->entering != NULL) {
 		printf("%s ", context->options->entering);
-		xfer_print_name(stdout, (const uint8_t *)from, strlen(from));
+		from_size = strlen(from);
+		xfer_print_name(stdout, (const uint8_t *)from, from_size);
 		fputc('\n', stdout);
 		(void)fflush(stdout);
 	}
@@ -533,6 +571,8 @@ copy_directory(
 		stopped = copy_stopped(context);
 		if (context->broken || stopped)
 			break;
+
+		/* Copies this entry. */
 		copy_child(context, from, to, &list.entries[index], child_from, child_to, depth);
 	}
 
@@ -567,6 +607,8 @@ copy_child(
 	usable = xfer_entry_name_check((const uint8_t *)entry->name, entry->name_size);
 	if (usable == EAGAIN)
 		return;
+
+	/* A name that would leave the directory is refused. */
 	if (usable != 0) {
 		copy_report_text(context, from, "refused a name the server sent", (const uint8_t *)entry->name, entry->name_size);
 		return;
@@ -576,6 +618,8 @@ copy_child(
 	error = xfer_path_join(from, entry->name, entry->name_size, child_from, XFER_PATH_MAX + 1U);
 	if (error == 0)
 		error = xfer_path_join(to, entry->name, entry->name_size, child_to, XFER_PATH_MAX + 1U);
+
+	/* A path too long for the protocol ends this entry. */
 	if (error != 0) {
 		copy_report(context, NULL, from, error);
 		return;
@@ -632,16 +676,24 @@ copy_directory_attrs(
 		error = 0;
 		if ((attrs->flags & SSH_FILEXFER_ATTR_PERMISSIONS) != 0)
 			error = copy_chmod(context->target, to, mode);
+
+		/* The times, once the mode is in. */
 		if (error == 0 && (attrs->flags & SSH_FILEXFER_ATTR_ACMODTIME) != 0)
 			error = copy_set_times(context->target, to, attrs);
+
+		/* Reports what could not be set. */
 		if (error != 0)
 			copy_report(context, context->target, to, error);
+
+		/* With -p nothing more is changed. */
 		return;
 	}
 
 	/* Without -p only the owner bits added while it was filled are taken back. */
 	if (!created || (mode & 0700U) == 0700U)
 		return;
+
+	/* Asks what the directory has now. */
 	error = copy_stat(context->target, to, 1, &made);
 	if (error == 0 && (made.flags & SSH_FILEXFER_ATTR_PERMISSIONS) != 0) {
 		wanted = made.permissions & 0777U & ~(0700U & ~mode);
@@ -665,6 +717,7 @@ copy_file(
 	struct copy_file *file;
 	const char *name;
 	size_t name_size;
+	uint64_t total;
 	int complete;
 	int result;
 	int error;
@@ -687,9 +740,13 @@ copy_file(
 	file->window = context->options->requests;
 	if (file->window == 0 || file->window > COPY_REQUESTS)
 		file->window = COPY_REQUESTS;
+
+	/* How much each request asks for. */
 	file->chunk = context->options->chunk;
 	if (file->chunk == 0)
 		file->chunk = COPY_CHUNK;
+
+	/* A larger request than the server's limit is cut down. */
 	if (file->chunk > SSH_SFTP_READ_MAX)
 		file->chunk = SSH_SFTP_READ_MAX;
 
@@ -714,11 +771,20 @@ copy_file(
 	xfer_last_name(from, &name, &name_size);
 	if (name_size == 0)
 		name = from;
-	xfer_progress_start(&file->progress, name, file->size_known ? file->size : 0, file->next_offset, context->options->quiet);
+
+	/* The progress line of the file. */
+	total = 0;
+	if (file->size_known)
+		total = file->size;
+
+	/* Shows the line while the data moves. */
+	xfer_progress_start(&file->progress, name, total, file->next_offset, context->options->quiet);
 	result = copy_pump(context, file);
 	xfer_progress_end(&file->progress);
 	complete = 0;
-	if (result == 0 && !file->failed && file->eof_at != COPY_NONE)
+	if (result == 0 &&
+	    !file->failed &&
+	    file->eof_at != COPY_NONE)
 		complete = 1;
 
 	/* Cuts, sets the attributes and closes. */
@@ -726,6 +792,8 @@ copy_file(
 		copy_finish_remote(context, file, &source_attrs, complete);
 	else
 		copy_finish_local(context, file, &source_attrs, complete);
+
+	/* Closes the source and releases the state. */
 	copy_close_source(context, file);
 	free(file->buffer);
 	free(file);
@@ -782,6 +850,8 @@ copy_open_source(
 	file->size = (uint64_t)status.st_size;
 	if (file->size > 0)
 		file->size_known = 1;
+
+	/* The buffer the pieces are read into. */
 	file->buffer = malloc(file->chunk);
 	if (file->buffer == NULL) {
 		copy_report(context, NULL, file->from, ENOMEM);
@@ -820,6 +890,7 @@ copy_open_target(
 	if ((attrs->flags & SSH_FILEXFER_ATTR_PERMISSIONS) != 0)
 		mode = attrs->permissions & 0777U;
 
+	/* Opens it on its side. */
 	if (context->target != NULL) {
 		/* The server applies its umask to these bits. */
 		memset(&wanted, 0, sizeof(wanted));
@@ -869,13 +940,17 @@ copy_open_target(
 	}
 
 	/* A continued copy starts where the destination ends. */
-	if (context->options->append && file->original_known && file->target_regular != 0) {
+	if (context->options->append &&
+	    file->original_known &&
+	    file->target_regular != 0) {
 		if ((attrs->flags & SSH_FILEXFER_ATTR_SIZE) != 0 && file->original > attrs->size) {
 			copy_report_text(context, file->to, "larger than the source", NULL, 0);
 			if (context->target != NULL)
 				(void)xfer_remote_close(context->target, file->target_handle, file->target_handle_size);
 			else
 				(void)close(file->target_fd);
+
+			/* Refuses to continue a copy past the end of the source. */
 			return EINVAL;
 		}
 
@@ -924,6 +999,8 @@ copy_pump(
 		abandoned = copy_abandoned(context);
 		if (abandoned)
 			return EINTR;
+
+		/* Sends what the window allows. */
 		copy_issue(context, file);
 		if (context->broken)
 			return EPIPE;
@@ -933,6 +1010,8 @@ copy_pump(
 			stopped = copy_stopped(context);
 			if (file->failed || stopped)
 				break;
+
+			/* The source ended and everything before its end is asked for. */
 			if (file->eof_at != COPY_NONE && file->next_offset >= file->eof_at)
 				break;
 		}
@@ -976,28 +1055,40 @@ copy_issue(
 		stopped = copy_stopped(context);
 		if (stopped)
 			break;
+
+		/* Nothing is asked past the end of the source. */
 		if (file->eof_at != COPY_NONE && file->next_offset >= file->eof_at)
 			break;
+
+		/* An offset past what a file can have ends the file. */
 		if (file->next_offset > COPY_OFFSET_MAX - file->chunk) {
 			copy_fail_file(context, file, NULL, file->from, EFBIG, file->next_offset);
 			break;
 		}
+
+		/* The requests in flight stay within the client's output buffer. */
 		if (file->flight_bytes + file->chunk > COPY_FLIGHT_BYTES)
 			break;
+
+		/* The rate limit holds the next request back. */
 		if (context->options->limit_bytes != 0) {
 			now = xfer_clock_us();
 			if (now < context->next_us)
 				break;
 		}
 
-
 		/* A remote source reads; a local one reads here and writes remotely. */
 		if (context->source != NULL) {
 			if (file->reading >= file->window)
 				break;
+
 			/* Past the known size one request at a time looks for the end. */
-			if (file->size_known && file->next_offset >= file->size && file->reading > 0)
+			if (file->size_known &&
+		    file->next_offset >= file->size &&
+		    file->reading > 0)
 				break;
+
+			/* Asks for the next piece. */
 			copy_issue_read(context, file, file->next_offset, file->chunk);
 			file->next_offset += file->chunk;
 			copy_charge(context, file->chunk);
@@ -1005,6 +1096,8 @@ copy_issue(
 			ready = copy_target_ready(context);
 			if (file->writing >= file->window || !ready)
 				break;
+
+			/* Reads a piece here and sends it. */
 			sent = copy_issue_local(context, file);
 			if (!sent)
 				break;
@@ -1020,6 +1113,7 @@ copy_issue_read(
 	uint64_t offset,
 	uint32_t length)
 {
+	struct sftp_client *client;
 	struct copy_request *record;
 	int error;
 
@@ -1031,7 +1125,8 @@ copy_issue_read(
 	}
 
 	/* Sends the request. */
-	error = sftp_client_read(xfer_link_client(context->source), file->source_handle, file->source_handle_size, offset, length, &record->id);
+	client = xfer_link_client(context->source);
+	error = sftp_client_read(client, file->source_handle, file->source_handle_size, offset, length, &record->id);
 	if (error != 0) {
 		copy_fail_file(context, file, context->source, file->from, error, offset);
 		return;
@@ -1055,6 +1150,7 @@ copy_issue_write(
 	const uint8_t *data,
 	size_t size)
 {
+	struct sftp_client *client;
 	struct copy_request *record;
 	int error;
 
@@ -1066,7 +1162,8 @@ copy_issue_write(
 	}
 
 	/* Sends the request; the data is copied into the client's buffer. */
-	error = sftp_client_write(xfer_link_client(context->target), file->target_handle, file->target_handle_size, offset, data, size, &record->id);
+	client = xfer_link_client(context->target);
+	error = sftp_client_write(client, file->target_handle, file->target_handle_size, offset, data, size, &record->id);
 	if (error != 0) {
 		copy_fail_file(context, file, context->target, file->to, error, offset);
 		return;
@@ -1112,6 +1209,8 @@ copy_issue_local(
 	copy_issue_write(context, file, file->next_offset, file->buffer, (size_t)got);
 	file->next_offset += (uint64_t)got;
 	copy_charge(context, (size_t)got);
+
+	/* Succeeded: one more piece is on its way. */
 	return 1;
 }
 
@@ -1120,6 +1219,7 @@ static int
 copy_target_ready(
 	struct copy_context *context)
 {
+	struct sftp_client *client;
 	size_t queued;
 	unsigned room;
 
@@ -1128,8 +1228,9 @@ copy_target_ready(
 		return 1;
 
 	/* The client must have a free slot and its buffer must not be full. */
-	room = sftp_client_room(xfer_link_client(context->target));
-	(void)sftp_client_output(xfer_link_client(context->target), &queued);
+	client = xfer_link_client(context->target);
+	room = sftp_client_room(client);
+	(void)sftp_client_output(client, &queued);
 	if (room == 0 || queued >= COPY_FLIGHT_BYTES)
 		return 0;
 
@@ -1154,6 +1255,8 @@ copy_replies(
 		error = xfer_link_next(context->target, &reply);
 		if (error == EAGAIN)
 			break;
+
+		/* A broken stream ends the copy. */
 		if (error != 0)
 			return EPIPE;
 
@@ -1167,9 +1270,13 @@ copy_replies(
 		ready = copy_target_ready(context);
 		if (!ready && !file->failed)
 			break;
+
+		/* Takes the next answer of the source. */
 		error = xfer_link_next(context->source, &reply);
 		if (error == EAGAIN)
 			break;
+
+		/* A broken stream ends the copy. */
 		if (error != 0)
 			return EPIPE;
 
@@ -1252,12 +1359,16 @@ copy_reply(
 		if (error == ENODATA) {
 			if (request.offset < file->eof_at)
 				file->eof_at = request.offset;
+
+			/* The end of the file is not an answer with data. */
 			return;
 		}
 
 		/* Anything else, an OK among them, is a failure. */
 		if (error == 0)
 			error = EPROTO;
+
+		/* Records the failure of this request. */
 		copy_fail_file(context, file, link, path, error, request.offset);
 		return;
 	}
@@ -1285,6 +1396,8 @@ copy_data(
 	if (file->failed) {
 		if (offset < file->failed_at)
 			file->failed_at = offset;
+
+		/* Nothing is written after a failure. */
 		return;
 	}
 
@@ -1300,6 +1413,8 @@ copy_data(
 		if (file->failed) {
 			if (offset + reply->data_size < file->failed_at)
 				file->failed_at = offset + reply->data_size;
+
+			/* The rest is not asked for after a failure. */
 			return;
 		}
 
@@ -1334,13 +1449,19 @@ copy_deliver(
 			sent = pwrite(file->target_fd, data + written, size - written, (off_t)(offset + written));
 		else
 			sent = write(file->target_fd, data + written, size - written);
+
+		/* An interrupted write is tried again. */
 		if (sent < 0 && errno == EINTR)
 			continue;
+
+		/* A write that stops here fails the file. */
 		if (sent <= 0) {
 			/* A write that takes nothing is taken for a device error. */
 			error = EIO;
 			if (sent < 0)
 				error = errno;
+
+			/* Records where the file stopped being whole. */
 			copy_fail_file(context, file, NULL, file->to, error, offset + written);
 			return;
 		}
@@ -1352,6 +1473,8 @@ copy_deliver(
 	/* The bytes are on this machine. */
 	if (offset + size > file->written_end)
 		file->written_end = offset + size;
+
+	/* Counts the bytes and shows them. */
 	file->done += size;
 	xfer_progress_update(&file->progress, file->done);
 }
@@ -1388,6 +1511,8 @@ copy_wait_ms(
 	left = context->next_us - xfer_clock_us();
 	if (left <= 0 || left / 1000 >= COPY_POLL_MS)
 		return COPY_POLL_MS;
+
+	/* Rounds up, so the loop does not wake before the time. */
 	return (int)(left / 1000) + 1;
 }
 
@@ -1407,6 +1532,8 @@ copy_charge(
 	now = xfer_clock_us();
 	if (context->next_us < now - 1000000)
 		context->next_us = now - 1000000;
+
+	/* Moves the time on by what these bytes take. */
 	context->next_us += (int64_t)((uint64_t)bytes * 1000000U / context->options->limit_bytes);
 }
 
@@ -1422,6 +1549,8 @@ copy_contiguous(
 	end = file->next_offset;
 	if (file->eof_at < end)
 		end = file->eof_at;
+
+	/* Nor past the first failure. */
 	if (file->failed_at < end)
 		end = file->failed_at;
 
@@ -1460,7 +1589,9 @@ copy_finish_local(
 
 		/* Cuts when the file is longer, or for a finished copy of any other length. */
 		failed = fstat(file->target_fd, &status);
-		if (failed == 0 && ((uint64_t)status.st_size > length || (complete && (uint64_t)status.st_size != length))) {
+		if (failed == 0 &&
+		    ((uint64_t)status.st_size > length ||
+		     (complete && (uint64_t)status.st_size != length))) {
 			failed = ftruncate(file->target_fd, (off_t)length);
 			if (failed != 0)
 				copy_report(context, NULL, file->to, errno);
@@ -1468,7 +1599,9 @@ copy_finish_local(
 	}
 
 	/* With -p the bits and times of the source, on a regular file only. */
-	if (complete && context->options->preserve && file->target_regular) {
+	if (complete &&
+	    context->options->preserve &&
+	    file->target_regular) {
 		error = 0;
 		if ((attrs->flags & SSH_FILEXFER_ATTR_PERMISSIONS) != 0) {
 			failed = fchmod(file->target_fd, (mode_t)(attrs->permissions & 0777U));
@@ -1495,6 +1628,8 @@ copy_finish_local(
 	failed = close(file->target_fd);
 	if (failed != 0)
 		copy_report(context, NULL, file->to, errno);
+
+	/* The descriptor is closed now. */
 	file->target_fd = -1;
 }
 
@@ -1520,7 +1655,11 @@ copy_finish_remote(
 	present = file->written_end;
 	if (file->original > present)
 		present = file->original;
-	if (complete && file->target_regular != 0 && (!file->original_known || present > file->eof_at)) {
+
+	/* Cuts a longer file, when the server can tell or may have had more. */
+	if (complete &&
+	    file->target_regular != 0 &&
+	    (!file->original_known || present > file->eof_at)) {
 		memset(&wanted, 0, sizeof(wanted));
 		wanted.flags = SSH_FILEXFER_ATTR_SIZE;
 		wanted.size = file->eof_at;
@@ -1530,7 +1669,9 @@ copy_finish_remote(
 	}
 
 	/* With -p the bits and times of the source. */
-	if (complete && context->options->preserve && file->target_regular != 0) {
+	if (complete &&
+	    context->options->preserve &&
+	    file->target_regular != 0) {
 		memset(&wanted, 0, sizeof(wanted));
 		if ((attrs->flags & SSH_FILEXFER_ATTR_PERMISSIONS) != 0) {
 			wanted.flags |= SSH_FILEXFER_ATTR_PERMISSIONS;
@@ -1577,9 +1718,13 @@ copy_close_source(
 	/* A handle, unless the connection is gone or given up. */
 	if (context->source == NULL || file->source_handle_size == 0)
 		return;
+
+	/* A connection that is gone or given up is not asked. */
 	abandoned = copy_abandoned(context);
 	if (context->broken || abandoned)
 		return;
+
+	/* Closes the handle. */
 	error = xfer_remote_close(context->source, file->source_handle, file->source_handle_size);
 	if (error != 0)
 		copy_report(context, context->source, file->from, error);
@@ -1602,6 +1747,8 @@ copy_fail_file(
 	/* One line is enough for one file. */
 	if (!file->failed)
 		copy_report(context, link, path, error);
+
+	/* The file has failed; no more requests are made for it. */
 	file->failed = 1;
 }
 
@@ -1653,6 +1800,8 @@ copy_report(
 	if (error == EPIPE) {
 		if (!context->broken)
 			xfer_print_error(context->options->program, path, "connection closed", NULL, 0);
+
+		/* Nothing more is asked of the connection. */
 		context->broken = 1;
 		context->failed = 1;
 		return;
@@ -1669,6 +1818,8 @@ copy_report(
 	reason = strerror(error);
 	if (link != NULL && error == EIO)
 		reason = "Failure";
+
+	/* Prints the line. */
 	copy_report_text(context, path, reason, detail, detail_size);
 }
 
@@ -1695,6 +1846,8 @@ copy_pass_over(
 	/* The line is the same either way. */
 	if (!context->options->pass_special)
 		context->failed = 1;
+
+	/* Names the entry. */
 	xfer_print_error(context->options->program, path, "not a regular file", NULL, 0);
 }
 
@@ -1715,6 +1868,8 @@ copy_stat(
 		error = xfer_remote_stat(link, path, follow, attrs);
 		if (error != 0)
 			return error;
+
+		/* Succeeded: the server's attributes are filled. */
 		return 0;
 	}
 
@@ -1724,8 +1879,12 @@ copy_stat(
 		failed = stat(path, &status);
 	else
 		failed = lstat(path, &status);
+
+	/* A path that cannot be read gives its errno. */
 	if (failed != 0)
 		return errno;
+
+	/* Takes the attributes of the file. */
 	copy_attrs_of(&status, attrs);
 
 	/* Succeeded: the attributes are filled. */
@@ -1749,8 +1908,12 @@ copy_attrs_of(
 	/* The times only when 32 bits hold them. */
 	if (status->st_atime < 0 || (uint64_t)status->st_atime > 0xffffffffU)
 		return;
+
+	/* The modification time too. */
 	if (status->st_mtime < 0 || (uint64_t)status->st_mtime > 0xffffffffU)
 		return;
+
+	/* Both times fit. */
 	attrs->flags |= SSH_FILEXFER_ATTR_ACMODTIME;
 	attrs->atime = (uint32_t)status->st_atime;
 	attrs->mtime = (uint32_t)status->st_mtime;
@@ -1766,6 +1929,8 @@ copy_kind_of(
 	/* Without the permissions, or their type bits, the kind is unknown. */
 	if ((attrs->flags & SSH_FILEXFER_ATTR_PERMISSIONS) == 0)
 		return COPY_UNKNOWN;
+
+	/* The type bits tell the kind. */
 	mode = (mode_t)attrs->permissions;
 	if ((mode & S_IFMT) == 0)
 		return COPY_UNKNOWN;
@@ -1773,9 +1938,9 @@ copy_kind_of(
 	/* The kinds a copy tells apart. */
 	if (S_ISREG(mode))
 		return COPY_FILE;
-	if (S_ISDIR(mode))
+	else if (S_ISDIR(mode))
 		return COPY_DIRECTORY;
-	if (S_ISLNK(mode))
+	else if (S_ISLNK(mode))
 		return COPY_LINK;
 
 	/* A FIFO, a socket or a device. */
@@ -1796,6 +1961,8 @@ copy_list(
 		error = xfer_remote_list(link, path, list);
 	else
 		error = copy_list_local(path, list);
+
+	/* Reports why the directory could not be listed. */
 	if (error != 0)
 		return error;
 
@@ -1862,6 +2029,8 @@ copy_mkdir(
 		error = xfer_remote_mkdir(link, path, mode);
 		if (error != 0)
 			return error;
+
+		/* Succeeded: the server made it. */
 		return 0;
 	}
 
@@ -1893,6 +2062,8 @@ copy_chmod(
 		error = xfer_remote_setstat(link, path, &attrs);
 		if (error != 0)
 			return error;
+
+		/* Succeeded: the server set them. */
 		return 0;
 	}
 
@@ -1926,6 +2097,8 @@ copy_set_times(
 		error = xfer_remote_setstat(link, path, &wanted);
 		if (error != 0)
 			return error;
+
+		/* Succeeded: the server set them. */
 		return 0;
 	}
 

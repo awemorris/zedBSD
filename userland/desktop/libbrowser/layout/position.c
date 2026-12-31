@@ -4892,7 +4892,7 @@ position_place_once(
 			height = 0;
 		content = box->height;
 		box->height = height;
-		layout_center_button(box, content);
+		layout_place_content(box, content);
 	}
 
 	/* Horizontally: from the left, from the right, or where it would have been. */

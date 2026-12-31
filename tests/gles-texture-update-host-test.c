@@ -1883,6 +1883,18 @@ test_let_go(void)
 	draw_step(&drawer, alpha, 1);
 	check("let go, alpha: black", pixel_is(2, 2, 0U, 0U, 0U));
 
+	/* The values the parameters have already leave the level where it is. */
+	glBindTexture(GL_TEXTURE_2D, legacy);
+	made = images_made;
+	back = readbacks;
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1000);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_RED);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ALPHA);
+	draw_step(&drawer, legacy, 1);
+	check("let go, the same parameters: no read back", readbacks == back);
+	check("let go, the same parameters: no new image", images_made == made);
+
 	/* The level was let go: a swizzle brings it back. */
 	glBindTexture(GL_TEXTURE_2D, legacy);
 	back = readbacks;

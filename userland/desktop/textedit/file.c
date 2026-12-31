@@ -327,6 +327,7 @@ file_scan(
 	size_t from;
 	size_t to;
 	int mark;
+	int valid;
 
 	/* The byte order mark. */
 	mark = 1;
@@ -367,7 +368,10 @@ file_scan(
 	}
 
 	/* Whether some bytes are not UTF-8. */
-	info->invalid = !te_file_valid_utf8(text, *length);
+	valid = te_file_valid_utf8(text, *length);
+	info->invalid = 0;
+	if (!valid)
+		info->invalid = 1;
 }
 
 /* Reports whether a text is well-formed UTF-8. */

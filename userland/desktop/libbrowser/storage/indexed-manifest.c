@@ -275,6 +275,166 @@ wb_idb_manifest_find_store(
 	return NULL;
 }
 
+/*
+ * Gives the index of an id.
+ */
+struct wb_idb_manifest_index *
+wb_idb_manifest_find_index(
+	const struct wb_idb_manifest_store *store,
+	uint32_t id)
+{
+	struct wb_idb_manifest_index *index;
+	size_t i;
+
+	/* A missing store has no index. */
+	if (store == NULL)
+		return NULL;
+
+	/* Looks through them, which are few. */
+	for (i = 0; i < store->indexes.count; i++) {
+		index = wb_vector_at(&store->indexes, i);
+		if (index->id == id)
+			return index;
+	}
+
+	/* Succeeded: there is none. */
+	return NULL;
+}
+
+/*
+ * Appends a new store to a manifest.
+ */
+int
+wb_idb_manifest_add_store(
+	struct wb_idb_manifest *manifest,
+	uint32_t id,
+	const struct wb_units *name,
+	int auto_increment,
+	const struct wb_idb_manifest_path *path)
+{
+	struct wb_idb_manifest_store made;
+	int error;
+
+	/* Refuses missing arguments and a path M would not take. */
+	if (manifest == NULL || name == NULL || path == NULL)
+		return EINVAL;
+	error = manifest_path_check(path);
+	if (error != 0)
+		return error;
+
+	/* Makes the whole store apart. */
+	manifest_store_init(&made);
+	made.id = id;
+	made.next_key = 1;
+	if (auto_increment != 0)
+		made.auto_increment = 1;
+	error = wb_units_append(&made.name, name->data, name->length);
+	if (error == 0)
+		error = manifest_path_copy(path, &made.path);
+	if (error == 0)
+		error = wb_vector_push(&manifest->stores, &made);
+	if (error != 0) {
+		manifest_store_release(&made);
+		return ENOMEM;
+	}
+
+	/* Succeeded: the manifest owns it. */
+	return 0;
+}
+
+/*
+ * Takes a store out of a manifest and frees it.
+ */
+void
+wb_idb_manifest_remove_store(
+	struct wb_idb_manifest *manifest,
+	uint32_t id)
+{
+	struct wb_idb_manifest_store *store;
+	size_t at;
+
+	/* Only a store that is there. */
+	store = wb_idb_manifest_find_store(manifest, id);
+	if (store == NULL)
+		return;
+
+	/* Frees it, then closes the gap it leaves in the array. */
+	at = (size_t)(store - (struct wb_idb_manifest_store *)manifest->stores.items);
+	manifest_store_release(store);
+	memmove(store, store + 1, (manifest->stores.count - at - 1U) * sizeof(*store));
+	manifest->stores.count--;
+}
+
+/*
+ * Appends a new index to a store.
+ */
+int
+wb_idb_manifest_add_index(
+	struct wb_idb_manifest_store *store,
+	uint32_t id,
+	const struct wb_units *name,
+	int unique,
+	int multi_entry,
+	const struct wb_idb_manifest_path *path)
+{
+	struct wb_idb_manifest_index made;
+	int error;
+
+	/* Refuses missing arguments and a path M would not take: none, or a list for several keys of one. */
+	if (store == NULL || name == NULL || path == NULL)
+		return EINVAL;
+	error = manifest_path_check(path);
+	if (error != 0)
+		return error;
+	if (path->kind == WB_IDB_PATH_NONE)
+		return EINVAL;
+	if (multi_entry != 0 && path->kind == WB_IDB_PATH_SEQUENCE)
+		return EINVAL;
+
+	/* Makes the whole index apart. */
+	manifest_index_init(&made);
+	made.id = id;
+	if (unique != 0)
+		made.unique = 1;
+	if (multi_entry != 0)
+		made.multi_entry = 1;
+	error = wb_units_append(&made.name, name->data, name->length);
+	if (error == 0)
+		error = manifest_path_copy(path, &made.path);
+	if (error == 0)
+		error = wb_vector_push(&store->indexes, &made);
+	if (error != 0) {
+		manifest_index_release(&made);
+		return ENOMEM;
+	}
+
+	/* Succeeded: the store owns it. */
+	return 0;
+}
+
+/*
+ * Takes an index out of a store and frees it.
+ */
+void
+wb_idb_manifest_remove_index(
+	struct wb_idb_manifest_store *store,
+	uint32_t id)
+{
+	struct wb_idb_manifest_index *index;
+	size_t at;
+
+	/* Only an index that is there. */
+	index = wb_idb_manifest_find_index(store, id);
+	if (index == NULL)
+		return;
+
+	/* Frees it, then closes the gap it leaves in the array. */
+	at = (size_t)(index - (struct wb_idb_manifest_index *)store->indexes.items);
+	manifest_index_release(index);
+	memmove(index, index + 1, (store->indexes.count - at - 1U) * sizeof(*index));
+	store->indexes.count--;
+}
+
 /* Makes an empty store. */
 static void
 manifest_store_init(

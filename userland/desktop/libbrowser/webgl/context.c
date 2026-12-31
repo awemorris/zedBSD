@@ -72,6 +72,7 @@ webgl_context_create(
 	made->session = session;
 	made->version = version;
 	made->egl = EGL_NO_CONTEXT;
+	made->flying = -1;
 	context_used_mark(made);
 	webgl_arrays_init(made);
 	error = webgl_present_init(made);

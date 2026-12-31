@@ -107,7 +107,9 @@ static void webgl_readback_drop(struct bind_webgl *webgl);
 static void webgl_readback_convert(const unsigned char *rgba, uint32_t width, uint32_t height, int premultiplied, struct img_bitmap *picture);
 static uint32_t webgl_unmultiply(uint32_t colour, uint32_t alpha);
 static void webgl_changed(struct bind_window *window, struct bind_webgl *webgl, int resized);
-static int webgl_present(struct webgl_record *record);
+static int webgl_picture_deliver(struct webgl_record *record, int noted);
+static int webgl_picture_begin(struct webgl_record *record);
+static int webgl_picture_take(struct webgl_record *record);
 
 #if VM_HEAP_NEW
 /*
@@ -427,10 +429,11 @@ bind_webgl_reset(
 }
 
 /*
- * The rendering update: each context of the window that drew gives the page
- * its picture.  A canvas outside the document is not composited: it keeps
- * what it drew, and stays noted until an update finds it inside.  0, or
- * ENOMEM.
+ * The rendering update: each context of the window gives the page the picture
+ * it submitted before, once the device finished it, and submits the one drawn
+ * since.  Nothing waits for the device.  A canvas outside the document is not
+ * composited: it keeps what it drew, and stays noted until an update finds it
+ * inside.  0, or ENOMEM.
  */
 int
 bind_webgl_deliver(
@@ -439,25 +442,27 @@ bind_webgl_deliver(
 	struct webgl_record *record;
 	uint32_t round;
 	int connected;
+	int noted;
 	int waiting;
+	int asked;
 	int status;
 	int error;
 	int result;
 
-	/* The mark goes first: a context that draws from here on waits for the next update. */
+	/* The marks go first: a context that draws from here on waits for the next update. */
 	window->webgl_noted = 0;
+	window->webgl_behind = 0;
 	error = wb_static_mutex_lock(&webgl_lock);
 	if (error != 0)
 		return 0;
 	webgl_round++;
 	round = webgl_round;
 
-	/* One noted record after another; the lock is let go while the layer works. */
+	/* One record with a drawing or a picture running after another; the lock is let go while the layer works. */
 	result = 0;
-	waiting = 0;
 	for (;;) {
 		for (record = webgl_records; record != NULL; record = record->next) {
-			if (record->window != window || !record->noted)
+			if (record->window != window || (!record->noted && !record->flying))
 				continue;
 			if (record->round == round || record->body == NULL)
 				continue;
@@ -467,29 +472,91 @@ bind_webgl_deliver(
 			break;
 		record->round = round;
 
-		/* A canvas outside the document keeps its note and its drawing. */
+		/* A canvas outside the document keeps its note, its drawing and its picture. */
 		connected = dom_is_connected(&record->body->element->node);
-		if (!connected) {
-			waiting = 1;
+		if (!connected)
 			continue;
-		}
+		noted = record->noted;
 		record->noted = 0;
 		wb_static_mutex_unlock(&webgl_lock);
 
-		status = webgl_present(record);
+		status = webgl_picture_deliver(record, noted);
 		if (status != 0)
 			result = status;
 
 		(void)wb_static_mutex_lock(&webgl_lock);
 	}
+
+	/* What is left: a later update takes what runs and submits what was drawn, and a window behind the device says so. */
+	waiting = 0;
+	asked = 0;
+	for (record = webgl_records; record != NULL; record = record->next) {
+		if (record->window != window || record->body == NULL)
+			continue;
+		if (!record->noted && !record->flying)
+			continue;
+		connected = dom_is_connected(&record->body->element->node);
+		if (!connected) {
+			waiting = 1;
+			continue;
+		}
+		asked = 1;
+		if (record->noted && record->flying)
+			window->webgl_behind = 1;
+	}
 	wb_static_mutex_unlock(&webgl_lock);
 
-	/* What waits is looked at again by a later update, and asks for none of its own. */
-	if (waiting)
+	/* A canvas outside the document is looked at again by a later update, and asks for none of its own. */
+	if (waiting || asked)
 		window->webgl_noted = 1;
+	if (asked)
+		(void)bind_rendering_request(window);
 
 	/* Succeeded: every picture that could be given was. */
 	return result;
+}
+
+/*
+ * Tells whether the window's animation callbacks wait for the device: a canvas
+ * was drawn again while its picture still ran.
+ */
+int
+bind_webgl_behind(
+	const struct bind_window *window)
+{
+	return window->webgl_behind;
+}
+
+/*
+ * Tells whether a picture of a canvas in the page's document was submitted and
+ * not yet given to the page.  A canvas outside it is given nothing and counts
+ * for nothing.
+ */
+int
+bind_webgl_busy(
+	void *host)
+{
+	struct webgl_record *record;
+	int connected;
+	int busy;
+	int error;
+
+	/* Looks at each of the page's. */
+	error = wb_static_mutex_lock(&webgl_lock);
+	if (error != 0)
+		return 0;
+	busy = 0;
+	for (record = webgl_records; record != NULL && !busy; record = record->next) {
+		if (record->host != host || !record->flying || record->body == NULL)
+			continue;
+		connected = dom_is_connected(&record->body->element->node);
+		if (connected)
+			busy = 1;
+	}
+	wb_static_mutex_unlock(&webgl_lock);
+
+	/* Succeeded: whether there is a picture to wait for. */
+	return busy;
 }
 
 /*
@@ -1476,6 +1543,7 @@ webgl_record_restore(
 	/* It takes the place of the lost one, which cuts the page's objects from the context. */
 	webgl_context_destroy(record->context);
 	record->context = context;
+	record->flying = 0;
 	record->width = (uint32_t)width;
 	record->height = (uint32_t)height;
 	record->loss_due = 0;
@@ -1772,9 +1840,77 @@ webgl_changed(
 	window->host.canvas_changed(window->host.context, webgl->element, resized);
 }
 
-/* Gives the page one context's picture.  0, or ENOMEM. */
+/* One context's update: the picture that ran is given when done, then the one drawn since is submitted.  0, or ENOMEM. */
 static int
-webgl_present(
+webgl_picture_deliver(
+	struct webgl_record *record,
+	int noted)
+{
+	int status;
+	int result;
+
+	/* The earlier picture first, so that its image and the device are free for the next. */
+	result = 0;
+	if (record->flying)
+		result = webgl_picture_take(record);
+
+	/* The drawing since. */
+	if (noted) {
+		status = webgl_picture_begin(record);
+		if (status != 0)
+			result = status;
+	}
+
+	/* Succeeded unless memory ran short. */
+	return result;
+}
+
+/* Submits the picture of what a context drew since the last one, keeping it noted while it cannot go.  0, or ENOMEM. */
+static int
+webgl_picture_begin(
+	struct webgl_record *record)
+{
+	struct bind_webgl *webgl;
+	int error;
+
+	/* The body the take may have let go. */
+	webgl = record->body;
+	if (webgl == NULL)
+		return 0;
+
+	/* A canvas resized by its attributes is transparent until drawn again. */
+	webgl_size_fit(webgl);
+
+	/* What a script read back does not outlast the turn that drew. */
+	webgl_readback_drop(webgl);
+
+	/* Copied and left to run. */
+	error = webgl_context_present_begin(record->context);
+	webgl_said_flush(webgl);
+	if (error == 0) {
+		record->flying = 1;
+		return 0;
+	}
+
+	/* One still runs, or the page holds every image: the drawing stays noted for a later update. */
+	if (error == EBUSY || error == EAGAIN) {
+		(void)wb_static_mutex_lock(&webgl_lock);
+		record->noted = 1;
+		wb_static_mutex_unlock(&webgl_lock);
+		return 0;
+	}
+
+	/* Memory ran short, or the context was lost; nothing drawn is nothing to do. */
+	if (error == ENOMEM)
+		return ENOMEM;
+	if (error == EIO)
+		bind_webgl_loss_notice(webgl);
+	return 0;
+}
+
+/* Gives the page a context's picture that runs, when the device finished it.  0, or ENOMEM. */
+static int
+webgl_picture_take(
 	struct webgl_record *record)
 {
 	struct bind_webgl *webgl;
@@ -1783,22 +1919,18 @@ webgl_present(
 	int resized;
 	int error;
 
-	/* A canvas resized by its attributes is transparent until drawn again. */
+	/* A canvas resized by its attributes lets the running picture go. */
 	webgl = record->body;
 	webgl_size_fit(webgl);
 
-	/* What a script read back does not outlast the turn that drew. */
-	webgl_readback_drop(webgl);
-
-	/* The picture drawn since the last one. */
-	error = webgl_context_present(record->context, &image);
+	/* Asked without waiting. */
+	error = webgl_context_present_take(record->context, &image);
 	webgl_said_flush(webgl);
-	if (error == EAGAIN) {
-		webgl_drawn_note(webgl);
+	if (error == EBUSY)
 		return 0;
-	}
-	if (error == ENOMEM)
-		return ENOMEM;
+
+	/* Given, gone with the drawing buffer, or lost. */
+	record->flying = 0;
 	if (error == EIO)
 		bind_webgl_loss_notice(webgl);
 	if (error != 0)

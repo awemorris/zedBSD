@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds and runs the host check of the swipes from the edges between App
-# Home, Wiseview and the desktop (userland/desktop/wayland/shell.c, home.c
-# and edge.c) with ASan and UBSan.
+# Home, Wiseview and the desktop, and of what a fullscreen window hears there
+# (userland/desktop/wayland/shell.c, home.c, keyboard.c and edge.c) with ASan
+# and UBSan.
 #
 #   sh tests/wayland-edge-screens-host-test.sh [WORKDIR]
 #
@@ -29,6 +30,9 @@ $CC -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     userland/desktop/wayland/home.c \
     userland/desktop/wayland/home-grid.c \
     userland/desktop/wayland/edge.c \
+    userland/desktop/wayland/keyboard.c \
+    userland/desktop/wayland/keyboard-layout.c \
+    userland/desktop/wayland/secret-log.c \
     userland/desktop/wayland/swipe.c \
     -lm -o "$WORK/edge-screens"
 timeout 120 "$WORK/edge-screens"
