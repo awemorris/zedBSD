@@ -1681,9 +1681,10 @@ storage_probe_luns(
 
 	/* Names the LUN in use when the device has more than one. */
 	if (storage->maximum_lun != 0) {
-		kern_logf("usb-storage: LUN %u of %u has a medium\n",
-			   (unsigned)storage->lun,
-			   (unsigned)storage->maximum_lun + 1U);
+		kern_logf_debug(KERN_LOG_CLASS_USB,
+				"usb-storage: LUN %u of %u has a medium\n",
+				(unsigned)storage->lun,
+				(unsigned)storage->maximum_lun + 1U);
 	}
 
 	/* Succeeded: storage->lun is the LUN with the medium. */
@@ -2622,8 +2623,9 @@ storage_attach(
 
 	/* Says that the medium is looked for on every LUN. */
 	if (maximum_lun != 0) {
-		kern_logf("usb-storage: %u LUNs; probing each for a medium\n",
-			   (unsigned)maximum_lun + 1U);
+		kern_logf_debug(KERN_LOG_CLASS_USB,
+				"usb-storage: %u LUNs; probing each for a medium\n",
+				(unsigned)maximum_lun + 1U);
 	}
 
 	/* Finds the first LUN with a medium, or learns that every slot is empty. */

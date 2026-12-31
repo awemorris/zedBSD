@@ -288,10 +288,11 @@ drv_rp1_init(
 
 	/* Checks that the function behind the root port is RP1. */
 	identity = config_read32(PCI_ID);
-	kern_logf("rp1: PCIe link up (status %08x), bus %u device 0 is %08x\n",
-		  kern_mmio_read32(rp1.pcie_registers + PCIE_MISC_PCIE_STATUS),
-		  (unsigned)rp1.bus,
-		  identity);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rp1: PCIe link up (status %08x), bus %u device 0 is %08x\n",
+			kern_mmio_read32(rp1.pcie_registers + PCIE_MISC_PCIE_STATUS),
+			(unsigned)rp1.bus,
+			identity);
 	if (identity != RP1_IDENTITY) {
 		kern_logf("rp1: bus %u device 0 is %08x, not RP1\n", (unsigned)rp1.bus, identity);
 		return ENODEV;
@@ -843,21 +844,23 @@ report_root_port(
 	registers = rp1.pcie_registers;
 
 	/* The root port's own configuration header. */
-	kern_logf("rp1: root port: command %08x, header %08x, buses %08x, windows %08x/%08x, control %08x\n",
-		  kern_mmio_read32(registers + PCI_COMMAND),
-		  kern_mmio_read32(registers + PCI_HEADER),
-		  kern_mmio_read32(registers + PCI_BUS_NUMBERS),
-		  kern_mmio_read32(registers + PCI_MEMORY_WINDOW),
-		  kern_mmio_read32(registers + PCI_PREFETCH_WINDOW),
-		  kern_mmio_read32(registers + PCIE_MISC_CONTROL));
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rp1: root port: command %08x, header %08x, buses %08x, windows %08x/%08x, control %08x\n",
+			kern_mmio_read32(registers + PCI_COMMAND),
+			kern_mmio_read32(registers + PCI_HEADER),
+			kern_mmio_read32(registers + PCI_BUS_NUMBERS),
+			kern_mmio_read32(registers + PCI_MEMORY_WINDOW),
+			kern_mmio_read32(registers + PCI_PREFETCH_WINDOW),
+			kern_mmio_read32(registers + PCIE_MISC_CONTROL));
 
 	/* The CPU's way to the PCI bus. */
-	kern_logf("rp1: outbound window: PCI %08x%08x, MiB %08x high %08x/%08x\n",
-		  kern_mmio_read32(registers + PCIE_OUTBOUND_PCI_HI),
-		  kern_mmio_read32(registers + PCIE_OUTBOUND_PCI_LO),
-		  kern_mmio_read32(registers + PCIE_OUTBOUND_BASE_LIMIT),
-		  kern_mmio_read32(registers + PCIE_OUTBOUND_BASE_HI),
-		  kern_mmio_read32(registers + PCIE_OUTBOUND_LIMIT_HI));
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rp1: outbound window: PCI %08x%08x, MiB %08x high %08x/%08x\n",
+			kern_mmio_read32(registers + PCIE_OUTBOUND_PCI_HI),
+			kern_mmio_read32(registers + PCIE_OUTBOUND_PCI_LO),
+			kern_mmio_read32(registers + PCIE_OUTBOUND_BASE_LIMIT),
+			kern_mmio_read32(registers + PCIE_OUTBOUND_BASE_HI),
+			kern_mmio_read32(registers + PCIE_OUTBOUND_LIMIT_HI));
 }
 
 /*
@@ -889,9 +892,10 @@ number_root_port(
 
 	/* Records the change. */
 	rp1.bus = (uint8_t)ROOT_PORT_BUS;
-	kern_logf("rp1: the root port had no bus behind it; numbered bus %u (buses now %08x)\n",
-		  (unsigned)rp1.bus,
-		  kern_mmio_read32(registers + PCI_BUS_NUMBERS));
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rp1: the root port had no bus behind it; numbered bus %u (buses now %08x)\n",
+			(unsigned)rp1.bus,
+			kern_mmio_read32(registers + PCI_BUS_NUMBERS));
 
 	/* Succeeded: RP1 can be reached on the bus. */
 	return 0;
@@ -1118,14 +1122,15 @@ program_outbound_windows(
 
 		/* Reports a window the firmware had set otherwise. */
 		if (old_pci_low != (uint32_t)pci_base || old_base_limit != base_limit || old_base_high != base_high) {
-			kern_logf("rp1: outbound window %u was PCI %08x MiB %08x high %08x; now PCI %llx at CPU %llx (%llx bytes)\n",
-				  window,
-				  old_pci_low,
-				  old_base_limit,
-				  old_base_high,
-				  (unsigned long long)pci_base,
-				  (unsigned long long)cpu_base,
-				  (unsigned long long)size);
+			kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+					"rp1: outbound window %u was PCI %08x MiB %08x high %08x; now PCI %llx at CPU %llx (%llx bytes)\n",
+					window,
+					old_pci_low,
+					old_base_limit,
+					old_base_high,
+					(unsigned long long)pci_base,
+					(unsigned long long)cpu_base,
+					(unsigned long long)size);
 		}
 
 		window++;
@@ -1187,11 +1192,12 @@ assign_bars(
 		size &= 0xffffffffULL;
 		next = (next + size - 1U) & ~(size - 1U);
 		config_write32(offset, (uint32_t)next);
-		kern_logf("rp1: BAR %u was at PCI %08x; now at PCI %llx (%llx bytes)\n",
-			  (unsigned)rp1_bar_order[index],
-			  saved & PCI_BAR_ADDRESS_MASK,
-			  (unsigned long long)next,
-			  (unsigned long long)size);
+		kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+				"rp1: BAR %u was at PCI %08x; now at PCI %llx (%llx bytes)\n",
+				(unsigned)rp1_bar_order[index],
+				saved & PCI_BAR_ADDRESS_MASK,
+				(unsigned long long)next,
+				(unsigned long long)size);
 		next += size;
 	}
 
@@ -1403,12 +1409,13 @@ program_inbound_windows(
 
 		/* Reports a window the firmware had set otherwise. */
 		if (old_config_low != config_low || old_remap_low != remap_low) {
-			kern_logf("rp1: inbound window %u was %08x/%08x, now %08x/%08x\n",
-				  index,
-				  old_config_low,
-				  old_remap_low,
-				  config_low,
-				  remap_low);
+			kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+					"rp1: inbound window %u was %08x/%08x, now %08x/%08x\n",
+					index,
+					old_config_low,
+					old_remap_low,
+					config_low,
+					remap_low);
 		}
 
 		/* Writes the window. */

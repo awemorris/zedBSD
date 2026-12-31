@@ -468,10 +468,11 @@ drv_rpi4_mmal_decoder_create(
 	decoder->component = drv_rpi4_mmal_get32(reply, DRV_RPI4_MMAL_CREATE_REPLY_HANDLE);
 
 	/* Sets the ports up and starts the component. */
-	kern_logf("rpi4-mmal: %s created: handle %u, inputs %u, outputs %u\n", MMAL_COMPONENT_NAME,
-		  (unsigned)decoder->component,
-		  (unsigned)drv_rpi4_mmal_get32(reply, DRV_RPI4_MMAL_CREATE_REPLY_INPUTS),
-		  (unsigned)drv_rpi4_mmal_get32(reply, DRV_RPI4_MMAL_CREATE_REPLY_OUTPUTS));
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi4-mmal: %s created: handle %u, inputs %u, outputs %u\n", MMAL_COMPONENT_NAME,
+			(unsigned)decoder->component,
+			(unsigned)drv_rpi4_mmal_get32(reply, DRV_RPI4_MMAL_CREATE_REPLY_INPUTS),
+			(unsigned)drv_rpi4_mmal_get32(reply, DRV_RPI4_MMAL_CREATE_REPLY_OUTPUTS));
 	error = configure(decoder, width, height);
 	if (error != 0) {
 		kern_logf("rpi4-mmal: decoder not configured (%d) at step %s\n", error, decoder->step);
@@ -1405,8 +1406,9 @@ request_with_bulk(
 		word = drv_rpi4_mmal_get32(reply, DRV_RPI4_MMAL_REPLY_STATUS);
 	if (mmal_trace_left > 0 && msgid != DRV_RPI4_MMAL_MSG_GET_VERSION) {
 		mmal_trace_left--;
-		kern_logf("rpi4-mmal: trace %s (%u bytes) -> %u bytes, status %u (%s)\n",
-			  request_name(msgid), (unsigned)size, (unsigned)copied, (unsigned)word, status_name(word));
+		kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+				"rpi4-mmal: trace %s (%u bytes) -> %u bytes, status %u (%s)\n",
+				request_name(msgid), (unsigned)size, (unsigned)copied, (unsigned)word, status_name(word));
 	}
 
 	/* Succeeded: reply holds the answer. */
@@ -1542,10 +1544,11 @@ configure(
 		return error;
 
 	/* Succeeded: the decoder runs. */
-	kern_logf("rpi4-mmal: decoder %u: %ux%u, input %u x %u bytes, output %u x %u bytes\n",
-		  decoder->slot, (unsigned)width, (unsigned)height,
-		  (unsigned)decoder->input_count, (unsigned)decoder->input_size,
-		  (unsigned)decoder->output_count, (unsigned)decoder->output_size);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi4-mmal: decoder %u: %ux%u, input %u x %u bytes, output %u x %u bytes\n",
+			decoder->slot, (unsigned)width, (unsigned)height,
+			(unsigned)decoder->input_count, (unsigned)decoder->input_size,
+			(unsigned)decoder->output_count, (unsigned)decoder->output_size);
 	return 0;
 }
 
@@ -1581,20 +1584,21 @@ port_info(
 	port = info + DRV_RPI4_MMAL_INFO_PORT;
 	format = port + DRV_RPI4_MMAL_PORT_BYTES;
 	es = format + DRV_RPI4_MMAL_FORMAT_BYTES;
-	kern_logf("rpi4-mmal: port %u: status %u (%s) found %u handle %u buffers min %u/%u rec %u/%u now %u/%u encoding %08x %ux%u crop %ux%u\n",
-		  (unsigned)type, (unsigned)status, status_name(status), (unsigned)found,
-		  (unsigned)drv_rpi4_mmal_get32(info, DRV_RPI4_MMAL_INFO_PORT_HANDLE),
-		  (unsigned)drv_rpi4_mmal_get32(port, DRV_RPI4_MMAL_PORT_BUFFER_NUM_MIN),
-		  (unsigned)drv_rpi4_mmal_get32(port, DRV_RPI4_MMAL_PORT_BUFFER_SIZE_MIN),
-		  (unsigned)drv_rpi4_mmal_get32(port, DRV_RPI4_MMAL_PORT_BUFFER_NUM_RECOMMENDED),
-		  (unsigned)drv_rpi4_mmal_get32(port, DRV_RPI4_MMAL_PORT_BUFFER_SIZE_RECOMMENDED),
-		  (unsigned)drv_rpi4_mmal_get32(port, DRV_RPI4_MMAL_PORT_BUFFER_NUM),
-		  (unsigned)drv_rpi4_mmal_get32(port, DRV_RPI4_MMAL_PORT_BUFFER_SIZE),
-		  (unsigned)drv_rpi4_mmal_get32(format, DRV_RPI4_MMAL_FORMAT_ENCODING),
-		  (unsigned)drv_rpi4_mmal_get32(es, DRV_RPI4_MMAL_ES_WIDTH),
-		  (unsigned)drv_rpi4_mmal_get32(es, DRV_RPI4_MMAL_ES_HEIGHT),
-		  (unsigned)drv_rpi4_mmal_get32(es, DRV_RPI4_MMAL_ES_CROP_WIDTH),
-		  (unsigned)drv_rpi4_mmal_get32(es, DRV_RPI4_MMAL_ES_CROP_HEIGHT));
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi4-mmal: port %u: status %u (%s) found %u handle %u buffers min %u/%u rec %u/%u now %u/%u encoding %08x %ux%u crop %ux%u\n",
+			(unsigned)type, (unsigned)status, status_name(status), (unsigned)found,
+			(unsigned)drv_rpi4_mmal_get32(info, DRV_RPI4_MMAL_INFO_PORT_HANDLE),
+			(unsigned)drv_rpi4_mmal_get32(port, DRV_RPI4_MMAL_PORT_BUFFER_NUM_MIN),
+			(unsigned)drv_rpi4_mmal_get32(port, DRV_RPI4_MMAL_PORT_BUFFER_SIZE_MIN),
+			(unsigned)drv_rpi4_mmal_get32(port, DRV_RPI4_MMAL_PORT_BUFFER_NUM_RECOMMENDED),
+			(unsigned)drv_rpi4_mmal_get32(port, DRV_RPI4_MMAL_PORT_BUFFER_SIZE_RECOMMENDED),
+			(unsigned)drv_rpi4_mmal_get32(port, DRV_RPI4_MMAL_PORT_BUFFER_NUM),
+			(unsigned)drv_rpi4_mmal_get32(port, DRV_RPI4_MMAL_PORT_BUFFER_SIZE),
+			(unsigned)drv_rpi4_mmal_get32(format, DRV_RPI4_MMAL_FORMAT_ENCODING),
+			(unsigned)drv_rpi4_mmal_get32(es, DRV_RPI4_MMAL_ES_WIDTH),
+			(unsigned)drv_rpi4_mmal_get32(es, DRV_RPI4_MMAL_ES_HEIGHT),
+			(unsigned)drv_rpi4_mmal_get32(es, DRV_RPI4_MMAL_ES_CROP_WIDTH),
+			(unsigned)drv_rpi4_mmal_get32(es, DRV_RPI4_MMAL_ES_CROP_HEIGHT));
 	if (status != 0)
 		return ENODEV;
 
@@ -2002,9 +2006,10 @@ trace_arrival(
 	/* A buffer: whose, its length, flags, time and short payload; an event: its command and length. */
 	msgid = drv_rpi4_mmal_get32(message->bytes, DRV_RPI4_MMAL_HEADER_MSGID);
 	if (msgid != DRV_RPI4_MMAL_MSG_BUFFER_TO_HOST) {
-		kern_logf("rpi4-mmal: in %u: event %08x len %u\n", decoder->slot,
-			  (unsigned)drv_rpi4_mmal_get32(message->bytes, DRV_RPI4_MMAL_EVENT_CMD),
-			  (unsigned)drv_rpi4_mmal_get32(message->bytes, DRV_RPI4_MMAL_EVENT_LENGTH));
+		kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+				"rpi4-mmal: in %u: event %08x len %u\n", decoder->slot,
+				(unsigned)drv_rpi4_mmal_get32(message->bytes, DRV_RPI4_MMAL_EVENT_CMD),
+				(unsigned)drv_rpi4_mmal_get32(message->bytes, DRV_RPI4_MMAL_EVENT_LENGTH));
 		return;
 	}
 
@@ -2015,14 +2020,15 @@ trace_arrival(
 		kind = "input";
 	if (((value >> 12) & 0xfU) == MMAL_KIND_OUTPUT)
 		kind = "output";
-	kern_logf("rpi4-mmal: in %u: %s %u len %u off %u flags %x pts %lld short %u zero_copy %u\n",
-		  decoder->slot, kind, (unsigned)(value & 0xfffU),
-		  (unsigned)drv_rpi4_mmal_get32(message->bytes, DRV_RPI4_MMAL_BUFFER_LENGTH),
-		  (unsigned)drv_rpi4_mmal_get32(message->bytes, DRV_RPI4_MMAL_BUFFER_OFFSET),
-		  (unsigned)drv_rpi4_mmal_get32(message->bytes, DRV_RPI4_MMAL_BUFFER_FLAGS),
-		  (long long)drv_rpi4_mmal_get64(message->bytes, DRV_RPI4_MMAL_BUFFER_PTS),
-		  (unsigned)drv_rpi4_mmal_get32(message->bytes, DRV_RPI4_MMAL_BUFFER_PAYLOAD_IN_MESSAGE),
-		  (unsigned)drv_rpi4_mmal_get32(message->bytes, DRV_RPI4_MMAL_BUFFER_ZERO_COPY));
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi4-mmal: in %u: %s %u len %u off %u flags %x pts %lld short %u zero_copy %u\n",
+			decoder->slot, kind, (unsigned)(value & 0xfffU),
+			(unsigned)drv_rpi4_mmal_get32(message->bytes, DRV_RPI4_MMAL_BUFFER_LENGTH),
+			(unsigned)drv_rpi4_mmal_get32(message->bytes, DRV_RPI4_MMAL_BUFFER_OFFSET),
+			(unsigned)drv_rpi4_mmal_get32(message->bytes, DRV_RPI4_MMAL_BUFFER_FLAGS),
+			(long long)drv_rpi4_mmal_get64(message->bytes, DRV_RPI4_MMAL_BUFFER_PTS),
+			(unsigned)drv_rpi4_mmal_get32(message->bytes, DRV_RPI4_MMAL_BUFFER_PAYLOAD_IN_MESSAGE),
+			(unsigned)drv_rpi4_mmal_get32(message->bytes, DRV_RPI4_MMAL_BUFFER_ZERO_COPY));
 }
 
 /*
@@ -2077,11 +2083,12 @@ report_stall(
 	}
 
 	/* The counts in one line. */
-	kern_logf("rpi4-mmal: stall at %s: decoder %u queued %u, frame bulk %u, scratch bulk %u, staging bulks %u buffers %u, outputs with firmware %u/%u (enabled %u), inputs free %u/%u\n",
-		  what, decoder->slot, count, frame_pending ? 1U : 0U, scratch_pending ? 1U : 0U,
-		  (unsigned)bulks, (unsigned)buffers,
-		  with_firmware, (unsigned)decoder->output_count, decoder->output_enabled ? 1U : 0U,
-		  free_inputs, (unsigned)decoder->input_count);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi4-mmal: stall at %s: decoder %u queued %u, frame bulk %u, scratch bulk %u, staging bulks %u buffers %u, outputs with firmware %u/%u (enabled %u), inputs free %u/%u\n",
+			what, decoder->slot, count, frame_pending ? 1U : 0U, scratch_pending ? 1U : 0U,
+			(unsigned)bulks, (unsigned)buffers,
+			with_firmware, (unsigned)decoder->output_count, decoder->output_enabled ? 1U : 0U,
+			free_inputs, (unsigned)decoder->input_count);
 
 	/* The queued arrivals, oldest first (at most eight). */
 	for (position = 0; position < count && position < 8U; position++) {
@@ -2092,7 +2099,8 @@ report_stall(
 		spin_unlock_irqrestore(&mmal_lock, enabled);
 
 		msgid = drv_rpi4_mmal_get32(message.bytes, DRV_RPI4_MMAL_HEADER_MSGID);
-		kern_logf("rpi4-mmal: stall: queued %u: %s\n", position, msgid == DRV_RPI4_MMAL_MSG_BUFFER_TO_HOST ? "buffer" : "event");
+		kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+				"rpi4-mmal: stall: queued %u: %s\n", position, msgid == DRV_RPI4_MMAL_MSG_BUFFER_TO_HOST ? "buffer" : "event");
 		if (mmal_arrival_left == 0)
 			mmal_arrival_left = 1U;
 		trace_arrival(decoder, &message);
@@ -2461,10 +2469,11 @@ format_changed(
 		return error;
 
 	/* Succeeded: frames of the new format follow. */
-	kern_logf("rpi4-mmal: decoder %u output %08x %ux%u (crop %ux%u), %u x %u bytes\n",
-		  decoder->slot, (unsigned)decoder->encoding, (unsigned)decoder->width, (unsigned)decoder->height,
-		  (unsigned)decoder->crop_width, (unsigned)decoder->crop_height,
-		  (unsigned)decoder->output_count, (unsigned)decoder->output_size);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi4-mmal: decoder %u output %08x %ux%u (crop %ux%u), %u x %u bytes\n",
+			decoder->slot, (unsigned)decoder->encoding, (unsigned)decoder->width, (unsigned)decoder->height,
+			(unsigned)decoder->crop_width, (unsigned)decoder->crop_height,
+			(unsigned)decoder->output_count, (unsigned)decoder->output_size);
 	return 0;
 }
 
@@ -2505,7 +2514,8 @@ receive_bulk(
 	/* Traces the receive while the budget lasts. */
 	if (mmal_arrival_left > 0) {
 		mmal_arrival_left--;
-		kern_logf("rpi4-mmal: bulk %u: receive %u bytes into the %s\n", decoder->slot, (unsigned)bytes, frame ? "frame" : "scratch");
+		kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+				"rpi4-mmal: bulk %u: receive %u bytes into the %s\n", decoder->slot, (unsigned)bytes, frame ? "frame" : "scratch");
 	}
 
 	/* Queues the receive without a message. */
@@ -2585,7 +2595,8 @@ wait_bulk(
 	/* Traces the completion while the budget lasts. */
 	if (mmal_arrival_left > 0) {
 		mmal_arrival_left--;
-		kern_logf("rpi4-mmal: bulk %u: %s received (%d)\n", decoder->slot, frame ? "frame" : "scratch", frame ? (int)actual : 0);
+		kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+				"rpi4-mmal: bulk %u: %s received (%d)\n", decoder->slot, frame ? "frame" : "scratch", frame ? (int)actual : 0);
 	}
 
 	/* An aborted frame bulk is a lost frame. */

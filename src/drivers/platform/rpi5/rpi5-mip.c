@@ -224,12 +224,13 @@ drv_rpi5_mip_start(
 	kern_mmio_write32(mip->registers + MIP_INT_MASKH_HOST, 0);
 
 	/* Reports the path a message takes. */
-	kern_logf("rpi5-mip: messages to PCI %llx, data %u-%u, GIC lines %d-%d\n",
-		  (unsigned long long)mip->doorbell,
-		  mip->message_offset,
-		  mip->message_offset + mip->line_count - 1U,
-		  mip->lines[0].irq,
-		  mip->lines[mip->line_count - 1U].irq);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi5-mip: messages to PCI %llx, data %u-%u, GIC lines %d-%d\n",
+			(unsigned long long)mip->doorbell,
+			mip->message_offset,
+			mip->message_offset + mip->line_count - 1U,
+			mip->lines[0].irq,
+			mip->lines[mip->line_count - 1U].irq);
 
 	/* Succeeded: messages can be handed out. */
 	*result = mip;

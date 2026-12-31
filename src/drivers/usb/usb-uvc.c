@@ -582,15 +582,16 @@ usb_uvc_dump(
 		transport = "bulk";
 
 	/* The version, the clock, the interface and the endpoint. */
-	kern_logf("usb-uvc: %s: %s, UVC %x.%02x, clock %u Hz, VS interface %u, endpoint 0x%02x %s\n",
-	    uvc->tag,
-	    uvc->product,
-	    (unsigned)(uvc->control.bcd_uvc >> 8),
-	    (unsigned)(uvc->control.bcd_uvc & 0xffU),
-	    (unsigned)uvc->control.clock_hz,
-	    (unsigned)uvc->control.streams[0],
-	    (unsigned)uvc->stream.endpoint_address,
-	    transport);
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+			"usb-uvc: %s: %s, UVC %x.%02x, clock %u Hz, VS interface %u, endpoint 0x%02x %s\n",
+			uvc->tag,
+			uvc->product,
+			(unsigned)(uvc->control.bcd_uvc >> 8),
+			(unsigned)(uvc->control.bcd_uvc & 0xffU),
+			(unsigned)uvc->control.clock_hz,
+			(unsigned)uvc->control.streams[0],
+			(unsigned)uvc->stream.endpoint_address,
+			transport);
 
 	/* The unit and terminal numbers, zero for a unit the device does not have. */
 	processing_unit_id = 0U;
@@ -604,13 +605,14 @@ usb_uvc_dump(
 	control_count = usb_uvc_control_count(uvc);
 
 	/* The units that carry controls, with their bmControls. */
-	kern_logf("usb-uvc: %s: processing unit %u controls 0x%x, camera terminal %u controls 0x%x, %u controls offered\n",
-	    uvc->tag,
-	    processing_unit_id,
-	    (unsigned)uvc->control.processing_controls,
-	    camera_terminal_id,
-	    (unsigned)uvc->control.camera_controls,
-	    control_count);
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+			"usb-uvc: %s: processing unit %u controls 0x%x, camera terminal %u controls 0x%x, %u controls offered\n",
+			uvc->tag,
+			processing_unit_id,
+			(unsigned)uvc->control.processing_controls,
+			camera_terminal_id,
+			(unsigned)uvc->control.camera_controls,
+			control_count);
 
 	/* Each format with its frames. */
 	for (index = 0U; index < uvc->stream.format_count; index++)
@@ -634,7 +636,8 @@ usb_uvc_dump(
 	if (uvc->transport == UVC_TRANSPORT_ISOCHRONOUS)
 		usb_uvc_dump_alternates(uvc);
 	if (uvc->transport == UVC_TRANSPORT_BULK)
-		kern_logf("usb-uvc: %s: bulk packet %u\n", uvc->tag, (unsigned)uvc->bulk_packet_bytes);
+		kern_logf_debug(KERN_LOG_CLASS_USB,
+				"usb-uvc: %s: bulk packet %u\n", uvc->tag, (unsigned)uvc->bulk_packet_bytes);
 }
 
 /* Tells one format: its kind, its frames with their rates, and its colour. */
@@ -667,11 +670,13 @@ usb_uvc_dump_format(
 
 	/* The format's own line. */
 	if (name != NULL) {
-		kern_logf("usb-uvc: %s: format %u %s %u bpp (default frame %u), %u frames\n", uvc->tag, (unsigned)format->index, name,
-		    (unsigned)format->bits_per_pixel, (unsigned)format->default_frame, format->frame_count);
+		kern_logf_debug(KERN_LOG_CLASS_USB,
+				"usb-uvc: %s: format %u %s %u bpp (default frame %u), %u frames\n", uvc->tag, (unsigned)format->index, name,
+				(unsigned)format->bits_per_pixel, (unsigned)format->default_frame, format->frame_count);
 	} else {
-		kern_logf("usb-uvc: %s: format %u %c%c%c%c not offered\n", uvc->tag, (unsigned)format->index, format->guid[0],
-		    format->guid[1], format->guid[2], format->guid[3]);
+		kern_logf_debug(KERN_LOG_CLASS_USB,
+				"usb-uvc: %s: format %u %c%c%c%c not offered\n", uvc->tag, (unsigned)format->index, format->guid[0],
+				format->guid[1], format->guid[2], format->guid[3]);
 	}
 
 	/* A line a frame: its size and its rates in frames a second. */
@@ -691,19 +696,22 @@ usb_uvc_dump_format(
 
 		/* A continuous frame tells its range instead. */
 		if (frame->interval_type == 0U) {
-			kern_logf("usb-uvc: %s:   frame %u %ux%u, intervals %u..%u step %u, buffer %u\n", uvc->tag,
-			    (unsigned)frame->index, (unsigned)frame->width, (unsigned)frame->height, (unsigned)frame->interval_min,
-			    (unsigned)frame->interval_max, (unsigned)frame->interval_step, (unsigned)frame->max_frame_bytes);
+			kern_logf_debug(KERN_LOG_CLASS_USB,
+					"usb-uvc: %s:   frame %u %ux%u, intervals %u..%u step %u, buffer %u\n", uvc->tag,
+					(unsigned)frame->index, (unsigned)frame->width, (unsigned)frame->height, (unsigned)frame->interval_min,
+					(unsigned)frame->interval_max, (unsigned)frame->interval_step, (unsigned)frame->max_frame_bytes);
 		} else {
-			kern_logf("usb-uvc: %s:   frame %u %ux%u fps%s, buffer %u\n", uvc->tag, (unsigned)frame->index,
-			    (unsigned)frame->width, (unsigned)frame->height, line, (unsigned)frame->max_frame_bytes);
+			kern_logf_debug(KERN_LOG_CLASS_USB,
+					"usb-uvc: %s:   frame %u %ux%u fps%s, buffer %u\n", uvc->tag, (unsigned)frame->index,
+					(unsigned)frame->width, (unsigned)frame->height, line, (unsigned)frame->max_frame_bytes);
 		}
 	}
 
 	/* The colour, when the device told it. */
 	if (format->has_color != 0U) {
-		kern_logf("usb-uvc: %s:   colorformat primaries %u transfer %u matrix %u\n", uvc->tag,
-		    (unsigned)format->color_primaries, (unsigned)format->color_transfer, (unsigned)format->color_matrix);
+		kern_logf_debug(KERN_LOG_CLASS_USB,
+				"usb-uvc: %s:   colorformat primaries %u transfer %u matrix %u\n", uvc->tag,
+				(unsigned)format->color_primaries, (unsigned)format->color_transfer, (unsigned)format->color_matrix);
 	}
 }
 
@@ -739,7 +747,8 @@ usb_uvc_dump_alternates(
 	host_max = (unsigned)uvc_alternate_host_max(uvc->alternates, uvc->alternate_count);
 
 	/* The line, with the host's limit. */
-	kern_logf("usb-uvc: %s: alternates%s (host accepts up to %u)\n", uvc->tag, line, host_max);
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+			"usb-uvc: %s: alternates%s (host accepts up to %u)\n", uvc->tag, line, host_max);
 }
 
 /* Registers the camera with the framework. */

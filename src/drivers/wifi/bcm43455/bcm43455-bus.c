@@ -736,7 +736,8 @@ handle_mailbox(
 	version = (data >> BCM43455_TO_HOST_VERSION_SHIFT) & BCM43455_TO_HOST_VERSION_MASK;
 	if (version != 0 && bus->firmware_protocol == 0) {
 		bus->firmware_protocol = version;
-		kern_logf("bcm43455: firmware speaks SDPCM protocol %u (mailbox %08x)\n", version, data);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+				"bcm43455: firmware speaks SDPCM protocol %u (mailbox %08x)\n", version, data);
 		if (version != BCM43455_SDPCM_PROTOCOL)
 			return EPROTO;
 	}

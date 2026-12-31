@@ -33,6 +33,7 @@
 #include <string.h>
 
 #include <drivers/mmc/sdhci.h>
+#include <kern/klog.h>
 
 /* The disk flags and the statistics kind the driver sets. */
 #define DISK_REMOVABLE 0x1U
@@ -616,6 +617,29 @@ kern_logf(
 	va_list arguments;
 
 	/* Counts the line. */
+	log_lines++;
+
+	/* Quiet unless "-v" was given. */
+	if (!verbose)
+		return;
+
+	/* Prints the message. */
+	va_start(arguments, format);
+	vfprintf(stderr, format, arguments);
+	va_end(arguments);
+}
+
+/* A diagnostic record is counted and printed as any other line. */
+void
+kern_logf_debug(
+	enum kern_log_class log_class,
+	const char *format,
+	...)
+{
+	va_list arguments;
+
+	/* Counts the line. */
+	(void)log_class;
 	log_lines++;
 
 	/* Quiet unless "-v" was given. */

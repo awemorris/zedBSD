@@ -261,17 +261,18 @@ usb_audio_stream_start(
 	/* Lets the worker go and records what was started. */
 	stream->running = 1U;
 	thread_start(stream->worker);
-	kern_logf("usb-audio: %s: start %s alt=%u ep=0x%02x attr=0x%02x max=%u int=%u fb=0x%02x rate=%u pkts=%u/s\n",
-		  stream->audio->tag,
-		  stream->capture ? "IN" : "OUT",
-		  alt->alternate_setting,
-		  alt->ep_address,
-		  alt->ep_attributes,
-		  alt->ep_max_packet,
-		  alt->ep_interval,
-		  alt->sync_ep_address,
-		  stream->format.rate,
-		  stream->packets_per_sec);
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+			"usb-audio: %s: start %s alt=%u ep=0x%02x attr=0x%02x max=%u int=%u fb=0x%02x rate=%u pkts=%u/s\n",
+			stream->audio->tag,
+			stream->capture ? "IN" : "OUT",
+			alt->alternate_setting,
+			alt->ep_address,
+			alt->ep_attributes,
+			alt->ep_max_packet,
+			alt->ep_interval,
+			alt->sync_ep_address,
+			stream->format.rate,
+			stream->packets_per_sec);
 
 	/* Succeeded: worker thread and URB pipeline active. */
 	return 0;
