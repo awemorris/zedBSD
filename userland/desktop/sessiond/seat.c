@@ -53,6 +53,10 @@
  * its requests granted; the others hear FAIL EPERM.  A descriptor given
  * before stays with the compositor until it closes it or ends (the same
  * as a node opened before its owner changed).
+ *
+ * At a Log Out the requests wait, unread on their sockets, until the
+ * session before has ended and what it left is gone (session.c); they are
+ * answered then, not refused.
  */
 
 #include "sessiond.h"
@@ -160,6 +164,14 @@ static struct rdp_control_slot seat_rdp_controls[SEAT_RDP_CONTROLS_MAX];
  * root's, or the holder ended).  It follows sessiond_seat_hold.
  */
 static int seat_holder = -1;
+
+/*
+ * Set from a Log Out until the session before is gone: the compositors'
+ * seat sockets are then not read, so a request stays on its socket until
+ * the wait ends.  The sockets of Remote Desktop seats are read all along.
+ * sessiond_seat_wait sets and clears it.
+ */
+static int seat_waiting;
 
 static void seat_set(const char *path, uid_t uid, gid_t gid, mode_t mode);
 static void seat_input(const char *prefix, uid_t uid, gid_t gid, mode_t mode);
@@ -435,6 +447,23 @@ sessiond_seat_hold(
 }
 
 /*
+ * Holds back the answers to the compositors' requests (waiting set), or
+ * gives them again: while held back, their seat sockets are not read.
+ */
+void
+sessiond_seat_wait(
+	int waiting)
+{
+	/* Only a change is kept and written down. */
+	if (seat_waiting == waiting)
+		return;
+
+	/* The new state, with the time for the log. */
+	seat_waiting = waiting;
+	sessiond_log("SESSIOND SEAT waiting=%d at_ms=%lld", waiting, sessiond_milliseconds());
+}
+
+/*
  * Fills a loop's poll entries with the seat sockets, at most room of them,
  * and reports how many it filled.
  */
@@ -456,6 +485,8 @@ sessiond_seat_poll_fill(
 	}
 	for (index = 0U; index < SESSIOND_SEAT_SOCKETS && count < room; index++) {
 		if (!seat_sockets[index].live)
+			continue;
+		if (seat_waiting && !seat_sockets[index].rdp_only)
 			continue;
 		entries[count].fd = seat_sockets[index].descriptor;
 		entries[count].events = POLLIN;

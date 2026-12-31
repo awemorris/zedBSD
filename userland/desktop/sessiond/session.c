@@ -33,6 +33,13 @@
  * of it is left is ended too: its process group, and every process of the
  * user (not for root, whose processes are the system's).
  *
+ * At a Log Out the new greeter shows at once, but its input devices are
+ * opened only after that: the session is waited for (and killed when it
+ * does not end within SESSIOND_LEAVE_LIMIT_MS), what it left is ended, and
+ * only then are the seat's requests answered.  When the processes cannot be
+ * confirmed gone, sessiond says how many are left and answers all the same,
+ * so the machine stays usable.
+ *
  * The hand-over of the display: the script is given one end of a socket pair
  * as descriptor 3 and the option --control-fd=3 for the compositor (and its
  * seat socket as descriptor 4 with --seat-fd=4, on which sessiond opens the
@@ -98,6 +105,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -106,6 +114,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <utmpx.h>
+#include <uapi/system.h>
 
 /* The search path of the session's programs: root's has the local sbin too. */
 #define SESSION_PATH_USER	"PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin"
@@ -139,6 +148,26 @@
 /* How long the greeter stays on the screen for a session that does not say READY (seconds). */
 #define SESSION_READY_SECONDS	30
 
+/* How long a session told to quit has to give the display back, in milliseconds, however many lines it sends. */
+#define SESSION_RELEASE_MS	5000LL
+
+/*
+ * How often the child that ends the user's processes is run again when it
+ * does not report that none is left, and how long one run may take before
+ * it is killed, in milliseconds: with the asking first (SIGTERM, then
+ * SIGKILL), and killing at once.
+ */
+#define SESSION_SWEEP_TRIES		3U
+#define SESSION_SWEEP_WAIT_MS		6000LL
+#define SESSION_SWEEP_KILL_WAIT_MS	4000LL
+
+/* How long a killed sweep child is given to be collected, in milliseconds. */
+#define SESSION_SWEEP_REAP_MS		1000LL
+
+/* The states of KERN_SYSTEM_GET_PROCESS for a process that no longer runs (enum process_state in the kernel). */
+#define SESSION_PROCESS_ZOMBIE		4U
+#define SESSION_PROCESS_DEAD		5U
+
 
 static int session_runtime(struct sessiond_account *account, char *directory, size_t size);
 static void session_home(struct sessiond_account *account);
@@ -155,8 +184,13 @@ static int session_request(struct sessiond *daemon, struct sessiond_account *acc
     struct sessiond_confirm *confirm);
 static void session_logout(struct sessiond *daemon, int control);
 static void session_record(int type, pid_t pid, const char *user);
-static void session_sweep(struct sessiond_account *account, pid_t leader);
-static void session_sweep_user(uid_t uid, pid_t leader);
+static int session_sweep(struct sessiond_account *account, pid_t leader);
+static int session_sweep_user(uid_t uid, pid_t leader);
+static pid_t session_sweep_start(uid_t uid, pid_t leader, int kill_now);
+static int session_sweep_collect(pid_t child, long long limit_ms);
+static int session_sweep_wait(pid_t child, long long limit_ms, int *status);
+static void session_left(uid_t uid);
+static int session_user_count(uid_t uid);
 static void session_sweep_send(void *context, int signal_number);
 static int session_sweep_remains(void *context);
 static void session_sweep_pause(void *context, long long milliseconds);
@@ -177,6 +211,8 @@ sessiond_session_run(
 {
 	struct sessiond_exchange exchange;
 	struct sessiond_confirm confirm;
+	struct sessiond_leave leave;
+	enum sessiond_leave_step step;
 	struct pollfd entry[6 + SESSIOND_SEAT_SOCKETS];
 	char directory[64];
 	pid_t child;
@@ -204,6 +240,8 @@ sessiond_session_run(
 	int ready;
 	int plugged;
 	int status;
+	int asked;
+	int gone;
 	int error;
 
 	/* What POWER falls back on once the disk is gone, read again for each session. */
@@ -297,6 +335,7 @@ sessiond_session_run(
 	status = 0;
 	leaving = 0;
 	hung = 0;
+	memset(&leave, 0, sizeof(leave));
 	for (;;) {
 		waited = waitpid(child, &status, WNOHANG);
 		if (waited == child)
@@ -320,6 +359,17 @@ sessiond_session_run(
 			(void)kill(-child, SIGKILL);
 			(void)kill(child, SIGKILL);
 			hung = 1;
+		}
+
+		/* A session told to end that does not is killed, and in the end left behind. */
+		step = sessiond_leave_step(&leave, now_ms);
+		if (step == SESSIOND_LEAVE_KILL) {
+			sessiond_log("SESSIOND SESSION leave kill pid=%ld waited_ms=%lld", (long)child, now_ms - leave.asked_ms);
+			(void)kill(-child, SIGKILL);
+			(void)kill(child, SIGKILL);
+		} else if (step == SESSIOND_LEAVE_GIVE_UP) {
+			sessiond_log("SESSIOND SESSION leave given up pid=%ld waited_ms=%lld", (long)child, now_ms - leave.asked_ms);
+			break;
 		}
 
 		/* A request of the session, passkey's answer, or a second (less while an attempt is under way). */
@@ -376,9 +426,17 @@ sessiond_session_run(
 		timeout = 1000;
 		if (busy || changing)
 			timeout = SESSIOND_EXCHANGE_TICK_MS;
+
+		/* The end of a session that is leaving is looked for often: the greeter's devices wait for it. */
+		if (leaving)
+			timeout = (int)SESSIOND_SWEEP_STEP_MS;
 		ready = poll(entry, entries, timeout);
 		if (ready > 0 && entry[0].revents != 0) {
-			leaving |= session_request(daemon, account, control, &exchange, &confirm);
+			asked = session_request(daemon, account, control, &exchange, &confirm);
+			if (asked) {
+				leaving = 1;
+				sessiond_leave_ask(&leave, sessiond_milliseconds());
+			}
 
 			/* A session that closed its end says nothing more, and its attempt ends. */
 			if ((entry[0].revents & (POLLHUP | POLLERR)) != 0 && (entry[0].revents & POLLIN) == 0) {
@@ -434,8 +492,11 @@ sessiond_session_run(
 		daemon->session_crashed = sessiond_session_crashed(status, leaving, sessiond_stopping || sessiond_power_started);
 	sessiond_log("SESSIOND SESSION end user=%s pid=%ld status=%d crashed=%d locked=%d at_ms=%lld", account->passwd.pw_name, (long)child, status,
 	    daemon->session_crashed, daemon->session_locked, sessiond_milliseconds());
-	session_sweep(account, child);
-	sessiond_log("SESSIOND SESSION swept at_ms=%lld", sessiond_milliseconds());
+	gone = session_sweep(account, child);
+	sessiond_log("SESSIOND SESSION swept at_ms=%lld gone=%d", sessiond_milliseconds(), gone);
+
+	/* A Log Out's greeter has its input devices opened from here on. */
+	sessiond_seat_wait(0);
 	session_record(DEAD_PROCESS, child, "");
 	session_runtime_clean(directory);
 
@@ -656,8 +717,9 @@ session_request(
  * Log Out with the display handed over: the greeter starts
  * while the session still shows, and says READY when it is about to take
  * the display; the session is then told QUIT, gives the display back
- * (RELEASED) and ends, and the greeter is told GO.  main() then carries on
- * with that greeter (sessiond_greeter_run adopts it).
+ * (RELEASED) and ends, and the greeter is told GO.  The greeter's input
+ * devices wait until the session is gone (sessiond_session_run).  main()
+ * then carries on with that greeter (sessiond_greeter_run adopts it).
  */
 static void
 session_logout(
@@ -665,21 +727,34 @@ session_logout(
 	int control)
 {
 	char line[SESSIOND_LINE_MAX];
+	long long deadline;
+	long long left;
 	ssize_t count;
 	int released;
 	int got;
 	int match;
 	int error;
 
-	/* The greeter, given the seat, until it is ready for the display. */
+	/* A second Log Out of a session already leaving starts no second greeter. */
+	if (daemon->greeter_pid > 0)
+		return;
+
+	/* The seat's requests wait from here until the session is gone. */
 	sessiond_log("SESSIOND HANDOFF logout at_ms=%lld", sessiond_milliseconds());
+	sessiond_seat_wait(1);
+
+	/* The greeter, given the seat, until it is ready for the display. */
 	error = sessiond_greeter_prepare(daemon);
 
-	/* The session gives the display back. */
+	/* The session gives the display back, within one bound. */
 	count = write(control, "QUIT\n", 5U);
 	released = 0;
+	deadline = sessiond_milliseconds() + SESSION_RELEASE_MS;
 	while (count == 5 && !released) {
-		got = sessiond_read_line(control, line, sizeof(line), 5000);
+		left = deadline - sessiond_milliseconds();
+		if (left <= 0)
+			break;
+		got = sessiond_read_line(control, line, sizeof(line), (int)left);
 		if (got <= 0)
 			break;
 		match = strcmp(line, "RELEASED");
@@ -1330,22 +1405,39 @@ session_record(
 	(void)pututxline(&record);
 }
 
-/* Ends what is left of a session: its process group, then every process of the user. */
-static void
+/*
+ * Ends what is left of a session: its process group, then every process of
+ * the user.
+ *
+ * Reports 0 when a process of the user could not be confirmed gone, and 1
+ * otherwise (root's processes are the system's and are not looked for).
+ */
+static int
 session_sweep(
 	struct sessiond_account *account,
 	pid_t leader)
 {
+	int gone;
+
 	/* The session's process group (the script's children that stayed in it). */
 	(void)kill(-leader, SIGTERM);
 
 	/* Root's processes are the system's: only an ordinary user's all go. */
 	if (account->passwd.pw_uid == 0)
-		return;
+		return 1;
 
 	/* The user's other processes (applications started in their own sessions), asked, then made to go. */
-	session_sweep_user(account->passwd.pw_uid, leader);
+	gone = session_sweep_user(account->passwd.pw_uid, leader);
 	(void)kill(-leader, SIGKILL);
+
+	/* Processes that could not be confirmed gone are written down. */
+	if (!gone) {
+		session_left(account->passwd.pw_uid);
+		return 0;
+	}
+
+	/* Succeeded: none of the user's processes is left. */
+	return 1;
 }
 
 /* What the sweep of a user's processes knows: the session's process group. */
@@ -1356,16 +1448,61 @@ struct session_sweep_state {
 /*
  * Asks every process of a user to end and kills those that stay, from a
  * child that has become that user (sweep-rules.c decides how long to wait).
+ * The child runs again when it does not report that none is left.
+ *
+ * Reports 1 when a child reported that none is left, 0 when none did.
  */
-static void
+static int
 session_sweep_user(
 	uid_t uid,
 	pid_t leader)
 {
+	long long limit_ms;
+	pid_t child;
+	unsigned attempt;
+	int kill_now;
+	int gone;
+
+	/* The first run asks the processes to end; a later one kills at once; a run that says none is left is the last. */
+	gone = 0;
+	for (attempt = 0U; attempt < SESSION_SWEEP_TRIES && !gone; attempt++) {
+		kill_now = 0;
+		limit_ms = SESSION_SWEEP_WAIT_MS;
+		if (attempt > 0U) {
+			kill_now = 1;
+			limit_ms = SESSION_SWEEP_KILL_WAIT_MS;
+		}
+
+		/* A run that could not be started counts as one. */
+		child = session_sweep_start(uid, leader, kill_now);
+		if (child < 0) {
+			sessiond_log("SESSIOND SESSION sweep fork errno=%d", errno);
+			continue;
+		}
+
+		/* Only a run that says that none is left ends the runs. */
+		gone = session_sweep_collect(child, limit_ms);
+	}
+
+	/* None of the runs could say so. */
+	if (!gone)
+		return 0;
+
+	/* Succeeded: none of the user's processes is left. */
+	return 1;
+}
+
+/* Starts the child that ends the user's processes; reports its process, or -1 when it could not be started. */
+static pid_t
+session_sweep_start(
+	uid_t uid,
+	pid_t leader,
+	int kill_now)
+{
 	struct sessiond_sweep_ops ops;
 	struct session_sweep_state state;
 	pid_t child;
-	int status;
+	int gone;
 	int error;
 
 	/*
@@ -1377,24 +1514,154 @@ session_sweep_user(
 	 * handlers, which it inherits.
 	 */
 	child = fork();
-	if (child == 0) {
-		(void)signal(SIGTERM, SIG_IGN);
-		(void)signal(SIGINT, SIG_IGN);
-		error = setuid(uid);
-		if (error != 0)
-			_exit(126);
-		state.leader = leader;
-		ops.send = session_sweep_send;
-		ops.remains = session_sweep_remains;
-		ops.pause = session_sweep_pause;
-		ops.now = session_sweep_now;
-		sessiond_sweep_run(&ops, &state);
-		_exit(0);
+	if (child != 0)
+		return child;
+
+	/* The child becomes the user and ends the user's processes. */
+	(void)signal(SIGTERM, SIG_IGN);
+	(void)signal(SIGINT, SIG_IGN);
+	error = setuid(uid);
+	if (error != 0)
+		_exit(126);
+	state.leader = leader;
+	ops.send = session_sweep_send;
+	ops.remains = session_sweep_remains;
+	ops.pause = session_sweep_pause;
+	ops.now = session_sweep_now;
+	gone = sessiond_sweep_run(&ops, &state, kill_now);
+
+	/* Exits 0 only when none is left. */
+	if (!gone)
+		_exit(1);
+	_exit(0);
+}
+
+/*
+ * Waits for a sweep child within the limit, killing one that does not end.
+ *
+ * Reports 1 only when the child ended by itself and said that none is left:
+ * it runs as the user, so nothing else it does is taken as that.
+ */
+static int
+session_sweep_collect(
+	pid_t child,
+	long long limit_ms)
+{
+	int status;
+	int ended;
+
+	/* A child that does not end in time is killed, and collected if it can be. */
+	ended = session_sweep_wait(child, limit_ms, &status);
+	if (!ended) {
+		sessiond_log("SESSIOND SESSION sweep killed pid=%ld", (long)child);
+		(void)kill(child, SIGKILL);
+		(void)session_sweep_wait(child, SESSION_SWEEP_REAP_MS, &status);
+		return 0;
 	}
 
-	/* Waits for the child that swept. */
-	if (child > 0)
-		(void)waitpid(child, &status, 0);
+	/* A child that was killed, or that says that some are left, does not count. */
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		return 0;
+
+	/* Succeeded: none is left. */
+	return 1;
+}
+
+/* Waits for a child for at most a number of milliseconds; reports 1 when it was collected. */
+static int
+session_sweep_wait(
+	pid_t child,
+	long long limit_ms,
+	int *status)
+{
+	long long deadline;
+	long long now_ms;
+	pid_t waited;
+
+	/* Looks again every step, until it is collected or the limit has passed. */
+	deadline = sessiond_milliseconds() + limit_ms;
+	for (;;) {
+		waited = waitpid(child, status, WNOHANG);
+		if (waited == child)
+			break;
+		if (waited < 0 && errno != EINTR)
+			return 0;
+		now_ms = sessiond_milliseconds();
+		if (now_ms >= deadline)
+			return 0;
+		session_sweep_pause(NULL, SESSIOND_SWEEP_STEP_MS);
+	}
+
+	/* Succeeded: the child was collected. */
+	return 1;
+}
+
+/* Writes down the processes of a user that could not be confirmed gone, and how many are left. */
+static void
+session_left(
+	uid_t uid)
+{
+	int count;
+
+	/* The kernel's list of processes, read as root: the child that swept is not asked. */
+	count = session_user_count(uid);
+	if (count < 0) {
+		sessiond_log("SESSIOND SESSION left uid=%u count=unknown", (unsigned)uid);
+		syslog(LOG_ERR, "processes of uid %u could not be confirmed gone (they could not be counted)", (unsigned)uid);
+		return;
+	}
+
+	/* The count, which only informs. */
+	sessiond_log("SESSIOND SESSION left uid=%u count=%d", (unsigned)uid, count);
+	syslog(LOG_ERR, "processes of uid %u could not be confirmed gone (%d left)", (unsigned)uid, count);
+}
+
+/*
+ * Counts the live processes of a user as the kernel lists them (a process
+ * that has ended and only waits to be collected is not one).
+ *
+ * Reports the count, or -1 when they could not be listed.
+ */
+static int
+session_user_count(
+	uid_t uid)
+{
+	struct process_info info;
+	int descriptor;
+	int32_t after;
+	int result;
+	int count;
+
+	/* The system's device lists the processes. */
+	descriptor = open("/dev/system", O_RDONLY | O_CLOEXEC);
+	if (descriptor < 0)
+		return -1;
+
+	/* Each process after the one before, in the order of their IDs, until there is none. */
+	count = 0;
+	after = 0;
+	for (;;) {
+		memset(&info, 0, sizeof(info));
+		info.pid = after;
+		result = ioctl(descriptor, KERN_SYSTEM_GET_PROCESS, &info);
+		if (result != 0 && errno == ENOENT)
+			break;
+		if (result != 0 || info.pid <= after) {
+			count = -1;
+			break;
+		}
+
+		/* The next one is asked after this one. */
+		after = info.pid;
+		if (info.uid == (uint32_t)uid && info.state != SESSION_PROCESS_ZOMBIE && info.state != SESSION_PROCESS_DEAD)
+			count++;
+	}
+
+	/* The device is done with. */
+	(void)close(descriptor);
+
+	/* Succeeded: reports the count, or that the list broke off. */
+	return count;
 }
 
 /* Sends a signal to every process of the user, from the child. */

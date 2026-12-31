@@ -150,6 +150,21 @@ Once authenticated, `sessiond` launches the user's desktop environment:
      10 seconds) on logout or when no longer wanted.  The daemon of Remote
      Files, `remotefilesd`, is watched in the same way and is started by its
      `held` marker alone.
+5. **Log Out**:
+   - `sessiond` first starts a new greeter, then tells the session to quit
+     (`QUIT`, answered by `RELEASED` within 5 seconds), and tells the greeter to
+     take the display. The greeter shows at once, but its requests for the input
+     devices are held, unread on its seat socket, until the session before has
+     ended.
+   - A session that has not ended 10 seconds after that is killed; one that
+     still cannot be collected 3 seconds later is left behind.
+   - What the session left is then ended: the process group, and every process of
+     the user (not for root), asked with `SIGTERM`, killed with `SIGKILL` after
+     2 seconds, and killed again until none is left, for up to 3 more seconds.
+     This runs as the user in a child that is run again (up to three times in
+     all) when it does not report that none is left. When it still cannot, the log
+     says how many processes are left.
+   - The input devices are then opened for the greeter.
 
 ---
 
