@@ -58,17 +58,10 @@
 #define TEXT_SETENV_MORE "boot-device, boot-file and data-file choose what is started."
 #define TEXT_FORTH_WORD " is a Forth word."
 #define TEXT_UNKNOWN_WORD " ?"
-#define TEXT_SECONDS_HEAD "zedBSD starts in "
-#define TEXT_SECONDS_TAIL " seconds unless a key is pressed."
 
 /* The word of boot for a login on the console, and the line it stands for. */
 #define TEXT_BOOT_CONSOLE "console"
 #define BOOT_CONSOLE_LINE "login=console"
-
-/* The line above the first prompt after Control-C, and its two halves for a narrow screen. */
-#define TEXT_HINT_HEAD "Type \"menu\" for the boot menu,"
-#define TEXT_HINT_TAIL "\"help\" for the commands."
-#define TEXT_HINT TEXT_HINT_HEAD " " TEXT_HINT_TAIL
 
 /* The commands, in the order of the table below. */
 enum ok_command {
@@ -228,7 +221,6 @@ menu_cli_init(
 	ok->columns = 0U;
 	ok->rows = 0U;
 	ok->holding = 0;
-	ok->hint = 0;
 
 	/* Nothing is running or waiting. */
 	ok->mode = ZBL_OK_MODE_PROMPT;
@@ -417,8 +409,6 @@ zbl_menu_console_size(
 {
 	const struct zbl_start_screen *start;
 	struct zbl_ok *ok;
-	struct menu_text text;
-	char line[ZBL_OK_COLUMNS_MAX + 1U];
 	unsigned row;
 	int mark;
 
@@ -446,43 +436,6 @@ zbl_menu_console_size(
 
 		zbl_ok_screen_row_add(&ok->screen, start->lines[row], mark);
 	}
-
-	/* Then how long the machine still waits. */
-	if (menu->seconds != 0U) {
-		menu_text_start(&text, line, sizeof(line));
-		menu_text(&text, TEXT_SECONDS_HEAD);
-		menu_number(&text, menu->seconds);
-		menu_text(&text, TEXT_SECONDS_TAIL);
-		zbl_ok_screen_row_add(&ok->screen, line, ZBL_OK_NO_MARK);
-	}
-
-	/* Where to go from here, once, on two rows when one cannot hold it. */
-	if (!ok->hint)
-		return;
-
-	ok->hint = 0;
-	if (string_length(TEXT_HINT) <= columns) {
-		zbl_ok_screen_row_add(&ok->screen, TEXT_HINT, ZBL_OK_NO_MARK);
-		return;
-	}
-
-	zbl_ok_screen_row_add(&ok->screen, TEXT_HINT_HEAD, ZBL_OK_NO_MARK);
-	zbl_ok_screen_row_add(&ok->screen, TEXT_HINT_TAIL, ZBL_OK_NO_MARK);
-}
-
-/*
- * Asks for the line that tells of menu and help, under the rows the command
- * line starts with; it is put there when the screen's size is first given.
- */
-void
-zbl_menu_console_hint(
-	struct zbl_menu *menu)
-{
-	/* Without storage there is no command line to say it on. */
-	if (menu == NULL || menu->machine->ok == NULL)
-		return;
-
-	menu->machine->ok->hint = 1;
 }
 
 /*

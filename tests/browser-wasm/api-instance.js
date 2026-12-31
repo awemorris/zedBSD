@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: Zlib
 //
 // WebAssembly.Instance, the Exported Functions, functions of scripts imported
-// by a module and the conversion of values, run by "browser --js" with
-// BROWSER_WASM=1.  Each check prints "ok GROUP name" or "not ok GROUP name
-// why"; the last line is "DONE".
+// by a module and the conversion of values, run by "browser --js".
+// Each check prints "ok GROUP name" or "not ok GROUP name why"; the last line
+// is "DONE".
 
 function report(group, name, passed, why) {
 	print((passed ? 'ok ' : 'not ok ') + group + ' ' + name + (passed ? '' : ' -- ' + why));

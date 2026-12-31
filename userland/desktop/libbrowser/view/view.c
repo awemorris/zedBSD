@@ -319,13 +319,14 @@ struct view_post {
 /*
  * The entries of a document replaced at one of its steps that were before or
  * after the one replaced, which become a step of their own before or after the
- * new document's: what a step left holds, its location and Referer, whether it
- * is a POST's, and the number of the entries (0: none).
+ * new document's: what a step left holds, its location, Referer and window
+ * name, whether it is a POST's, and the number of the entries (0: none).
  */
 struct view_part {
 	struct view_left left;
 	char *location;
 	char *referrer;
+	char *name;
 	int posted;
 	uint32_t entries;
 };
@@ -442,6 +443,8 @@ struct browser_view {
 	char *history[VIEW_HISTORY_MAX];
 	/* The URL each step's page was reached from (NULL: none), to send the same Referer again on Back, Forward and reload. */
 	char *history_referrer[VIEW_HISTORY_MAX];
+	/* The window name each step was left with (NULL: none), which its document loaded again has. */
+	char *history_name[VIEW_HISTORY_MAX];
 	/* What brought each step's page when a POST did, which is never asked for again without its body being sent anew. */
 	struct view_post history_post[VIEW_HISTORY_MAX];
 	/*
@@ -737,6 +740,8 @@ struct browser_view {
 	struct page *finishing;
 	/* The page published to the window registry and not yet shown (NULL: none); only compared by address. */
 	struct page *opener_page;
+	/* The published page whose first scripts run inside the call that loads it (NULL: none). */
+	struct page *opener_running;
 	char *finishing_url;
 	/* Whether the document that arrived last came with no-store, the sandboxing flags its headers set, and the pages kept for Back and Forward, the oldest first. */
 	int arrived_no_store;
@@ -747,9 +752,14 @@ struct browser_view {
 	unsigned arrived_sandbox;
 	/* What the window registry is to be told of the document that is arriving (until its response is read, one that a redirect with a policy led to). */
 	struct page_opener arrived_opener;
-	/* A view opened for a page's request: the sandboxing flags its documents are born in, and the name its first document's window takes (NULL once taken, or for none). */
+	/*
+	 * A view opened for a page's request: the sandboxing flags its documents are born in, and the name its window has
+	 * until its first document is shown (NULL once shown, or for none); the documents after it take it from the page shown.
+	 */
 	unsigned open_sandbox;
 	char *open_name;
+	/* BROWSER_POPUP_OPENER=0: the pages of the view reach no other window. */
+	int opener_off;
 	/*
 	 * The Blob of the object URL the view was opened at for a page's request, kept to load it again (NULL for
 	 * none); opening is set while browser_view_open loads the location the program gave it.
@@ -978,7 +988,11 @@ static int view_shown_timeout(const struct browser_view *view);
 static void view_opener_origin(const char *location, struct page_opener *opener);
 static void view_opener_note(struct browser_view *view, const char *headers, size_t length, const char *url, int redirects, int hops, int origin_changes);
 static int view_opener_url(const char *location, struct wb_buffer *out);
-static void view_opener_publish(struct browser_view *view, struct page *page, const char *location);
+static int view_opener_publish(struct browser_view *view, struct page *page, const char *location);
+static void view_name_give(struct browser_view *view, struct page *page, int step, size_t history_index, const char *location, int parted);
+static int view_name_same_site(struct browser_view *view, struct page *page, const char *location);
+static char *view_page_name(const struct page *page);
+static void view_name_keep(struct browser_view *view, const struct page *page, size_t index);
 static void view_opener_shown(struct browser_view *view);
 static void view_opener_place(struct browser_view *view);
 static struct page_transition_carried *view_page_swap(struct browser_view *view, struct page *next, int type);
@@ -1151,6 +1165,8 @@ browser_view_create(
 {
 	struct browser_instance *instance;
 	struct browser_view *made;
+	const char *opener_setting;
+	int differs;
 	int error;
 
 	/* Refuses a missing output slot before trying to publish into it. */
@@ -1200,6 +1216,15 @@ browser_view_create(
 	if (made == NULL)
 		return ENOMEM;
 	made->instance = instance;
+
+	/* The environment can keep the pages of the view from reaching those of other views; it is read once, here. */
+	opener_setting = getenv("BROWSER_POPUP_OPENER");
+	if (opener_setting != NULL) {
+		differs = strcmp(opener_setting, "0");
+		if (differs == 0)
+			made->opener_off = 1;
+	}
+
 	made->gpu_submitted = PAINT_GPU_UNREPORTED;
 	made->navigation_entry = -1;
 	made->pending_entry = -1;
@@ -8605,7 +8630,8 @@ view_opener_settle(
 /*
  * Gives the window registry to a window that may use it: the top-level window
  * of the page the view shows, or of the published page that runs its first
- * scripts (being parsed or finishing its style sheets).  A frame's window, a
+ * scripts (inside the call that loads it, being parsed or finishing its style
+ * sheets).  A frame's window, a
  * window gone and a view outside the registry are given none.
  */
 struct view_openers *
@@ -8616,7 +8642,7 @@ view_openers_for(
 	struct page *published;
 
 	/* Only the views of their own threads are in the registry, and only a live top-level window speaks for its view. */
-	if (view == NULL || view->front == NULL)
+	if (view == NULL || view->front == NULL || view->opener_off)
 		return NULL;
 	if (window->detached || window->document == NULL || window->frame != NULL)
 		return NULL;
@@ -8629,13 +8655,29 @@ view_openers_for(
 	published = view->opener_page;
 	if (published == NULL)
 		return NULL;
-	if (published != view->parsing && published != view->finishing)
+	if (published != view->opener_running && published != view->parsing && published != view->finishing)
 		return NULL;
 	if (published->window != window)
 		return NULL;
 
 	/* Succeeded: the published page's window. */
 	return view->instance->openers;
+}
+
+/*
+ * Tells the registry, before a message from window is sent, where the document
+ * shown is now, when window is its window: a script that changed the address
+ * (pushState) is then seen at the new one by whoever takes the message.
+ */
+void
+view_opener_place_sent(
+	struct browser_view *view,
+	const struct bind_window *window)
+{
+	/* Only the page shown has a place in the registry: a published page is placed when it is shown. */
+	if (view->page == NULL || view->page->window != window)
+		return;
+	view_opener_place(view);
 }
 
 /*
@@ -9196,10 +9238,8 @@ view_make_page(
 	page_set_window_opener(made, view->callbacks.open_window != NULL);
 	page_set_program_fullscreen(made, view->callbacks.fullscreen != NULL);
 
-	/* A view opened for a page's request: its documents are born in the sandbox the request left, and the first shown takes the window's name. */
+	/* A view opened for a page's request: its documents are born in the sandbox the request left. */
 	page_sandbox_add(made, view->open_sandbox);
-	if (view->open_name != NULL)
-		(void)page_set_window_name(made, view->open_name);
 	view->open_epoch = view_clock();
 	if (began_us != 0)
 		view->open_epoch = (uint64_t)(began_us / 1000);
@@ -9376,6 +9416,7 @@ view_open_page(
 {
 	struct page *loaded;
 	char *plain;
+	int parted;
 	int remote;
 	int error;
 
@@ -9411,12 +9452,15 @@ view_open_page(
 		loaded->opener.hop_policy = 1;
 	}
 
-	view_opener_publish(view, loaded, path);
+	parted = view_opener_publish(view, loaded, path);
+	view_name_give(view, loaded, step, history_index, path, parted);
 	view->blob_downloaded = 0;
+	view->opener_running = loaded;
 	if (strncmp(path, "blob:", 5U) == 0 && ((view->page != NULL && view->page->window != NULL) || view->opened_blob != NULL))
 		error = view_load_blob(view, loaded, path, step);
 	else
 		error = page_load_location(loaded, path);
+	view->opener_running = NULL;
 	if (error != 0) {
 		/* A load that became a download is no failure. */
 		if (view->blob_downloaded)
@@ -10214,7 +10258,7 @@ view_show_page(
 	view_page_visible(view, page);
 	(void)view_focus_settle(view);
 
-	/* The name of the window is the first document shown's. */
+	/* The window's name is the page's from now on. */
 	free(view->open_name);
 	view->open_name = NULL;
 	view->page_serial++;
@@ -11387,9 +11431,10 @@ view_opener_url(
 /*
  * Publishes a new page to the window registry before its first script runs.  location is where the document
  * comes from, the one its origin was taken from (the final URL of a response, or the path or URL a page read
- * at once was asked for): the page itself takes it only when it loads.
+ * at once was asked for): the page itself takes it only when it loads.  Returns whether the document parted
+ * the window from the others.
  */
-static void
+static int
 view_opener_publish(
 	struct browser_view *view,
 	struct page *page,
@@ -11399,12 +11444,13 @@ view_opener_publish(
 	struct view_frames *frames;
 	struct wb_buffer url;
 	int sandboxed;
+	int parted;
 	int error;
 
 	/* Only own-thread views join the registry; a view outside it has no other window that reaches its page. */
 	page->text_arrival.alone = 1;
 	if (view->front == NULL)
-		return;
+		return 0;
 
 	/* What the registry judges the document by is what its page began with. */
 	memset(&arrival, 0, sizeof(arrival));
@@ -11440,11 +11486,144 @@ view_opener_publish(
 	/* Remembers the page address until it is shown or settles as lost. */
 	view->opener_page = page;
 	frames = view_front_frames(view->front);
-	opener_publish(view->instance->openers, frames, &arrival);
+	parted = opener_publish(view->instance->openers, frames, &arrival);
 	wb_buffer_release(&url);
 
 	/* Whether the window stands alone now, which the directive of its document asks. */
 	page->text_arrival.alone = opener_alone(view->instance->openers, frames);
+
+	/* Succeeded: whether the window was parted is reported. */
+	return parted;
+}
+
+/*
+ * Gives a new page's window its name before its first script runs.  A window's
+ * name stays with it and its documents have it, except that a step gone back
+ * or forward to has the name it was left with, a window with no opener that
+ * reaches no other one loses its name when it goes on to another site, and a
+ * window parted from the others has none.
+ */
+static void
+view_name_give(
+	struct browser_view *view,
+	struct page *page,
+	int step,
+	size_t history_index,
+	const char *location,
+	int parted)
+{
+	const char *name;
+	char *held;
+	int same;
+
+	/* The name of the step gone to, of the view as opened, or of the page shown. */
+	held = NULL;
+	name = NULL;
+	if (parted) {
+		free(view->open_name);
+		view->open_name = NULL;
+	} else if (step == VIEW_STEP_KEEP && history_index < view->history_count && history_index != view->history_index) {
+		name = view->history_name[history_index];
+	} else if (view->page == NULL) {
+		name = view->open_name;
+	} else {
+		same = view_name_same_site(view, page, location);
+		if (same || !page->text_arrival.alone)
+			held = view_page_name(view->page);
+		name = held;
+	}
+
+	/* A window without memory for its name has none. */
+	if (name == NULL)
+		name = "";
+	(void)page_set_window_name(page, name);
+	free(held);
+}
+
+/* Whether a new document at a location is of the same site as the one the view shows. */
+static int
+view_name_same_site(
+	struct browser_view *view,
+	struct page *page,
+	const char *location)
+{
+	const struct bind_origin *from;
+	struct bind_origin to;
+	struct net_url url;
+	int sandboxed;
+	int local;
+	int same;
+	int error;
+
+	/* A sandboxed document is of no site; about:blank is of the one that sends the window there. */
+	sandboxed = page_origin_sandboxed(page);
+	if (sandboxed)
+		return 0;
+	if (page->opener.blank)
+		return 1;
+	from = bind_window_origin(view->page->window);
+
+	/* A file the system names is a document of the local files. */
+	local = wb_os_path_is_absolute(location);
+	if (local)
+		return from->kind == BIND_ORIGIN_FILE;
+
+	/* The new document's origin, as its address gives it. */
+	memset(&url, 0, sizeof(url));
+	error = net_url_parse(location, strlen(location), NULL, &url);
+	if (error != 0)
+		return 0;
+	error = bind_origin_of_url(&url, &to);
+	net_url_release(&url);
+	if (error != 0)
+		return 0;
+
+	/* The same origin, or two of the web of one site. */
+	same = bind_origin_same(from, &to);
+	if (same || from->kind != BIND_ORIGIN_TUPLE || to.kind != BIND_ORIGIN_TUPLE)
+		return same;
+	memset(&url, 0, sizeof(url));
+	error = net_url_parse(to.text, strlen(to.text), NULL, &url);
+	if (error != 0)
+		return 0;
+	same = net_site_same(from->text, &url);
+	net_url_release(&url);
+
+	/* Succeeded: whether the two are of one site is reported. */
+	return same;
+}
+
+/* The name of a page's window as a string of its own (NULL: none, or no memory for it). */
+static char *
+view_page_name(
+	const struct page *page)
+{
+	struct wb_buffer text;
+	char *name;
+	int error;
+
+	/* The name in UTF-8. */
+	name = NULL;
+	wb_buffer_init(&text);
+	error = bind_window_target_name(page->window, &text);
+	if (error == 0 && text.length != 0)
+		name = strdup(wb_buffer_string(&text));
+	wb_buffer_release(&text);
+
+	/* Succeeded: the name, when the window has one, is reported. */
+	return name;
+}
+
+/* Keeps a page's window name for the step of the history it is left at. */
+static void
+view_name_keep(
+	struct browser_view *view,
+	const struct page *page,
+	size_t index)
+{
+	/* The name the step was left with before gives place to the one now. */
+	free(view->history_name[index]);
+	view->history_name[index] = view_page_name(page);
 }
 
 /* Marks the published page as shown in the window registry so delivery resumes. */
@@ -11540,6 +11719,7 @@ view_commit_document(
 	char *path;
 	char *plain;
 	size_t history_index;
+	int parted;
 	int finish;
 	int step;
 	int error;
@@ -11589,11 +11769,14 @@ view_commit_document(
 	/* The document, at its final URL: a PDF's viewer, or the parse (an HTML one waits for its style sheets without blocking). */
 	finish = 0;
 	if (error == 0) {
-		view_opener_publish(view, page, url);
+		parted = view_opener_publish(view, page, url);
+		view_name_give(view, page, step, history_index, url, parted);
+		view->opener_running = page;
 		if (pdf != NULL)
 			error = page_load_pdf(page, pdf, url);
 		else
 			error = page_load_begin(page, bytes, length, url, mime, mime_length, &finish);
+		view->opener_running = NULL;
 		if (error != 0)
 			page_destroy(page);
 	}
@@ -11672,6 +11855,7 @@ view_keep(
 	 * one whose workers are busy, or too many, so that they do not go on
 	 * while it is not shown.
 	 */
+	view_name_keep(view, page, index);
 	stopped = bind_window_was_terminated(page->window);
 	let_go = page->no_store || page->media.count != 0 || stopped || page_scripts_unfinished(page) ||
 	    bind_windows_event_sources(page->window, page->windows) || bind_windows_holds_locks(page->window, page->windows);
@@ -11688,6 +11872,7 @@ view_keep(
 	if (let_go) {
 		if (!stopped) {
 			(void)page_unload(page);
+			view_name_keep(view, page, index);
 			view_left_hold(view, page, index);
 		}
 		page_destroy(page);
@@ -11731,6 +11916,7 @@ view_keep(
 		(void)view_update_location(view);
 
 	/* The step holds what a document loaded again takes, should the page be let go before the step is gone to. */
+	view_name_keep(view, page, index);
 	view_left_hold(view, page, index);
 
 	/* A worker made while pagehide was heard is put away too, unless it is still at work: then the page goes. */
@@ -11819,6 +12005,7 @@ view_restore(
 	struct page_transition_carried *carried;
 	size_t slot;
 	char *copy;
+	int parted;
 	int lost;
 	int error;
 
@@ -11893,7 +12080,9 @@ view_restore(
 	/* A page kept for back and forward comes without a redirect this time. */
 	kept.page->opener.redirected = 0;
 	kept.page->opener.hop_policy = 0;
-	view_opener_publish(view, kept.page, kept.page->base);
+	parted = view_opener_publish(view, kept.page, kept.page->base);
+	if (parted)
+		(void)page_set_window_name(kept.page, "");
 	view_opener_shown(view);
 	view_clipboard_shown(&view->clipboard);
 	view->press_button = -1;
@@ -12268,6 +12457,7 @@ view_prefetch_page(
 	struct page *page;
 	char *copy;
 	char *plain;
+	int parted;
 	int pieces;
 	int error;
 
@@ -12295,8 +12485,11 @@ view_prefetch_page(
 		if (error == 0)
 			error = page_set_referrer(page, view->pending_referrer, view->pending_referrer_policy, plain);
 		if (error == 0) {
-			view_opener_publish(view, page, url);
+			parted = view_opener_publish(view, page, url);
+			view_name_give(view, page, view->pending_step, view->pending_index, url, parted);
+			view->opener_running = page;
 			error = page_load_start(page, bytes, length, url, mime, mime_length, &pieces);
+			view->opener_running = NULL;
 		}
 		if (error != 0)
 			page_destroy(page);
@@ -16443,6 +16636,8 @@ view_history_release(
 	view->history[index] = NULL;
 	free(view->history_referrer[index]);
 	view->history_referrer[index] = NULL;
+	free(view->history_name[index]);
+	view->history_name[index] = NULL;
 	view_left_release(view, index);
 	view_resubmit_forget(view, index);
 	view_post_release(&view->history_post[index]);
@@ -16464,6 +16659,7 @@ view_history_move(
 	/* Each array of the steps. */
 	memmove(view->history + to, view->history + from, count * sizeof(view->history[0]));
 	memmove(view->history_referrer + to, view->history_referrer + from, count * sizeof(view->history_referrer[0]));
+	memmove(view->history_name + to, view->history_name + from, count * sizeof(view->history_name[0]));
 	memmove(view->history_post + to, view->history_post + from, count * sizeof(view->history_post[0]));
 	memmove(view->history_entries + to, view->history_entries + from, count * sizeof(view->history_entries[0]));
 	memmove(view->history_left + to, view->history_left + from, count * sizeof(view->history_left[0]));
@@ -16483,6 +16679,7 @@ view_history_forget_oldest(
 	view->history_count--;
 	view->history[view->history_count] = NULL;
 	view->history_referrer[view->history_count] = NULL;
+	view->history_name[view->history_count] = NULL;
 	memset(&view->history_post[view->history_count], 0, sizeof(view->history_post[0]));
 	memset(&view->history_left[view->history_count], 0, sizeof(view->history_left[0]));
 	view->history_marks[view->history_count] = 0;
@@ -16530,6 +16727,7 @@ view_history_insert(
 	view_history_move(view, index + 1U, index, view->history_count - index);
 	view->history[index] = NULL;
 	view->history_referrer[index] = NULL;
+	view->history_name[index] = NULL;
 	view->history_entries[index] = 0;
 	memset(&view->history_post[index], 0, sizeof(view->history_post[0]));
 	memset(&view->history_left[index], 0, sizeof(view->history_left[0]));
@@ -16593,6 +16791,7 @@ view_part_take(
 	same = view_same_location(view->history[view->history_index], url);
 	if (view->history_post[view->history_index].posted && same)
 		part->posted = 1;
+	part->name = view_page_name(page);
 	part->left.valid = 1;
 	part->entries = count;
 }
@@ -16614,9 +16813,11 @@ view_part_put(
 		free(part->left.url);
 		free(part->location);
 		free(part->referrer);
+		free(part->name);
 	} else {
 		view->history[at] = part->location;
 		view->history_referrer[at] = part->referrer;
+		view->history_name[at] = part->name;
 		view->history_left[at] = part->left;
 		view->history_post[at].posted = part->posted;
 		view->history_entries[at] = part->entries;

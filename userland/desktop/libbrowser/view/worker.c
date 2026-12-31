@@ -41,6 +41,7 @@
 #include "base/os-time.h"
 #include "base/thread.h"
 #include "net/net.h"
+#include "webaudio/seat.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -113,6 +114,8 @@ struct worker_script {
 	/* Its maker's policies, carried, and the header lines of its response (either NULL; a module may have both). */
 	char *policies;
 	char *headers;
+	/* An audio worklet's seat, held while the worker is (NULL: a dedicated worker). */
+	struct webaudio_seat *audio;
 };
 
 /* A message that waits in a worker's inbox: the end it is for, its number and its tape. */
@@ -318,6 +321,7 @@ static const struct bind_remote_calls worker_remote_calls = {
 	worker_port_claim,
 	worker_port_close,
 	worker_port_forget,
+	NULL,
 	NULL,
 	NULL,
 	NULL,
@@ -1396,6 +1400,10 @@ worker_rests(
 	if (worker->state != WORKER_RUNNING || worker->working || worker->requests != 0 || worker->held)
 		return 0;
 
+	/* An audio worklet computes its context's sound, which a page put away does not keep. */
+	if (worker->script.audio != NULL)
+		return 0;
+
 	/* Succeeded: nothing of it goes on, though messages may wait for it. */
 	return 1;
 }
@@ -1508,6 +1516,10 @@ worker_script_copy(
 	copy->module = script->module;
 	copy->credentials = script->credentials;
 
+	/* An audio worklet's seat, which the copy holds too. */
+	if (script->audio != NULL)
+		copy->audio = webaudio_seat_keep(script->audio);
+
 	/* Succeeded: the copy is the caller's. */
 	return 0;
 }
@@ -1524,6 +1536,7 @@ worker_script_release(
 	free(script->bytes);
 	free(script->policies);
 	free(script->headers);
+	webaudio_seat_release(script->audio);
 	memset(script, 0, sizeof(*script));
 }
 
@@ -1740,12 +1753,16 @@ worker_make_page(
 {
 	struct page *page;
 	uint64_t deadline;
+	size_t limit;
 	int begun;
 	int goes;
 	int error;
 
-	/* The heap, with a limit of its own, whose agent terminate reaches. */
-	error = page_heap_create_limited(&worker->heap, worker->stack_base, PAGE_WORKER_HEAP_LIMIT, 1);
+	/* The heap, with a limit of its own (an audio worklet's is smaller), whose agent terminate reaches. */
+	limit = PAGE_WORKER_HEAP_LIMIT;
+	if (worker->script.audio != NULL)
+		limit = PAGE_WORKLET_HEAP_LIMIT;
+	error = page_heap_create_limited(&worker->heap, worker->stack_base, limit, 1);
 	if (error != 0)
 		return error;
 	wb_mutex_lock(&worker->lock);
@@ -1791,7 +1808,9 @@ worker_make_page(
 		error = bind_csp_take(page->window, worker->script.policies);
 
 	/* The global. */
-	if (error == 0)
+	if (error == 0 && worker->script.audio != NULL)
+		error = bind_worklet_scope(page->window, worker->move, worker->script.url, worker->script.audio);
+	else if (error == 0)
 		error = bind_worker_scope(page->window, worker->move, worker->script.name, worker->script.url, worker->script.module);
 	vm_agent_task_end(worker->agent);
 	if (error == VM_TERMINATED)

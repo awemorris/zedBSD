@@ -82,7 +82,7 @@ for gc in usual moving; do
 		)
 		status=$?
 		case $page in
-		state) judge $page-$gc $status state ;;
+		state) judge $page-$gc $status state float ;;
 		arguments) judge $page-$gc $status convert object list ;;
 		buffers) judge $page-$gc $status data sub detach attribute draw left ;;
 		esac

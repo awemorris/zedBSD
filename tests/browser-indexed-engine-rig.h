@@ -73,6 +73,12 @@ int engine_rig_open(struct engine_rig *rig, int memory_only, int real_clock);
 /* Closes the engine, then the queue, and destroys the store. */
 void engine_rig_close(struct engine_rig *rig);
 
+/* Moves the bench's clock on by ms; the engine sees it at its next round. */
+void engine_rig_advance(struct engine_rig *rig, uint64_t ms);
+
+/* Tells whether the calling thread read a bench's clock, that is, is an engine's thread. */
+int engine_rig_on_engine_thread(void);
+
 /* Holds (1) or releases (0) the threads other than the owner at the clock. */
 void engine_rig_gate(struct engine_rig *rig, int gated);
 

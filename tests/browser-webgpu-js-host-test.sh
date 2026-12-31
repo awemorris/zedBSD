@@ -11,12 +11,14 @@
 # writes to them, and changes their mappings from inside operations that write them, also as the collector moves; a run
 # that lets 2,000 buffers of 16 MiB go takes no more than twice the memory of one that lets 200 go.
 # tests/browser-webgpu-js/errors.html makes the errors and their scopes and events, also as the collector moves, and the
-# lines of the uncaptured errors on the console are counted.  A page prints WEBGPU PASS group name or WEBGPU FAIL group name why on the console
+# lines of the uncaptured errors on the console are counted.  tests/browser-webgpu-js/pipeline.html makes shader
+# modules, layouts, bind groups and compute pipelines, also as the collector moves.  A page prints WEBGPU PASS group name or WEBGPU FAIL group name why on the console
 # and WEBGPU DONE when it ran to the end.  The Khronos validation layer is turned on when the host has it, and a
 # validation message fails the test.  The files in WORK_DIR are written over, and none is removed.
 # Last line: browser-webgpu-js-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-webgpu-js-host-test.sh [--only GROUP]... [WORK_DIR]
-# GROUP is base (every page of this list but device.html, buffer.html and errors.html), device, buffer or errors;
+# GROUP is base (every page of this list but device.html, buffer.html, errors.html and pipeline.html), device, buffer,
+# errors or pipeline;
 # --only keeps only the groups named.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
@@ -237,6 +239,20 @@ if wanted errors; then
 	(BROWSER_WEBGPU=1; settle=60000; export BROWSER_WEBGPU; render errors-threads "$pages/errors.html" --render --async --gpu-first --threads)
 	judge errors-threads $? errors
 	lines errors-threads
+fi
+
+if wanted pipeline; then
+	# Shader modules, layouts, bind groups and compute pipelines, as usual, as the collector moves and on the view's own
+	# threads.
+	(BROWSER_WEBGPU=1; settle=60000; export BROWSER_WEBGPU; render pipeline "$pages/pipeline.html" --render --gpu-first)
+	judge pipeline $? pipeline
+	(BROWSER_WEBGPU=1 VM_GC_MOVE=64 VM_GC_BODIES=1
+		settle=60000
+		export BROWSER_WEBGPU VM_GC_MOVE VM_GC_BODIES
+		render pipeline-moving "$pages/pipeline.html" --render --gpu-first)
+	judge pipeline-moving $? pipeline
+	(BROWSER_WEBGPU=1; settle=60000; export BROWSER_WEBGPU; render pipeline-threads "$pages/pipeline.html" --render --async --gpu-first --threads)
+	judge pipeline-threads $? pipeline
 fi
 
 if [ "$failures" -ne 0 ]; then

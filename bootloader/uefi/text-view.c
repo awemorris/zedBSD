@@ -32,6 +32,10 @@
 static struct zbl_uefi_text_screen shown;
 static int shown_known;
 
+static int text_view_attach(struct zbl_uefi_text_view *view, EFI_BOOT_SERVICES *boot, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop);
+static int text_view_draw(struct zbl_uefi_text_view *view, const uint8_t *changed);
+static void text_view_newline(struct zbl_uefi_text_view *view, uint8_t *changed);
+static void text_view_scroll(struct zbl_uefi_text_view *view, uint8_t *changed);
 static void text_view_start(uint32_t width, uint32_t height, const struct zbl_text_layout *layout);
 static void text_view_keep(unsigned row, const char *text, size_t length, int cursor, int mark_row);
 static unsigned text_view_width(const struct zbl_uefi_text_view *view);
@@ -61,6 +65,8 @@ zbl_uefi_text_view_open(
 	view->boot = boot;
 	view->gop = gop;
 	view->strip = 0;
+	view->write_row = 0U;
+	view->write_column = 0U;
 
 	/* A screen the pictures cannot be drawn on. */
 	usable = zbl_uefi_screen_usable(gop);
@@ -177,10 +183,8 @@ zbl_uefi_text_view_cursor_hide(
 	EFI_GRAPHICS_OUTPUT_PROTOCOL *gop)
 {
 	struct zbl_uefi_text_view view;
-	EFI_STATUS status;
-	UINTN bytes;
 	unsigned row;
-	void *pool;
+	int attached;
 
 	/* A display something else drew on is left alone. */
 	if (!shown_known)
@@ -191,14 +195,9 @@ zbl_uefi_text_view_cursor_hide(
 		return 1;
 
 	/* A row's picture on the grid the screen was drawn with. */
-	view.boot = boot;
-	view.gop = gop;
-	view.layout = shown.layout;
-	bytes = (UINTN)text_view_width(&view) * text_view_height(&view) * TEXT_VIEW_PIXEL_BYTES;
-	status = boot->AllocatePool(EfiLoaderData, bytes, &pool);
-	if (EFI_ERROR(status))
+	attached = text_view_attach(&view, boot, gop);
+	if (!attached)
 		return 0;
-	view.strip = (uint32_t *)pool;
 
 	/* The same characters and mark, without the cursor. */
 	row = (unsigned)shown.cursor_row;
@@ -212,6 +211,205 @@ zbl_uefi_text_view_cursor_hide(
 
 	/* A row the firmware did not take leaves the display unknown. */
 	return shown_known;
+}
+
+/*
+ * Takes the storage of one row over what the display shows, without drawing
+ * anything, and places the writing at the start of the row under the last one
+ * that holds a character or a part of the mark.
+ */
+int
+zbl_uefi_text_view_console(
+	struct zbl_uefi_text_view *view,
+	EFI_BOOT_SERVICES *boot,
+	EFI_GRAPHICS_OUTPUT_PROTOCOL *gop)
+{
+	unsigned row;
+	unsigned column;
+	int attached;
+
+	/* A display something else drew on takes no text. */
+	attached = text_view_attach(view, boot, gop);
+	if (!attached)
+		return 0;
+
+	/* Under the last row in use. */
+	for (row = 0U; row < view->layout.rows; row++) {
+		if (shown.mark_rows[row] != ZBL_TEXT_NO_MARK)
+			view->write_row = row + 1U;
+		for (column = 0U; column < view->layout.columns; column++) {
+			if (shown.text[row][column] != ' ')
+				view->write_row = row + 1U;
+		}
+	}
+
+	/* Succeeded: text can be written. */
+	return 1;
+}
+
+/*
+ * Writes text where the last write ended, breaking a line at the columns and
+ * moving every row up by one at the bottom, and draws the rows that changed
+ * once at the end.  Returns 0, writing nothing, when the display is not the
+ * text screen's any more, and 0 when a row cannot be drawn.
+ */
+int
+zbl_uefi_text_view_write(
+	struct zbl_uefi_text_view *view,
+	const char *string)
+{
+	uint8_t changed[ZBL_TEXT_ROWS];
+	unsigned row;
+
+	/* A screen that was not opened, or that something else drew on. */
+	if (view->strip == 0 || !shown_known)
+		return 0;
+
+	for (row = 0U; row < ZBL_TEXT_ROWS; row++)
+		changed[row] = 0U;
+
+	/* Each character into the rows kept; a carriage return means nothing here. */
+	for (; *string != 0; string++) {
+		if (*string == '\r')
+			continue;
+		if (*string == '\n') {
+			text_view_newline(view, changed);
+			continue;
+		}
+
+		/* A full row breaks, and a row below the grid is made first. */
+		if (view->write_column >= view->layout.columns)
+			text_view_newline(view, changed);
+		if (view->write_row >= view->layout.rows)
+			text_view_scroll(view, changed);
+		shown.text[view->write_row][view->write_column] = (uint8_t)*string;
+		changed[view->write_row] = 1U;
+		view->write_column++;
+	}
+
+	/* The rows that changed. */
+	return text_view_draw(view, changed);
+}
+
+/*
+ * Ends a line still open, and where the writing then stands below the grid
+ * moves every row up, leaving the bottom row empty.  Returns 0 when the
+ * display is not the text screen's or a row cannot be drawn.
+ */
+int
+zbl_uefi_text_view_line_end(
+	struct zbl_uefi_text_view *view)
+{
+	uint8_t changed[ZBL_TEXT_ROWS];
+	unsigned row;
+
+	/* A screen that was not opened, or that something else drew on. */
+	if (view->strip == 0 || !shown_known)
+		return 0;
+
+	for (row = 0U; row < ZBL_TEXT_ROWS; row++)
+		changed[row] = 0U;
+	if (view->write_column != 0U)
+		text_view_newline(view, changed);
+	if (view->write_row >= view->layout.rows)
+		text_view_scroll(view, changed);
+
+	/* The rows that changed. */
+	return text_view_draw(view, changed);
+}
+
+/* Takes the storage of one row on the grid the screen was drawn with; 0 when it cannot. */
+static int
+text_view_attach(
+	struct zbl_uefi_text_view *view,
+	EFI_BOOT_SERVICES *boot,
+	EFI_GRAPHICS_OUTPUT_PROTOCOL *gop)
+{
+	EFI_STATUS status;
+	UINTN bytes;
+	void *pool;
+
+	/* Nothing is held until everything has worked. */
+	view->boot = boot;
+	view->gop = gop;
+	view->strip = 0;
+	view->write_row = 0U;
+	view->write_column = 0U;
+
+	/* A display something else drew on is left alone. */
+	if (!shown_known)
+		return 0;
+
+	view->layout = shown.layout;
+	bytes = (UINTN)text_view_width(view) * text_view_height(view) * TEXT_VIEW_PIXEL_BYTES;
+	status = boot->AllocatePool(EfiLoaderData, bytes, &pool);
+	if (EFI_ERROR(status))
+		return 0;
+	view->strip = (uint32_t *)pool;
+
+	/* Succeeded: rows can be drawn. */
+	return 1;
+}
+
+/* Draws the rows marked as changed, without a cursor; 0 when one cannot be drawn. */
+static int
+text_view_draw(
+	struct zbl_uefi_text_view *view,
+	const uint8_t *changed)
+{
+	unsigned row;
+
+	for (row = 0U; row < view->layout.rows; row++) {
+		if (changed[row] == 0U)
+			continue;
+		zbl_uefi_text_view_row(view,
+				       row,
+				       (const char *)shown.text[row],
+				       view->layout.columns,
+				       ZBL_TEXT_NO_CURSOR,
+				       shown.mark_rows[row]);
+	}
+
+	/* A row the firmware did not take leaves the display unknown. */
+	return shown_known;
+}
+
+/* Ends the row being written; a second end below the grid keeps an empty row. */
+static void
+text_view_newline(
+	struct zbl_uefi_text_view *view,
+	uint8_t *changed)
+{
+	if (view->write_row >= view->layout.rows)
+		text_view_scroll(view, changed);
+	view->write_row++;
+	view->write_column = 0U;
+}
+
+/*
+ * Moves every row up by one, leaving the last one empty.  The mark's picture
+ * goes, as it does when the kernel's text moves.
+ */
+static void
+text_view_scroll(
+	struct zbl_uefi_text_view *view,
+	uint8_t *changed)
+{
+	unsigned row;
+	unsigned column;
+
+	for (row = 0U; row < view->layout.rows; row++) {
+		for (column = 0U; column < ZBL_TEXT_COLUMNS; column++) {
+			if (row + 1U < view->layout.rows)
+				shown.text[row][column] = shown.text[row + 1U][column];
+			else
+				shown.text[row][column] = ' ';
+		}
+		shown.mark_rows[row] = ZBL_TEXT_NO_MARK;
+		changed[row] = 1U;
+	}
+	shown.cursor_row = -1;
+	view->write_row = view->layout.rows - 1U;
 }
 
 /* Starts what the display shows as a white screen of the grid. */

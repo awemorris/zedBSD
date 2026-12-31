@@ -135,6 +135,10 @@ kern_gpu_pool_set(
 void
 sysctl_init(void);
 
+/* Reports the kernel's identification, the text kern.osversion gives. */
+const char *
+sysctl_kernel_version(void);
+
 /* The most bytes of hw.gpu.powervr.stages, its NUL included. */
 #define KERN_GPU_STAGES_MAX	256U
 

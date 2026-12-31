@@ -2,10 +2,10 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 //
-// WebAssembly.compile and WebAssembly.instantiate, run by "browser --js" with
-// BROWSER_WASM=1.  Each check prints "ok GROUP name" or "not ok GROUP name
-// why"; the last line is "DONE".  One rejection is left to no handler, which
-// the program tells once as uncaught.
+// WebAssembly.compile and WebAssembly.instantiate, run by "browser --js".
+// Each check prints "ok GROUP name" or "not ok GROUP name why"; the last line
+// is "DONE".  One rejection is left to no handler, which the program tells
+// once as uncaught.
 
 function report(group, name, passed, why) {
 	print((passed ? 'ok ' : 'not ok ') + group + ' ' + name + (passed ? '' : ' -- ' + why));

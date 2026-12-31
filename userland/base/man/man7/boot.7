@@ -40,15 +40,21 @@ firmware services, builds the first page tables and enters the kernel.
 .SS The first screen
 Before it reads the kernel the loader shows what it is about to start and
 waits for a key.
-Return starts the system at once, from the moment the screen begins to appear.
-Control\-C opens the loader's command line, where the command
+A usual start shows the device alone; another start also names the kernel and
+the parameters.
+Any key opens the loader's command line, where the command
 .B menu
-shows the boot menu; its Ctrl does not show the kernel's messages.
-Other keys do nothing.
-When no key is pressed, the system starts.
+shows the boot menu.
+Keys typed before the screen is drawn whole are dropped, and a modifier alone
+is no key.
+Space with a modifier held does not open it either; it only carries the boot
+keys below.
+When no key is pressed, the system says
+.B Evaluating: boot
+and starts.
 The wait is set by the
 .B menu.wait=
-line, 5 seconds when there is none; with 0 there is no first screen, and only
+line, 5 seconds when there is none; with 0 the system starts at once, and only
 Control\-C typed while the loader runs opens the command line.
 .PP
 Three keys held while the loader runs change this start only.
