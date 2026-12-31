@@ -20,11 +20,12 @@
 
 #include <stdint.h>
 
-/* The kind of context an OffscreenCanvas has: none yet, the 2D one or a bitmaprenderer. */
+/* The kind of context an OffscreenCanvas has: none yet, the 2D one, a bitmaprenderer or a WebGL one. */
 enum canvas_offscreen_mode {
 	CANVAS_OFFSCREEN_NONE,
 	CANVAS_OFFSCREEN_2D,
-	CANVAS_OFFSCREEN_RENDERER
+	CANVAS_OFFSCREEN_RENDERER,
+	CANVAS_OFFSCREEN_WEBGL
 };
 
 /*
@@ -86,6 +87,9 @@ int bind_canvas_upload_picture(struct vm_realm *realm, vm_value value, struct im
 
 /* The width and height a canvas element's attributes give (canvas.c). */
 void bind_canvas_size(const struct dom_element *element, int *width, int *height);
+
+/* The width and height of an OffscreenCanvas as a picture's, which hold no more than an int (canvas.c). */
+void bind_canvas_offscreen_size(const struct canvas_offscreen *offscreen, int *width, int *height);
 
 /* The picture an OffscreenCanvas with a context shows, held once more (no pixels when transparent), with the size its canvas takes (canvas.c). */
 int bind_canvas_offscreen_snapshot(struct vm_realm *realm, struct canvas_offscreen *offscreen, struct img_bitmap *made, int *width, int *height, int *origin_clean);

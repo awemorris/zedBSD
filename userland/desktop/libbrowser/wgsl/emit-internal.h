@@ -70,9 +70,15 @@ struct wgsl_path {
 #define WGSL_EFFECT_SAMPLE	0x04U	/* it reads a texture */
 #define WGSL_EFFECT_BARRIER	0x08U	/* it, or a function it calls, waits for the workgroup */
 
-/* The innermost loop or switch, which the bundle that writes them declares, and what a call's argument gives (emit-call.c). */
-struct wgsl_target;
+/* What a call's argument gives (emit-call.c). */
 struct wgsl_argument;
+
+/* A loop or switch that is open, the innermost first, so that break, continue and return know where to go. */
+struct wgsl_target {
+	struct wgsl_target *outer;
+	uint32_t leave;			/* where a break goes */
+	uint32_t again;			/* where a continue goes; 0 for a switch */
+};
 
 /* The function being written: the entry point's own body or a call written in its place. */
 struct wgsl_frame {
@@ -106,11 +112,17 @@ struct wgsl_emitter {
 	struct wgsl_argument **arguments;	/* by CALL node of a function: what its arguments give, made at its first call */
 	uint8_t *effects;		/* by node: WGSL_EFFECT_* of the expression or the statement and all below it */
 	struct wgsl_frame *frame;	/* the function being written */
-	struct wgsl_target *target;	/* the innermost loop or switch (f) */
+	struct wgsl_target *target;	/* the innermost loop or switch */
 	struct glsl_words interface;	/* the ids OpEntryPoint lists */
 
 	/* Where wgsl_emit's caller is returned to. */
 	jmp_buf failure;
+
+	/* The variable of the loops' turns left in this run, or 0 while no loop needed it. */
+	uint32_t budget;
+
+	/* The variable that says the invocation discarded, or 0 when it never can. */
+	uint32_t discarded;
 
 	/* The values the entry point takes and gives, struct wgsl_io, and the variable of each. */
 	struct wb_vector inputs;
@@ -219,6 +231,22 @@ uint32_t wgsl_emit_call(struct wgsl_emitter *emitter, uint32_t node);
 uint32_t wgsl_emit_body(struct wgsl_emitter *emitter, uint32_t function);
 void wgsl_emit_variable(struct wgsl_emitter *emitter, uint32_t node);
 void wgsl_emit_privates(struct wgsl_emitter *emitter);
+
+/*
+ * The loops, the switches, the ways out of them, discard and the writes it
+ * stops (emit-flow.c).
+ */
+void wgsl_emit_flow_start(struct wgsl_emitter *emitter);
+void wgsl_emit_kill(struct wgsl_emitter *emitter);
+void wgsl_emit_loop(struct wgsl_emitter *emitter, uint32_t node);
+void wgsl_emit_switch(struct wgsl_emitter *emitter, uint32_t node);
+void wgsl_emit_break(struct wgsl_emitter *emitter);
+void wgsl_emit_continue(struct wgsl_emitter *emitter);
+void wgsl_emit_return(struct wgsl_emitter *emitter);
+void wgsl_emit_frame_returned(struct wgsl_emitter *emitter, struct wgsl_frame *frame);
+void wgsl_emit_discard(struct wgsl_emitter *emitter);
+uint32_t wgsl_emit_guard(struct wgsl_emitter *emitter);
+void wgsl_emit_guard_end(struct wgsl_emitter *emitter, uint32_t merge);
 
 /* The operators on values of whole scalars and vectors (emit-operator.c), used again by the built-in functions. */
 uint32_t wgsl_emit_operator(struct wgsl_emitter *emitter, uint32_t node);

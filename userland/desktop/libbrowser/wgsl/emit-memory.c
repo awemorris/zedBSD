@@ -14,7 +14,9 @@
  * a structure member by member, and the value is put together from what was
  * read, or taken apart to be written, so the padding between members is never
  * touched.  A whole value is read before any part of it is written elsewhere,
- * so a copy from a buffer into itself reads what was there before.
+ * so a copy from a buffer into itself reads what was there before.  Once an
+ * invocation discarded, a store into a storage buffer is skipped as a whole,
+ * however many parts it has.
  *
  * A uniform block's matrix of two rows is opened up into a vec2 member for
  * each column (emit-type.c), which an index that is no constant cannot pick,
@@ -89,6 +91,7 @@ wgsl_emit_store(
 	enum wgsl_form form;
 	uint32_t storage;
 	uint32_t type_id;
+	uint32_t guard;
 
 	/* A value in the function's own memory is one value of its type. */
 	form = wgsl_emit_form(emitter, path->variable, &storage);
@@ -101,8 +104,14 @@ wgsl_emit_store(
 	/* A buffer's value is bounded before it is taken apart; a zero value too. */
 	memory_check_size(emitter, path->type);
 
+	/* A discarded invocation writes no storage buffer: all of the value's parts are skipped together. */
+	guard = 0U;
+	if (form == WGSL_FORM_STORAGE)
+		guard = wgsl_emit_guard(emitter);
+
 	/* Each scalar or vector of it, taken out and written. */
 	memory_write(emitter, path, value);
+	wgsl_emit_guard_end(emitter, guard);
 }
 
 /* Refuses a load or a store of a buffer of more scalars than the bound. */
