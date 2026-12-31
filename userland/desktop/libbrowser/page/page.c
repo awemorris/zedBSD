@@ -10742,7 +10742,6 @@ page_reframe_work(
 	size_t repaint_count;
 	size_t count;
 	size_t index;
-	uint32_t pin;
 	enum page_cache_mode mode;
 	int changed;
 	int regions_candidate;
@@ -10797,12 +10796,6 @@ page_reframe_work(
 	repaint_count = 0;
 	for (index = 0; index < page->paint_moved_count; index++) {
 		moved = &page->paint_moved[index];
-
-		/* A box whose pin moved it since the list was painted is not where the list has it: the page is painted whole. */
-		pin = layout_pin_of(&page->layout, moved->box);
-		if (error == 0 && pin != 0 &&
-		    (pin >= args->old->list.pin_count || args->old->list.pins[pin].baked != page->layout.pins[pin].baked))
-			error = EAGAIN;
 		if (moved->turned)
 			turned[turned_count++] = moved->box;
 		else
@@ -10813,7 +10806,7 @@ page_reframe_work(
 
 	/* The scene with the new paintings, maps and runs (the scene holds what it keeps). */
 	if (error == 0 && (changed || page_paint_moves(page)))
-		error = paint_scene_reframe(args->old, &page->text, frames, turned, turned_count, &regions, &args->made);
+		error = paint_scene_reframe(args->old, &page->text, frames, turned, turned_count, &regions, &page->layout, &args->made);
 	for (index = 0; index < count; index++)
 		paint_frame_release(frames[index]);
 	free(frames);

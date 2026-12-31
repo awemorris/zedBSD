@@ -988,7 +988,7 @@ void paint_region_release(struct paint_region *region);
 int paint_scene_make(struct paint_list *list, const struct text_system *text, struct paint_scene **out);
 int paint_scene_renew(const struct paint_scene *old, const struct text_system *text, struct paint_scene **out);
 int paint_scene_reframe(const struct paint_scene *old, const struct text_system *text, struct paint_frame *const *frames,
-    const struct layout_box *const *boxes, size_t box_count, const struct wb_vector *regions, struct paint_scene **out);
+    const struct layout_box *const *boxes, size_t box_count, const struct wb_vector *regions, const struct layout_tree *tree, struct paint_scene **out);
 /*
  * How long the caller may wait before paint_scene_spare_sweep lets the rooms kept for the next scenes go (ms), or -1 for
  * none, and the sweep, both on the thread that makes the scenes (NULL is no scene).
@@ -1000,8 +1000,8 @@ void paint_scene_spare_sweep(const struct paint_scene *scene);
  * items may be gone (items.count 0) when no one draws that scene any longer: ask only for the cuts and the slots.
  */
 const struct paint_list *paint_scene_root(const struct paint_scene *scene);
-/* Gives groups the maps of the boxes that turn them; the items it changes are noted in edits (struct paint_edit), and the list's runs, when it has them, are to be those of its kinds of items. */
-int paint_list_remap(struct paint_list *list, const struct layout_box *const *boxes, size_t count, struct wb_vector *edits);
+/* Gives groups the maps of the boxes that turn them, at the list's places (tree is the one the boxes are in); the items it changes are noted in edits (struct paint_edit), and the list's runs, when it has them, are to be those of its kinds of items. */
+int paint_list_remap(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *const *boxes, size_t count, struct wb_vector *edits);
 /* Notes items of a scene being made that are changed (struct paint_edit).  0 or ENOMEM. */
 int paint_edit_add(struct wb_vector *edits, size_t first, size_t end, int slot);
 size_t paint_frame_count(const struct paint_frame_slot *slot, const struct paint_frame *frame);

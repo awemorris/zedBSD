@@ -902,7 +902,8 @@ scene_damage_meets(
  * slots in order, the frame the page paints there now (the same as the slot's when it did not change).  The items of
  * each plain slot are made of its frame again (its pictures the new scene's own), those of the others are old's, and so
  * are all the items around them, which point into the scene made of the list (the new one holds it); then the runs
- * painted again take their places, and the new scene holds them and those of old it still uses.  The scene
+ * painted again take their places, and the new scene holds them and those of old it still uses.  Items painted
+ * now of a box a pin moved since old's list was painted are taken back to the list's places (tree).  The scene
  * holds the frames itself, and copies of the records of old's live items elsewhere, as the page has them now (old may
  * be renewed or made again itself).  When every slot keeps as many items as it had, only the items that change are
  * written over those of a scene before old that no one draws any longer.  Called on the thread of the page, whose layout
@@ -919,6 +920,7 @@ paint_scene_reframe(
 	const struct layout_box *const *boxes,
 	size_t box_count,
 	const struct wb_vector *regions,
+	const struct layout_tree *tree,
 	struct paint_scene **out)
 {
 	const struct paint_frame_slot *slot;
@@ -1091,7 +1093,7 @@ paint_scene_reframe(
 		scene->list.span_count = old->list.span_count;
 	}
 	if (box_count != 0) {
-		error = paint_list_remap(&scene->list, boxes, box_count, &edits);
+		error = paint_list_remap(&scene->list, tree, boxes, box_count, &edits);
 		if (error != 0)
 			goto failed;
 	}
