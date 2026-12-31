@@ -306,6 +306,7 @@ static void expect_doubled(unsigned levels, unsigned extra, const char *message)
 static void test_calls(void);
 static void expect_rule(const char *name, unsigned webgl, unsigned stage, const char *source, const char *message);
 static void test_rules_types(void);
+static void test_rules_declarations(void);
 static void expect_macro_chain(unsigned levels, const char *message);
 static void expect_macro_body(const char *name, unsigned tokens, const char *message);
 static void test_macros(void);
@@ -384,6 +385,7 @@ main(
 	test_draw_buffers();
 	test_struct_samplers();
 	test_rules_types();
+	test_rules_declarations();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -4420,4 +4422,68 @@ test_rules_types(
 	}
 }
 
+/*
+ * Declarations and scopes: a struct is not defined inside a struct in
+ * OpenGL ES, a type alone declares nothing and may go before further
+ * names, an initializer names what is around its variable, and a 1.00
+ * loop's body does not declare its index again.
+ */
+static void
+test_rules_declarations(
+	void)
+{
+	static const char *embedded100 = FRAGMENT_HEADER "struct a { struct b { float x; } m; };\n"
+		"void main() { gl_FragColor = vec4(0.0); }\n";
+	static const char *embedded300 = "#version 300 es\nprecision mediump float;\n"
+		"struct a { struct b { float x; } m; };\nout vec4 color;\nvoid main() { color = vec4(0.0); }\n";
+	static const char *embedded330 = "#version 330\nstruct a { struct b { float x; } m; };\n"
+		"out vec4 color;\nvoid main() { a v; v.m.x = 1.0; color = vec4(v.m.x); }\n";
+	static const char *empties = FRAGMENT_HEADER "float;\nfloat, first = 1.0;\nstruct s { float x; }, second;\n"
+		"const struct t { float x; };\n"
+		"void main() { int; int, third = 2; struct u { float y; }, fourth; const struct v { float y; };\n"
+		"gl_FragColor = vec4(first + second.x + float(third) + fourth.y); }\n";
+	static const char *empty_member = FRAGMENT_HEADER "struct s { float; float x; };\n"
+		"void main() { gl_FragColor = vec4(0.0); }\n";
+	static const char *empty_member_list = FRAGMENT_HEADER "struct s { float, x; };\n"
+		"void main() { gl_FragColor = vec4(0.0); }\n";
+	static const char *empty_qualified = FRAGMENT_HEADER "const float;\n"
+		"void main() { gl_FragColor = vec4(0.0); }\n";
+	static const char *outer_name = FRAGMENT_HEADER "float twice(float x) { return x * 2.0; }\n"
+		"void main() { float a = 1.0; { float a = a + 1.0; gl_FragColor = vec4(a); }\n"
+		"float twice = twice(a); gl_FragColor.x = twice; }\n";
+	static const char *own_name = FRAGMENT_HEADER "void main() { float x = x; gl_FragColor = vec4(x); }\n";
+	static const char *own_global = FRAGMENT_HEADER "float x = x;\nvoid main() { gl_FragColor = vec4(x); }\n";
+	static const char *for100 = FRAGMENT_HEADER
+		"void main() { float s = 0.0; for (int i = 0; i < 4; i++) { int i = 1; s += float(i); } gl_FragColor = vec4(s); }\n";
+	static const char *for_nested = FRAGMENT_HEADER
+		"void main() { float s = 0.0; for (int i = 0; i < 4; i++) { { int i = 1; s += float(i); } } gl_FragColor = vec4(s); }\n";
+	static const char *for_outer = FRAGMENT_HEADER
+		"void main() { float a = 1.0; for (int i = 0; i < 4; i++) { float a = 2.0; a += float(i); } gl_FragColor = vec4(a); }\n";
+	static const char *for300 = "#version 300 es\nprecision mediump float;\nout vec4 color;\n"
+		"void main() { float s = 0.0; for (int i = 0; i < 4; i++) { int i = 1; s += float(i); } color = vec4(s); }\n";
+
+	/* A struct inside a struct. */
+	expect_rule("embedded struct, 1.00", 1U, GLSL_STAGE_FRAGMENT, embedded100, "a struct cannot be defined inside a struct");
+	expect_rule("embedded struct, 3.00", 2U, GLSL_STAGE_FRAGMENT, embedded300, "a struct cannot be defined inside a struct");
+	expect_rule("embedded struct, desktop 3.30", 0U, GLSL_STAGE_FRAGMENT, embedded330, NULL);
+
+	/* A type alone, before a comma, and not as a member. */
+	expect_rule("empty declarations", 1U, GLSL_STAGE_FRAGMENT, empties, NULL);
+	expect_rule("empty declaration in a struct", 1U, GLSL_STAGE_FRAGMENT, empty_member, "expected a member name");
+	expect_rule("empty declarator in a struct", 1U, GLSL_STAGE_FRAGMENT, empty_member_list, "expected a member name");
+	expect_rule("empty declaration with a qualifier", 1U, GLSL_STAGE_FRAGMENT, empty_qualified, "qualifiers without a variable");
+
+	/* A name in its own initializer. */
+	expect_rule("initializer names what is around", 1U, GLSL_STAGE_FRAGMENT, outer_name, NULL);
+	expect_rule("initializer names itself", 1U, GLSL_STAGE_FRAGMENT, own_name, "'x' is not declared");
+	expect_rule("initializer of a global names itself", 1U, GLSL_STAGE_FRAGMENT, own_global, "'x' is not declared");
+
+	/* A loop's body and its index. */
+	expect_rule("for: the body declares the index, 1.00", 1U, GLSL_STAGE_FRAGMENT, for100, "'i' is already declared");
+	expect_rule("for: a block in the body declares the index", 1U, GLSL_STAGE_FRAGMENT, for_nested, NULL);
+	expect_rule("for: the body hides an outer name", 1U, GLSL_STAGE_FRAGMENT, for_outer, NULL);
+	expect_rule("for: the body declares the index, 3.00", 2U, GLSL_STAGE_FRAGMENT, for300, NULL);
+}
+
 #endif
+

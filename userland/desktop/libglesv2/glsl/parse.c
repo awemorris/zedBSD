@@ -592,7 +592,8 @@ parse_starts_type(
 /*
  * Reports whether a statement starting at the current token is a
  * declaration rather than an expression: a qualifier, or a type followed
- * by a name (a type followed by "(" or "[...](" is a constructor).
+ * by a name, ";" or "," (a type followed by "(" or "[...](" is a
+ * constructor).
  */
 static int
 parse_starts_declaration(
@@ -604,6 +605,8 @@ parse_starts_declaration(
 	int qualifier;
 	int starts_type;
 	int bracket;
+	int semicolon;
+	int comma;
 	struct glsl_token *token;
 
 	/* A qualifier, or the precision statement. */
@@ -635,6 +638,12 @@ parse_starts_declaration(
 				break;
 		}
 	}
+
+	/* ";" or "," after the type: a declaration whose first declarator is empty. */
+	semicolon = parse_punct_at(shader, ahead, GLSL_P_SEMICOLON);
+	comma = parse_punct_at(shader, ahead, GLSL_P_COMMA);
+	if (semicolon || comma)
+		return 1;
 
 	/* A name after the type makes a declaration. */
 	token = parse_peek(shader, ahead);
@@ -702,6 +711,7 @@ parse_external(
 	unsigned line;
 	int is_function;
 	int alone;
+	int empty_first;
 	int block;
 
 	/* The precision statement. */
@@ -756,6 +766,16 @@ parse_external(
 		(void)parse_take(shader);
 		declaration = parse_node(shader, GLSL_N_DECLARATION, line);
 		declaration->child[0] = type;
+		return declaration;
+	}
+
+	/* An empty first declarator ("float, a;") is followed by variables only. */
+	empty_first = parse_punct_at(shader, 0U, GLSL_P_COMMA);
+	if (empty_first) {
+		(void)parse_take(shader);
+		token = parse_peek(shader, 0U);
+		name = parse_identifier(shader, "a name");
+		declaration = parse_declaration_rest(shader, type, name, token->line);
 		return declaration;
 	}
 
@@ -1574,6 +1594,10 @@ parse_struct(
 		member_type = parse_fully_specified_type(shader);
 		if (member_type->storage != GLSL_STORAGE_NONE || member_type->interpolation != GLSL_INTERP_NONE || member_type->invariant)
 			glsl_error(shader, token->line, "struct members cannot have qualifiers");
+
+		/* OpenGL ES defines no struct inside a struct (desktop GLSL does). */
+		if (shader->es && (member_type->flags & GLSL_NODE_STRUCT_DEFINITION) != 0U)
+			glsl_error(shader, token->line, "a struct cannot be defined inside a struct");
 		name = parse_identifier(shader, "a member name");
 		member = parse_declaration_rest(shader, member_type, name, token->line);
 
@@ -1912,6 +1936,7 @@ parse_declaration_statement(
 	const char *name;
 	unsigned keyword;
 	int alone;
+	int empty_first;
 
 	/* The precision statement. */
 	keyword = parse_keyword_at(shader, 0U);
@@ -1930,6 +1955,11 @@ parse_declaration_statement(
 		declaration->child[0] = type;
 		return declaration;
 	}
+
+	/* An empty first declarator ("float, a;") is skipped. */
+	empty_first = parse_punct_at(shader, 0U, GLSL_P_COMMA);
+	if (empty_first)
+		(void)parse_take(shader);
 
 	/* The variables. */
 	name = parse_identifier(shader, "a name");

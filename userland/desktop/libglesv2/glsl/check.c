@@ -128,7 +128,7 @@ static unsigned check_where(struct glsl_shader *shader, struct glsl_node *type_n
 static void check_struct_io(struct glsl_shader *shader, const struct glsl_node *type_node, const struct glsl_type *type, unsigned storage, unsigned line);
 static void check_float_precision(struct glsl_shader *shader, unsigned precision, const struct glsl_type *type, unsigned line);
 static unsigned check_default_precision(const struct glsl_shader *shader, const struct glsl_type *type);
-static void check_initializer(struct glsl_shader *shader, struct glsl_symbol *symbol, struct glsl_node *variable, int global);
+static void check_initializer(struct glsl_shader *shader, struct glsl_symbol *symbol, struct glsl_node *variable, const struct glsl_type *type, int global);
 static void check_function(struct glsl_shader *shader, struct glsl_node *node, struct check_breakables *breakables);
 static struct glsl_function *check_prototype(struct glsl_shader *shader, struct glsl_node *node);
 static struct glsl_symbol *check_parameter(struct glsl_shader *shader, struct glsl_node *parameter);
@@ -1998,12 +1998,11 @@ check_declaration(
 	type_node = node->child[0];
 	type = check_type(shader, type_node);
 
-	/* A struct alone declares nothing else, but qualifiers need a variable. */
+	/* A type alone declares nothing; qualifiers on it need a variable unless they qualify a struct's definition. */
 	if (node->child[1] == NULL) {
-		if (type_node->storage != GLSL_STORAGE_NONE || type_node->invariant || type_node->precise)
+		if ((type_node->flags & GLSL_NODE_STRUCT_DEFINITION) == 0U &&
+		    (type_node->storage != GLSL_STORAGE_NONE || type_node->invariant || type_node->precise))
 			glsl_error(shader, node->line, "qualifiers without a variable");
-		if ((type_node->flags & GLSL_NODE_STRUCT_DEFINITION) == 0U)
-			glsl_error(shader, node->line, "a declaration declares nothing");
 		return;
 	}
 
@@ -2024,6 +2023,7 @@ check_variable(
 	struct glsl_symbol *symbol;
 	const struct glsl_type *type;
 	const struct glsl_type *element;
+	const struct glsl_type *initializer_type;
 	unsigned where;
 	int arrayed;
 	int status;
@@ -2054,6 +2054,11 @@ check_variable(
 	/* Where it lives, as its qualifiers say (and whether they are allowed). */
 	where = check_where(shader, type_node, type, global, variable->line);
 	check_float_precision(shader, type_node->precision, type, variable->line);
+
+	/* The initializer is checked before the name is declared: the same name in it is one from an outer scope. */
+	initializer_type = NULL;
+	if (variable->child[1] != NULL)
+		initializer_type = check_expression(shader, variable->child[1]);
 
 	/* The symbol. */
 	symbol = glsl_declare(shader, variable->name, GLSL_SYMBOL_VARIABLE, variable->line);
@@ -2113,7 +2118,7 @@ check_variable(
 	}
 
 	/* The initializer, which also sizes an unsized array. */
-	check_initializer(shader, symbol, variable, global);
+	check_initializer(shader, symbol, variable, initializer_type, global);
 
 	/* An array still unsized is an error. */
 	if (symbol->type->kind == GLSL_KIND_ARRAY && symbol->type->length == 0U) {
@@ -2411,16 +2416,16 @@ check_default_precision(
 	return GLSL_PRECISION_NONE;
 }
 
-/* Checks a variable's initializer against its qualifiers and type. */
+/* Checks a variable's initializer (checked already, of the type given) against its qualifiers and type. */
 static void
 check_initializer(
 	struct glsl_shader *shader,
 	struct glsl_symbol *symbol,
 	struct glsl_node *variable,
+	const struct glsl_type *type,
 	int global)
 {
 	struct glsl_node *initializer;
-	const struct glsl_type *type;
 	int same;
 
 	/* A const variable must have one. */
@@ -2431,8 +2436,7 @@ check_initializer(
 		return;
 	}
 
-	/* The expression. */
-	type = check_expression(shader, initializer);
+	/* An error in either is reported already. */
 	if (type->kind == GLSL_KIND_ERROR || symbol->type->kind == GLSL_KIND_ERROR)
 		return;
 
@@ -3034,6 +3038,8 @@ check_loop(
 	struct glsl_node *node,
 	struct check_breakables *breakables)
 {
+	int es100;
+
 	/* The loop is breakable while its body is checked. */
 	if (breakables->count == CHECK_MAX_BREAKABLE)
 		glsl_fatal(shader, node->line, "loops nested too deeply");
@@ -3048,7 +3054,14 @@ check_loop(
 		if (node->child[2] != NULL)
 			(void)check_expression(shader, node->child[2]);
 		breakables->kinds[breakables->count++] = CHECK_BREAKABLE_LOOP;
-		check_scoped(shader, node->child[3], breakables);
+
+		/* In OpenGL ES 1.00 the body's block opens no scope of its own, so it cannot declare the init's name again. */
+		es100 = check_es100(shader);
+		if (es100 && node->child[3]->kind == GLSL_N_BLOCK) {
+			check_block(shader, node->child[3], 0, breakables);
+		} else {
+			check_scoped(shader, node->child[3], breakables);
+		}
 	} else if (node->kind == GLSL_N_WHILE) {
 		check_condition(shader, node->child[0]);
 		breakables->kinds[breakables->count++] = CHECK_BREAKABLE_LOOP;
