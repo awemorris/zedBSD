@@ -421,6 +421,8 @@ static size_t parser_scope_declaration(const struct css_token *tokens, size_t co
 static int parser_scope_self(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
 static int parser_selector(struct vm_heap *heap, struct wb_arena *arena, struct token_range tokens, struct css_selector *selector);
 static int parser_compound(struct vm_heap *heap, struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct css_compound *compound, uint32_t *specificity);
+static int parser_type_starts(const struct css_token *token);
+static int parser_type(struct vm_heap *heap, const struct css_token *tokens, size_t count, size_t *index, struct css_simple *simple, uint32_t *specificity);
 static int parser_attribute(struct vm_heap *heap, const struct css_token *tokens, size_t count, struct css_simple *simple);
 static int parser_pseudo(struct vm_heap *heap, struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct css_simple *simple, uint32_t *specificity);
 static int parser_pseudo_element(const struct css_token *tokens, size_t count, size_t *index, struct css_simple *simple, int *after);
@@ -4398,6 +4400,7 @@ parser_compound(
 	int error;
 	int rule;
 	int has_nested;
+	int starts_type;
 
 	/*
 	 * Reads simple selectors until whitespace, a combinator or the end.  What may come after a pseudo-element
@@ -4416,34 +4419,16 @@ parser_compound(
 		before = rule;
 		allowed = 0;
 
-		/* A type selector (with optional *| universal namespace prefix), or the universal selector. */
-		if (made == 0 && token->type == CSS_TOKEN_DELIM && token->delim == '*' &&
-		    *index + 1U < count && tokens[*index + 1U].type == CSS_TOKEN_DELIM && tokens[*index + 1U].delim == '|') {
-			if (*index + 2U >= count)
-				return EINVAL;
-			if (tokens[*index + 2U].type == CSS_TOKEN_DELIM && tokens[*index + 2U].delim == '*') {
-				simple->kind = CSS_SIMPLE_UNIVERSAL;
-				*index += 2U;
-			} else if (tokens[*index + 2U].type == CSS_TOKEN_IDENT) {
-				simple->kind = CSS_SIMPLE_TYPE;
-				simple->name = parser_atom(heap, &tokens[*index + 2U], 1);
-				simple->exact = parser_atom(heap, &tokens[*index + 2U], 0);
-				if (simple->name == NULL || simple->exact == NULL)
-					return ENOMEM;
-				*specificity += 1U;
-				*index += 2U;
-			} else {
-				return EINVAL;
-			}
-		} else if (token->type == CSS_TOKEN_IDENT && made == 0) {
-			simple->kind = CSS_SIMPLE_TYPE;
-			simple->name = parser_atom(heap, token, 1);
-			simple->exact = parser_atom(heap, token, 0);
-			if (simple->name == NULL || simple->exact == NULL)
-				return ENOMEM;
-			*specificity += 1U;
-		} else if (token->type == CSS_TOKEN_DELIM && token->delim == '*' && made == 0) {
-			simple->kind = CSS_SIMPLE_UNIVERSAL;
+		/* A type or universal selector, with or without a namespace prefix, comes first in its compound. */
+		starts_type = 0;
+		if (made == 0)
+			starts_type = parser_type_starts(token);
+
+		/* Reads the simple selector by what it starts with. */
+		if (starts_type) {
+			error = parser_type(heap, tokens, count, index, simple, specificity);
+			if (error != 0)
+				return error;
 		} else if (token->type == CSS_TOKEN_DELIM && token->delim == '&' && parser_nest_parent != NULL) {
 			/* The nesting selector inside a style rule: any of the parent rule's selectors (filtering out :has() inside :has()). */
 			simple->kind = CSS_SIMPLE_PSEUDO_CLASS;
@@ -4618,6 +4603,86 @@ parser_compound(
 	compound->combinator = CSS_COMBINATOR_NONE;
 
 	/* Succeeded: the compound is complete. */
+	return 0;
+}
+
+/* Tells whether a token can start a type or universal selector: a name, *, or the | of a name in no namespace. */
+static int
+parser_type_starts(
+	const struct css_token *token)
+{
+	/* A name. */
+	if (token->type == CSS_TOKEN_IDENT)
+		return 1;
+
+	/* The universal selector, or the | before a name. */
+	if (token->type != CSS_TOKEN_DELIM)
+		return 0;
+	if (token->delim == '*' || token->delim == '|')
+		return 1;
+
+	/* Anything else is another simple selector. */
+	return 0;
+}
+
+/*
+ * Reads a type or universal selector at *index: name, *, *|x, |x or prefix|x, x being a name or *, with nothing around the
+ * |.  A prefix no @namespace declares makes the selector invalid.  *index is left on the last token of the selector.
+ */
+static int
+parser_type(
+	struct vm_heap *heap,
+	const struct css_token *tokens,
+	size_t count,
+	size_t *index,
+	struct css_simple *simple,
+	uint32_t *specificity)
+{
+	const struct css_token *first;
+	const struct css_token *local;
+	size_t at;
+
+	/* A prefix is written when a | follows the first token, or stands first itself. */
+	at = *index;
+	first = &tokens[at];
+	simple->space = CSS_NS_FREE;
+	if (first->type == CSS_TOKEN_DELIM && first->delim == '|') {
+		/* |x: no namespace. */
+		simple->space = CSS_NS_NONE;
+		at += 1U;
+	} else if (at + 1U < count && tokens[at + 1U].type == CSS_TOKEN_DELIM && tokens[at + 1U].delim == '|') {
+		/* *|x: any namespace; a name before the | is a prefix that no rule declares. */
+		if (first->type == CSS_TOKEN_IDENT)
+			return EINVAL;
+		at += 2U;
+	}
+
+	/* The name or * the selector asks for. */
+	if (at >= count)
+		return EINVAL;
+	local = &tokens[at];
+	if (local->type == CSS_TOKEN_DELIM && local->delim == '*') {
+		simple->kind = CSS_SIMPLE_UNIVERSAL;
+		*index = at;
+		return 0;
+	}
+
+	/* Anything else is no selector. */
+	if (local->type != CSS_TOKEN_IDENT)
+		return EINVAL;
+
+	/* A type selector: the name folded to lower case, and as written for the documents that match with case. */
+	simple->kind = CSS_SIMPLE_TYPE;
+	simple->name = parser_atom(heap, local, 1);
+	if (simple->name == NULL)
+		return ENOMEM;
+	simple->exact = parser_atom(heap, local, 0);
+	if (simple->exact == NULL)
+		return ENOMEM;
+	*specificity += 1U;
+	*index = at;
+
+	/* Succeeded: the simple selector is read. */
 	return 0;
 }
 

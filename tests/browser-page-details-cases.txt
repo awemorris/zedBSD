@@ -904,3 +904,29 @@ x
 = o c a 3
 = o c a d e
 = true true true
+@@ namespace-rules-and-selectors
+<style>@namespace svg url(http://www.w3.org/2000/svg);@namespace h "http://www.w3.org/1999/xhtml";svg|a{color:rgb(1,2,3)}h|a{color:rgb(4,5,6)}*|b{color:rgb(7,8,9)}|i{color:red}nope|i{color:red}svg|*{fill:rgb(5,5,5)}p{h|u{color:rgb(1,1,1)}*|s{color:rgb(1,1,1)}|b{color:red}}:is(svg|b,h|q){color:rgb(2,2,2)}</style><a id=a>x</a><svg id=v><a id=b><text>x</text></a></svg><b id=c>x</b><i id=d>x</i><p><u id=e>x</u><s id=f>x</s><q id=g>x</q></p>
+<script>t(css('a','color'),css('b','color'),css('c','color'));t(css('d','color'),css('e','color'),css('f','color'),css('g','color'),css('v','fill'),css('a','fill'))</script>
+= rgb(4, 5, 6) rgb(1, 2, 3) rgb(7, 8, 9)
+= rgb(0, 0, 0) rgb(1, 1, 1) rgb(1, 1, 1) rgb(2, 2, 2) rgb(5, 5, 5) rgb(0, 0, 0)
+@@ namespace-default
+<style>@namespace url(http://www.w3.org/2000/svg);a{color:rgb(1,2,3)}*{fill:rgb(9,9,9)}:not(a){stroke:red}.k{color:rgb(3,3,3)}*|p{color:rgb(4,4,4)}:not(.k){font-size:20px}</style><a id=a>x</a><svg><a id=b><text>x</text></a></svg><i class=k id=c>x</i><p id=d>x</p>
+<script>t(css('a','color'),css('b','color'),css('a','fill'),css('b','fill'),css('a','stroke'));t(css('c','color'),css('d','color'),css('d','fontSize'),css('c','fontSize'))</script>
+= rgb(0, 0, 0) rgb(1, 2, 3) rgb(0, 0, 0) rgb(9, 9, 9) none
+= rgb(0, 0, 0) rgb(4, 4, 4) 16px 16px
+@@ namespace-order
+<style>a{top:0}@namespace svg url(http://www.w3.org/2000/svg);svg|a{color:red}</style><style>@charset "x";@namespace a url(x);@namespace a "http://www.w3.org/2000/svg";@layer q;a|a{color:rgb(1,2,3)}</style><style>@namespace b;b|a{color:red}@namespace c url(y) z;c|a{color:red}</style><svg><a id=b><text>x</text></a></svg><script>t(css('b','color'))</script>
+= rgb(1, 2, 3)
+@@ namespace-query
+<a>x</a><svg><a><text>x</text></a></svg><script>['*|a','|a','svg|a','*|*','|*','x|*','*|a:not(|b)','[|href]','[x|href]',':is(svg|a,a)'].forEach(function(s){t(s,why(function(){return document.querySelectorAll(s).length}))});t(document.createElementNS('','a').matches('|a'),document.createElementNS('','a').matches('*|a'),document.createElement('a').matches('|a'))</script>
+= *|a 2
+= |a 0
+= svg|a SyntaxError
+= *|* 11
+= |* 0
+= x|* SyntaxError
+= *|a:not(|b) 2
+= [|href] 0
+= [x|href] SyntaxError
+= :is(svg|a,a) 2
+= true true false
