@@ -509,6 +509,7 @@ static uint64_t find_acpi_rsdp(const EFI_SYSTEM_TABLE *system);
 static void console_ascii(struct loader_context *context, const char *string);
 static void console_hold(const char *string);
 static void console_flush(struct loader_context *context);
+static void console_clear_drawn(struct loader_context *context);
 static enum zbl_uefi_start_end read_typed_keys(struct loader_context *context, int returns);
 static EFI_STATUS prepare_screen(struct loader_context *context, struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping);
 static unsigned first_screen(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, const struct zbl_uefi_kern_config *unchanged, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, unsigned held, int command_line_typed);
@@ -3179,6 +3180,31 @@ console_flush(
 	}
 }
 
+/*
+ * Clears the display for the firmware's text when the loader's own text screen
+ * is on it, which the firmware would write over.  Text the firmware has already
+ * written stays, and so does everything when it cannot clear.
+ */
+static void
+console_clear_drawn(
+	struct loader_context *context)
+{
+	const struct zbl_uefi_text_screen *screen;
+
+	/* Only the loader's text screen is in the way. */
+	screen = zbl_uefi_text_view_screen();
+	if (screen == 0)
+		return;
+
+	/* A firmware without a way to clear writes over the screen. */
+	if (context->system->ConOut == 0 || context->system->ConOut->ClearScreen == 0)
+		return;
+
+	/* The result is not looked at: the text is written either way. */
+	(void)context->system->ConOut->ClearScreen(context->system->ConOut);
+	zbl_uefi_text_view_forget();
+}
+
 /* Writes a label and a 64-bit value in hexadecimal on its own line. */
 static void
 console_hex64(
@@ -3458,6 +3484,7 @@ fail_status(
 	EFI_STATUS status)
 {
 	/* What was kept back is shown before the error that stops the boot, over the logo too. */
+	console_clear_drawn(context);
 	console_flush(context);
 	console_status(context, operation, status);
 	if (context->once_used || context->once_failed) {
