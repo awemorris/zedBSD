@@ -23,6 +23,7 @@
 
 #include "webgpu/buffer.h"
 #include "webgpu/device.h"
+#include "webgpu/layout-object.h"
 #include "webgpu/sampler.h"
 #include "webgpu/session.h"
 #include "webgpu/stream.h"
@@ -53,6 +54,8 @@ enum webgpu_op {
 	WEBGPU_OP_SAMPLER,
 	WEBGPU_OP_QUERY_SET,
 	WEBGPU_OP_QUERY_SET_DESTROY,
+	WEBGPU_OP_GROUP_LAYOUT,
+	WEBGPU_OP_PIPELINE_LAYOUT,
 	WEBGPU_OP_COUNT
 };
 
@@ -174,6 +177,20 @@ struct webgpu_command_query_set {
 /* GPUQuerySet.destroy. */
 struct webgpu_command_query_set_destroy {
 	struct webgpu_query_set *query_set;
+};
+
+/* createBindGroupLayout; the entries, which the putter bounds, and the label are tails. */
+struct webgpu_command_group_layout {
+	struct webgpu_device *device;
+	struct webgpu_group_layout *layout;
+	struct webgpu_group_layout_descriptor descriptor;
+};
+
+/* createPipelineLayout; the handles of the group layouts and the label are tails. */
+struct webgpu_command_pipeline_layout {
+	struct webgpu_device *device;
+	struct webgpu_pipeline_layout *layout;
+	struct webgpu_pipeline_layout_descriptor descriptor;
 };
 
 /*
