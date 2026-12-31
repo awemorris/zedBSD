@@ -1310,8 +1310,10 @@ program_link_free(
 	unsigned index;
 
 	/* The names, then the tables. */
-	for (index = 0U; index < link->uniform_count; index++)
+	for (index = 0U; index < link->uniform_count; index++) {
 		free(link->uniforms[index].name);
+		free(link->uniforms[index].units);
+	}
 	for (index = 0U; index < link->attribute_count; index++)
 		free(link->attributes[index].name);
 	free(link->uniforms);
@@ -1387,6 +1389,13 @@ program_uniforms_read(
 		if (uniform->name == NULL)
 			return 0;
 		program->link.uniform_count++;
+
+		/* A sampler's elements read unit 0 until they are set. */
+		if (uniform->type != GL_SAMPLER_2D && uniform->type != GL_SAMPLER_CUBE)
+			continue;
+		uniform->units = calloc((size_t)uniform->size, sizeof(*uniform->units));
+		if (uniform->units == NULL)
+			return 0;
 	}
 
 	/* Succeeded: all read. */

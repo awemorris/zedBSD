@@ -10,9 +10,11 @@
  * whose far corner is past the largest int, a clear colour outside [0, 1]
  * (OpenGL ES 3.0, 4.2.3), the sample coverage (4.1.3) and the other ways
  * to leave samples out, a destination alpha of a buffer that has none
- * (4.1.7), what a blit writes for that alpha (4.3.3), and a clear depth
- * outside [0, 1].  It draws into framebuffer objects and pbuffers over
- * the host's Vulkan (lavapipe) and prints one line a case.
+ * (4.1.7), what a blit writes for that alpha (4.3.3), a clear depth
+ * outside [0, 1], and the channels a copy of the framebuffer gives a
+ * texture of OpenGL ES 2's formats (3.8.5).  It draws into framebuffer
+ * objects and pbuffers over the host's Vulkan (lavapipe) and prints one
+ * line a case.
  */
 
 #define EGL_EGLEXT_PROTOTYPES	1
@@ -68,6 +70,42 @@ static const char *const fragment_source =
 	"layout(location = 0) out vec4 written;\n"
 	"void main() { written = colour; }\n";
 
+/* A texture read pixel for pixel over the whole viewport. */
+static const char *const sampled_vertex_source =
+	"#version 300 es\n"
+	"out highp vec2 place;\n"
+	"void main()\n"
+	"{\n"
+	"	gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0);\n"
+	"	place = gl_Position.xy * 0.5 + 0.5;\n"
+	"}\n";
+static const char *const sampled_fragment_source =
+	"#version 300 es\n"
+	"precision highp float;\n"
+	"uniform sampler2D picture;\n"
+	"in highp vec2 place;\n"
+	"layout(location = 0) out vec4 written;\n"
+	"void main() { written = texture(picture, place); }\n";
+
+/* One format of a copy: what a copy of the cleared framebuffer reads as, and a prefilled texel's bytes and what they read as. */
+struct copied {
+	const char *name;
+	GLenum format;
+	unsigned wanted[4];
+	unsigned char filled[4];
+	unsigned bytes;
+	unsigned kept[4];
+};
+
+/* OpenGL ES 2's five formats, copied from a framebuffer cleared to (64, 255, 191, 128). */
+static const struct copied copies[] = {
+	{ "LUMINANCE", GL_LUMINANCE, { 64U, 64U, 64U, 255U }, { 32U }, 1U, { 32U, 32U, 32U, 255U } },
+	{ "ALPHA", GL_ALPHA, { 0U, 0U, 0U, 128U }, { 32U }, 1U, { 0U, 0U, 0U, 32U } },
+	{ "LUMINANCE_ALPHA", GL_LUMINANCE_ALPHA, { 64U, 64U, 64U, 128U }, { 32U, 16U }, 2U, { 32U, 32U, 32U, 16U } },
+	{ "RGB", GL_RGB, { 64U, 255U, 191U, 255U }, { 32U, 16U, 8U }, 3U, { 32U, 16U, 8U, 255U } },
+	{ "RGBA", GL_RGBA, { 64U, 255U, 191U, 128U }, { 32U, 16U, 8U, 4U }, 4U, { 32U, 16U, 8U, 4U } }
+};
+
 /* The cases that failed. */
 static int failures;
 
@@ -100,6 +138,8 @@ static int factors_hold(void);
 static void test_destination_alpha(void);
 static void test_blit_alpha(void);
 static void test_surface_alpha(EGLDisplay display, EGLSurface surface);
+static void test_copy_channels(void);
+static int texel_is(const struct buffers *target, GLuint texture, int column, int row, const unsigned wanted[4]);
 
 /*
  * Runs every case.
@@ -135,6 +175,9 @@ main(void)
 	/* The destination alpha of a framebuffer object without alpha. */
 	test_destination_alpha();
 	test_blit_alpha();
+
+	/* The channels copies of a framebuffer into textures give. */
+	test_copy_channels();
 
 	/* No case left an error. */
 	error = glGetError();
@@ -1022,4 +1065,95 @@ test_surface_alpha(
 	right = pixel_is(SIDE - 1, SIDE - 1, 255U, 0U, 0U, 255U);
 	buffers_close(&target);
 	check("the alpha a blit of a pbuffer without alpha writes", right);
+}
+
+/*
+ * A copy of the framebuffer into a texture of each of OpenGL ES 2's formats,
+ * a whole level (glCopyTexImage2D) and a part of one (glCopyTexSubImage2D),
+ * whose texels outside the part stay.
+ */
+static void
+test_copy_channels(void)
+{
+	static const GLenum format = GL_RGBA8;
+	struct buffers source;
+	struct buffers target;
+	const struct copied *copy;
+	unsigned char pixels[4 * 4 * 4];
+	GLuint sampled;
+	GLuint texture;
+	unsigned index;
+	unsigned texel;
+	int right;
+
+	/* A source of one colour, a target to read textures into, and the program that samples them. */
+	buffers_open(&target, 1U, &format, 0U, 0);
+	buffers_open(&source, 1U, &format, 0U, 0);
+	glClearColor(0.25f, 1.0f, 0.75f, 0.5f);
+	glClear(GL_COLOR_BUFFER_BIT);
+	sampled = glCreateProgram();
+	glAttachShader(sampled, shader_compile(GL_VERTEX_SHADER, sampled_vertex_source));
+	glAttachShader(sampled, shader_compile(GL_FRAGMENT_SHADER, sampled_fragment_source));
+	glLinkProgram(sampled);
+	glUseProgram(sampled);
+
+	/* Each format: a level copied whole, then a level prefilled and copied in its middle. */
+	for (index = 0U; index < sizeof(copies) / sizeof(copies[0]); index++) {
+		copy = &copies[index];
+		glGenTextures(1, &texture);
+		glBindTexture(GL_TEXTURE_2D, texture);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+		/* The whole level. */
+		glBindFramebuffer(GL_FRAMEBUFFER, source.framebuffer);
+		glCopyTexImage2D(GL_TEXTURE_2D, 0, copy->format, 0, 0, 4, 4, 0);
+		right = texel_is(&target, texture, 0, 0, copy->wanted);
+		right &= texel_is(&target, texture, 3, 3, copy->wanted);
+		printf("copyTexImage2D %s\n", copy->name);
+		check("the channels of a copied level", right);
+
+		/* A level of known texels, and the middle four of them copied over. */
+		for (texel = 0U; texel < 16U; texel++)
+			memcpy(pixels + texel * copy->bytes, copy->filled, copy->bytes);
+		glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+		glTexImage2D(GL_TEXTURE_2D, 0, (GLint)copy->format, 4, 4, 0, copy->format, GL_UNSIGNED_BYTE, pixels);
+		glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+		glBindFramebuffer(GL_FRAMEBUFFER, source.framebuffer);
+		glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 1, 1, 0, 0, 2, 2);
+		right = texel_is(&target, texture, 1, 1, copy->wanted);
+		right &= texel_is(&target, texture, 2, 2, copy->wanted);
+		right &= texel_is(&target, texture, 0, 0, copy->kept);
+		right &= texel_is(&target, texture, 3, 1, copy->kept);
+		printf("copyTexSubImage2D %s\n", copy->name);
+		check("the channels of a copied part, and the texels around it", right);
+		glDeleteTextures(1, &texture);
+	}
+
+	/* The program of the quads back. */
+	glUseProgram(program);
+	glDeleteProgram(sampled);
+	buffers_close(&source);
+	buffers_close(&target);
+}
+
+/* Whether a texel of a 4 by 4 texture, drawn into the target, is a colour. */
+static int
+texel_is(
+	const struct buffers *target,
+	GLuint texture,
+	int column,
+	int row,
+	const unsigned wanted[4])
+{
+	int passed;
+
+	/* The texture over the whole target, then the middle of the texel's square. */
+	glBindFramebuffer(GL_FRAMEBUFFER, target->framebuffer);
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	passed = pixel_is(column * SIDE / 4 + 2, row * SIDE / 4 + 2, wanted[0], wanted[1], wanted[2], wanted[3]);
+
+	/* Succeeded: whether it was. */
+	return passed;
 }

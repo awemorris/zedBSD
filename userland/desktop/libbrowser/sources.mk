@@ -627,6 +627,8 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/webgl/texture-pixels.c \
 	$(LIBBROWSER_DIR)/webgl/framebuffer.c \
 	$(LIBBROWSER_DIR)/webgl/renderbuffer.c \
+	$(LIBBROWSER_DIR)/webgl/read.c \
+	$(LIBBROWSER_DIR)/webgl/samplers.c \
 	$(LIBBROWSER_DIR)/bind/webgl.c \
 	$(LIBBROWSER_DIR)/bind/webgl-call.c \
 	$(LIBBROWSER_DIR)/bind/webgl-object.c \
