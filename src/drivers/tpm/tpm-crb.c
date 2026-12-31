@@ -84,12 +84,24 @@ const struct tpm_interface_ops tpm_crb_interface = {
  */
 int
 tpm_crb_probe(
-	struct tpm_chip *chip)
+	struct tpm_chip *chip,
+	uint64_t page)
 {
 	UNUSED_PARAMETER(chip);
+	UNUSED_PARAMETER(page);
 
 	/* Not implemented yet. */
 	return ENOSYS;
+}
+
+/*
+ * Unmaps the two buffers.
+ */
+void
+tpm_crb_release(
+	struct tpm_chip *chip)
+{
+	UNUSED_PARAMETER(chip);
 }
 
 /*

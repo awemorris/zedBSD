@@ -146,6 +146,17 @@ struct tpm_chip;
 #define TPM_KERNEL_MESSAGE_MAX		512U
 
 /*
+ * Where the command and response buffer interface has its control area inside
+ * a locality's registers, and the area's size.  TPM_START_ACPI has the area
+ * alone.
+ *
+ * Values referenced: PC Client Platform TPM Profile for TPM 2.0, version
+ * 1.06, Table 32.
+ */
+#define TPM_CONTROL_OFFSET		0x040U
+#define TPM_CONTROL_SIZE		0x030U
+
+/*
  * The start methods of the firmware's table the driver knows.  2 and 8 also
  * call the device's _DSM for every command.
  *
@@ -176,7 +187,8 @@ struct tpm_chip;
  *
  *   request  takes locality 0 and brings the chip to where it takes a
  *            command.  When it fails it gives back what it took.
- *   send     writes the whole command and starts it
+ *   send     writes the whole command and starts it; EINVAL for one larger
+ *            than the chip's buffer
  *   done     tells in *finished whether the response is there; never waits
  *   receive  reads the whole response.  The size in its header is checked
  *            against the 10 bytes of a header and against capacity before
@@ -209,8 +221,11 @@ struct tpm_interface_ops {
 struct tpm_chip {
 	const struct tpm_interface_ops *interface;
 
-	/* Locality 0, one page, mapped uncached. */
+	/* Locality 0, one page, mapped uncached; NULL for TPM_START_ACPI, whose chip shows no locality. */
 	volatile uint8_t *registers;
+
+	/* The CRB's control area, inside registers or mapped alone; NULL for the FIFO. */
+	volatile uint8_t *control;
 
 	/* The CRB's two buffers, read from the registers once; they may be inside registers or apart from each other. */
 	volatile uint8_t *command_window;
@@ -337,15 +352,32 @@ int tpm_interrupted(struct tpm_chip *chip);
 void tpm_pause(uint64_t started);
 
 /*
- * Tells whether the mapped registers belong to a chip that speaks this
+ * Tells whether the mapped registers belong to a chip with the FIFO
  * interface: ENODEV when nothing is there (the vendor and device word all
- * ones or all zeros; the FIFO and the CRB have it at different places),
- * EOPNOTSUPP when the interface's type is another one.  The CRB's also reads
- * the two buffers' places and sizes, once, and maps them.  Neither writes to
- * the register that selects the interface.
+ * ones or all zeros), EOPNOTSUPP when the interface's type is another one.
+ * Never writes to the register that selects the interface.
  */
 int tpm_tis_probe(struct tpm_chip *chip);
-int tpm_crb_probe(struct tpm_chip *chip);
+
+/*
+ * Tells whether the mapped registers, or the control area alone, belong to a
+ * chip with the command and response buffer interface, reads where its two
+ * buffers are, once, and maps the ones outside the registers' page.  page is
+ * the physical address of chip->registers, unused when that is NULL.  Takes
+ * locality 0 for the reading and gives it back.  Never writes to the register
+ * that selects the interface.
+ *
+ * ENODEV when nothing is there, EOPNOTSUPP for another interface, ETIMEDOUT
+ * when the locality was not given, EIO for a buffer that cannot be one, or
+ * the mapping's error.  A failure leaves nothing mapped.
+ */
+int tpm_crb_probe(struct tpm_chip *chip, uint64_t page);
+
+/*
+ * Unmaps the buffers tpm_crb_probe() mapped outside the registers' page, and
+ * forgets both.  Harmless on a chip that has none.
+ */
+void tpm_crb_release(struct tpm_chip *chip);
 
 /*
  * Reads the firmware's table (the whole table, its header included) without
