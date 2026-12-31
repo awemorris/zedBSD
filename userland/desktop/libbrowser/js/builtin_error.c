@@ -116,7 +116,7 @@ js_builtin_install_error(
 
 	/* Error is what the stack limit is read from, and where captureStackTrace is. */
 	realm->intrinsics[VM_INTRINSIC_ERROR] = vm_object_of(base);
-	error = js_builtin_value(realm, vm_object_of(base), "stackTraceLimit", vm_value_int32(10), JS_BUILTIN_METHOD);
+	error = js_builtin_value(realm, vm_object_of(base), "stackTraceLimit", vm_value_int32(10), VM_PROPERTY_DEFAULT);
 	if (error == 0)
 		error = js_builtin_method(realm, vm_object_of(base), "captureStackTrace", 2, error_capture_stack_trace);
 	if (error == 0)

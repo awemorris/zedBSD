@@ -262,10 +262,13 @@ struct cascade_held {
 
 /*
  * The interval of keyframes a progress falls in, as they are offered: the progress, the keyframes at its ends (NULL: the
- * underlying value) and their offsets, and whether two keyframes stand at an end the progress is past.
+ * underlying value) and their offsets, whether two keyframes stand at an end the progress is past, and the offsets the
+ * keyframes reach (0 and 1 at least; past them only with the range names, whose rules are offered in order of offset).
  */
 struct cascade_interval {
 	float progress;
+	float low;
+	float high;
 	float from_offset;
 	float to_offset;
 	const struct css_keyframe *from;
@@ -668,6 +671,7 @@ struct cascade_animation_layers {
  */
 struct cascade_keyframe_slot {
 	float offset;
+	unsigned char range;
 	size_t index;
 };
 
@@ -2176,6 +2180,7 @@ static void cascade_keyframe_meta(const struct css_keyframe *frame, const struct
 static const struct css_keyframes_rule *cascade_keyframes_rule(const struct css_engine *engine, const void *tree, const struct vm_string *name);
 static int cascade_keyframes_written_later(const struct css_keyframes_rule *rule, size_t place, const struct css_declaration *declaration);
 static const struct css_keyframes_rule *cascade_keyframes_merged(const struct css_keyframes_rule *rule, const struct css_animation *animation, struct wb_arena *arena);
+static const struct css_keyframes_rule *cascade_keyframes_ranged(const struct css_keyframes_rule *rule, const struct css_timeline_state *state, struct wb_arena *arena);
 static int cascade_animation_key(int property);
 static int cascade_animation_held_key(const struct css_style *style, int property);
 static int cascade_animation_held(const struct css_engine *engine, const struct css_style *style, int property);
@@ -32879,6 +32884,8 @@ cascade_interval_start(
 	float progress)
 {
 	interval->progress = progress;
+	interval->low = 0.0f;
+	interval->high = 1.0f;
 	interval->from_offset = 0.0f;
 	interval->to_offset = 1.0f;
 	interval->from = NULL;
@@ -32892,10 +32899,10 @@ cascade_interval_start(
  * _TO, or 0 for neither).
  *
  * The interval begins at the last keyframe at or before the progress that is
- * before 1 (below 0, at 0) and ends at the next one, so that past either end
- * the nearest interval goes on (Web Animations).  Of two keyframes at 0 a
- * progress below it takes the first's value, and of two at 1 a progress from 1
- * takes the last's.
+ * before the highest offset (below the lowest, at it) and ends at the next
+ * one, so that past either end the nearest interval goes on (Web Animations).
+ * Of two keyframes at the lowest a progress below it takes the first's value,
+ * and of two at the highest a progress from it takes the last's.
  */
 static int
 cascade_interval_offer(
@@ -32906,11 +32913,15 @@ cascade_interval_offer(
 	float at;
 
 	offset = frame->offset;
-	at = interval->progress > 0.0f ? interval->progress : 0.0f;
+	if (offset < interval->low)
+		interval->low = offset;
+	if (offset > interval->high)
+		interval->high = offset;
+	at = interval->progress > interval->low ? interval->progress : interval->low;
 
 	/* It can begin the interval. */
-	if (offset < 1.0f && offset <= at) {
-		if (interval->progress < 0.0f && interval->from != NULL && interval->from != frame) {
+	if (offset < interval->high && offset <= at) {
+		if (interval->progress < interval->low && interval->from != NULL && interval->from != frame) {
 			interval->repeated = 1;
 			return 0;
 		}
@@ -32921,11 +32932,11 @@ cascade_interval_offer(
 		return CASCADE_INTERVAL_FROM;
 	}
 
-	/* Or end it: the first after the progress, and from 1 on the last at 1. */
+	/* Or end it: the first after the progress, and from the highest offset on the last at it. */
 	if (interval->to != NULL && interval->to != frame) {
-		if (interval->progress < 1.0f && offset >= interval->to_offset)
+		if (interval->progress < interval->high && offset >= interval->to_offset)
 			return 0;
-		if (interval->progress >= 1.0f)
+		if (interval->progress >= interval->high)
 			interval->repeated = 1;
 	}
 	interval->to = frame;
@@ -32945,7 +32956,7 @@ cascade_interval_share(
 	float share;
 
 	if (interval->repeated)
-		return interval->progress < 0.0f ? 0.0f : 1.0f;
+		return interval->progress < interval->low ? 0.0f : 1.0f;
 	share = 0.0f;
 	if (interval->to_offset > interval->from_offset)
 		share = (interval->progress - interval->from_offset) / (interval->to_offset - interval->from_offset);
@@ -36805,6 +36816,10 @@ cascade_keyframe_slot_cmp(
 
 	a = left;
 	b = right;
+	if (a->range < b->range)
+		return -1;
+	if (a->range > b->range)
+		return 1;
 	if (a->offset < b->offset)
 		return -1;
 	if (a->offset > b->offset)
@@ -36875,7 +36890,7 @@ cascade_keyframes_written_later(
 
 	/* Every later keyframe of the offset counts, whatever its timing and composition. */
 	for (index = place + 1U; index < rule->frame_count; index++) {
-		if (rule->frames[index].offset != rule->frames[place].offset)
+		if (rule->frames[index].offset != rule->frames[place].offset || rule->frames[index].range != rule->frames[place].range)
 			continue;
 		for (at = 0; at < rule->frames[index].declaration_count; at++) {
 			later = &rule->frames[index].declarations[at];
@@ -36893,8 +36908,8 @@ cascade_keyframes_written_later(
 }
 
 /*
- * Merges CSS keyframes in rule that share the same offset, effective timing
- * function, and explicit composition into one keyframe placed at the last
+ * Merges CSS keyframes in rule that share the same offset (and range name),
+ * effective timing function, and explicit composition into one keyframe placed at the last
  * member's position.  A declaration of an earlier member gives way to any
  * later keyframe of the offset that writes its property, except one that
  * waits for var().  Returns rule unchanged when nothing merges or on OOM.
@@ -36994,20 +37009,21 @@ cascade_keyframes_merged(
 	/* Initializes per-frame grouping links and sorts slots by offset when out of order. */
 	for (i = 0U; i < n; i++) {
 		slots[i].offset = rule->frames[i].offset;
+		slots[i].range = rule->frames[i].range;
 		slots[i].index = i;
 		target[i] = i;
 		head[i] = i;
 		next[i] = n;
 		grouped[i] = 0;
 	}
-	if (!non_decreasing)
+	if (!non_decreasing || rule->ranged)
 		qsort(slots, n, sizeof(*slots), cascade_keyframe_slot_cmp);
 
 	/* Groups contiguous same-offset keyframes that share timing and explicit composition. */
 	merged_count = 0U;
 	for (run_start = 0U; run_start < n; run_start = run_end) {
 		run_end = run_start + 1U;
-		while (run_end < n && slots[run_end].offset == slots[run_start].offset)
+		while (run_end < n && slots[run_end].offset == slots[run_start].offset && slots[run_end].range == slots[run_start].range)
 			run_end++;
 		if (run_end - run_start < 2U)
 			continue;
@@ -37167,6 +37183,65 @@ cascade_keyframes_merged(
 }
 
 /*
+ * A rule with keyframes of range names with their offsets placed on a timeline's
+ * sample (NULL: none, and those keyframes are left out), in order of offset (in
+ * an arena): the rule itself when none has a name, or when there is no memory
+ * for the copy.
+ */
+static const struct css_keyframes_rule *
+cascade_keyframes_ranged(
+	const struct css_keyframes_rule *rule,
+	const struct css_timeline_state *state,
+	struct wb_arena *arena)
+{
+	struct css_keyframes_rule *copy;
+	struct css_keyframe *frames;
+	struct css_keyframe frame;
+	double offset;
+	size_t index;
+	size_t count;
+	size_t at;
+	int placed;
+
+	/* Only a rule with a keyframe of a range name. */
+	if (rule == NULL || !rule->ranged)
+		return rule;
+	copy = wb_arena_alloc(arena, sizeof(*copy));
+	frames = wb_arena_alloc(arena, rule->frame_count * sizeof(*frames));
+	if (copy == NULL || frames == NULL)
+		return rule;
+
+	/* Each keyframe in its place by offset, after those already there of the same one. */
+	count = 0U;
+	for (index = 0U; index < rule->frame_count; index++) {
+		frame = rule->frames[index];
+		if (frame.range != CSS_RANGE_NORMAL) {
+			if (state == NULL)
+				continue;
+			placed = css_timeline_keyframe_offset(state, frame.range, frame.offset, &offset);
+			if (!placed)
+				continue;
+			frame.offset = (float)offset;
+			frame.range = CSS_RANGE_NORMAL;
+		}
+		at = count;
+		while (at > 0U && frames[at - 1U].offset > frame.offset) {
+			frames[at] = frames[at - 1U];
+			at--;
+		}
+		frames[at] = frame;
+		count++;
+	}
+
+	/* The copy, which the CSSOM's rule stays apart from. */
+	*copy = *rule;
+	copy->frames = frames;
+	copy->frame_count = count;
+	copy->ranged = 0;
+	return copy;
+}
+
+/*
  * Applies the @keyframes animations of a style, each by the clock of the page's motions where it has them (the last of them over
  * the ones before it: each begins from the style the animations before it made), then the animations a script gave the element
  * (Element.animate), each as the keyframes of its sheet.
@@ -37189,6 +37264,7 @@ cascade_animation(
 	const struct css_sheet *sheet;
 	struct css_style *others;
 	struct cascade_animation_layers anim_layers;
+	const struct css_timeline_state *state;
 	struct wb_arena resolved;
 	int count;
 	int total;
@@ -37280,6 +37356,17 @@ cascade_animation(
 		clocks = 0;
 	if (clocks && !engine->work.visited_pass)
 		cascade_animation_timelines(engine, element, pseudo, style, names, count);
+
+	/* The keyframes with range names take their places on the timelines, else are left out. */
+	for (index = 0; index < total; index++) {
+		if (rules[index] == NULL || !rules[index]->ranged)
+			continue;
+		state = NULL;
+		if (clocks)
+			state = css_motions_timeline_offsets(engine->motions, element, cascade_motion_key(engine, pseudo), clock_of[index]);
+		rules[index] = cascade_keyframes_ranged(rules[index], state, &resolved);
+		given[index] = cascade_keyframes_ranged(given[index], state, &resolved);
+	}
 
 	/* Records pre-animation layer image counts before any animation modifies the style. */
 	anim_layers.bg_images = style->background_more != NULL ? style->background_more->count[CSS_BG_LIST_IMAGE] : 1;

@@ -132,7 +132,7 @@ report(1, 'buffer', buffered.enumerable && buffered.configurable && buffered.set
 is(1, 'tag', W.Memory.prototype[Symbol.toStringTag], 'WebAssembly.Memory');
 is(1, 'to string', String(make({ initial: 0 })), '[object WebAssembly.Memory]');
 is(1, 'the order of the namespace', Object.getOwnPropertyNames(W).join(),
-    'compile,validate,instantiate,Module,Instance,Table,Memory,Global,CompileError,LinkError,RuntimeError');
+    'compile,validate,instantiate,Module,Instance,Table,Memory,Global,Tag,JSTag,Exception,CompileError,LinkError,RuntimeError');
 throws(1, 'no new', function () { W.Memory({ initial: 1 }); }, TypeError, HEAD + "WebAssembly.Memory must be invoked with 'new'");
 
 // 2: the argument is an object.

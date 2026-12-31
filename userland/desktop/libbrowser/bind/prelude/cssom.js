@@ -1183,19 +1183,31 @@
       get supportsText() { return importParts(this._prelude).supports; }
     }
     tag(CSSImportRule, 'CSSImportRule');
-    // The list of keyframe offsets (from, to or a percentage from 0% to 100%, separated by commas) as percentages joined by ", ";
-    // null when one of them is no offset.
+    // A percentage as a keyframe selector writes one.
+    var KEY_PERCENT = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?%$/;
+    // The list of keyframe selectors (from, to, a percentage from 0% to 100%, or with the scroll timelines on a timeline range
+    // name and any percentage, separated by commas) as percentages, a named one after its name, joined by ", "; null when
+    // one of them is no selector (https://drafts.csswg.org/scroll-animations-1/#named-range-keyframes).
     function keyList(text) {
-      var rest = withoutComments(text), out = '', pos = 0, comma, item, low, n;
+      var rest = withoutComments(text), out = '', pos = 0, comma, item, low, n, named, space, name, percent;
+      var ranged = typeof native.timelinesEnabled === 'function' && native.timelinesEnabled();
       do {
         comma = STRING_INDEX_OF(rest, ',', pos);
         item = trim(comma < 0 ? STR_SLICE(rest, pos) : STR_SLICE(rest, pos, comma));
         pos = comma + 1;
         low = STR_LOWER(item);
+        named = ranged ? RE_EXEC(/^(cover|contain|entry-crossing|exit-crossing|entry|exit|scroll)[ \t\n\r\f]+/, low) : null;
+        if (named !== null) {
+          name = named[1];
+          percent = STR_SLICE(low, named[0].length);
+          if (!RE_TEST(KEY_PERCENT, percent)) return null;
+          out += (out === '' ? '' : ', ') + name + ' ' + SAFE_STRING(+STR_SLICE(percent, 0, -1)) + '%';
+          continue;
+        }
         if (low === 'from') n = 0;
         else if (low === 'to') n = 100;
         else {
-          if (!RE_TEST(/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?%$/, low)) return null;
+          if (!RE_TEST(KEY_PERCENT, low)) return null;
           n = +STR_SLICE(item, 0, -1);
           if (!(n >= 0 && n <= 100)) return null;
         }
@@ -1408,7 +1420,10 @@
         }
       }
     }
-    if (CSS_DECL_PROTO) OBJECT_SET_PROTOTYPE_OF(CSSPositionTryDescriptors.prototype, CSS_DECL_PROTO);
+    if (CSS_DECL_PROTO) {
+      OBJECT_SET_PROTOTYPE_OF(CSSPositionTryDescriptors.prototype, CSS_DECL_PROTO);
+      OBJECT_SET_PROTOTYPE_OF(CSSPositionTryDescriptors, g.CSSStyleDeclaration);
+    }
     // The engine's accessors of the other properties do not take these objects: such a name is a plain property here. Done when the first one is made.
     var nativeCovered = !CSS_DECL_PROTO;
     function coverNativeNames() {
@@ -2471,6 +2486,8 @@
       if (options && typeof options === 'object' && options.disabled) sheet.disabled = true;
       return sheet;
     };
+    // It inherits from StyleSheet as the constructor it replaces does.
+    OBJECT_SET_PROTOTYPE_OF(C, REFLECT_GET_PROTOTYPE_OF(NativeSheet));
     OBJECT_DEFINE_PROPERTY(C, 'prototype', { value: proto, writable: false, enumerable: false, configurable: false });
     OBJECT_DEFINE_PROPERTY(proto, 'constructor', { value: C, writable: true, configurable: true, enumerable: false });
     def(g, 'CSSStyleSheet', C);
