@@ -27,7 +27,7 @@ class Base {
   hello() { return "hello " + this.a; }
 }
 const cases = [
-  ["a call", "undefined,1,2", () => {
+  ["a call", ",1,2", () => {
     class D extends Base { constructor() { eval("super()"); this.d = 2; } }
     const o = new D();
     return [o.a, 1, o.d];
@@ -47,17 +47,17 @@ const cases = [
     return new D().target === D;
   }],
   ["this in the code after it", "3,true", () => {
-    class D extends Base { constructor() { this.same = eval("super(); this.z = 3; this") === this; } }
+    class D extends Base { constructor() { const r = eval("super(); this.z = 3; this"); this.same = r === this; } }
     const o = new D();
     return [o.z, o.same];
   }],
   ["in an arrow function", "8,true", () => {
-    class D extends Base { constructor() { const f = () => eval("super(8)"); this.same = f() === this; } }
+    class D extends Base { constructor() { const f = () => eval("super(8)"); const r = f(); this.same = r === this; } }
     const o = new D();
     return [o.a, o.same];
   }],
   ["this in the arrow function after it", "true", () => {
-    class D extends Base { constructor() { this.same = (() => { eval("super()"); return this; })() === this; } }
+    class D extends Base { constructor() { const r = (() => { eval("super()"); return this; })(); this.same = r === this; } }
     return new D().same;
   }],
   ["an arrow function in the code", "9,true", () => {
@@ -147,6 +147,24 @@ const cases = [
   ["this after a plain super() in the constructor", "true", () => {
     class D extends Base { constructor() { super(); this.same = eval("this") === this; } }
     return new D().same;
+  }],
+  ["a plain super() and fields with an eval in the constructor", "5,20,true", () => {
+    class D extends Base {
+      f = 5;
+      constructor() { eval("1"); super(20); this.same = eval("this") === this; }
+    }
+    const o = new D();
+    return [o.f, o.a, o.same];
+  }],
+  ["evals and arrow functions nested", "19,true", () => {
+    class D extends Base {
+      constructor() {
+        eval("(() => { (() => eval('super(19)'))(); })()");
+        this.same = eval("(() => eval('this'))()") === this;
+      }
+    }
+    const o = new D();
+    return [o.a, o.same];
   }],
   ["called again after the code's", "ReferenceError,2", () => {
     class D extends Base { constructor() { eval("super()"); super(); } }
