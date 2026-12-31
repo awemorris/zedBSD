@@ -1,8 +1,9 @@
 #!/bin/sh
 # Checks WebGPU's device layer (libbrowser/webgpu: objects, devices, errors,
-# the session, buffers, the waits for the GPU, command encoders and submit, the
-# command stream and the page's side of it) on a backend without a GPU, under ASan and UBSan, with each
-# allocation made to fail in turn.
+# the session, buffers, textures, views, samplers, query sets, the waits for the
+# GPU, command encoders and submit, the command stream and the page's side of
+# it) on a backend without a GPU, under ASan and UBSan, with each allocation
+# made to fail in turn.
 # Last line: browser-webgpu-device-host-test: PASS or FAIL.
 #   sh tests/browser-webgpu-device-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -44,6 +45,10 @@ $directory/webgpu/session.c
 $directory/webgpu/limits.c
 $directory/webgpu/usage.c
 $directory/webgpu/wait.c
+$directory/webgpu/format.c
+$directory/webgpu/texture.c
+$directory/webgpu/texture-object.c
+$directory/webgpu/sampler.c
 $directory/webgpu/encoder.c
 $directory/webgpu/copy-buffer.c
 $directory/webgpu/submit.c
@@ -58,6 +63,7 @@ tests/browser-webgpu-device-host-test.c
 tests/browser-webgpu-device-cases.c
 tests/browser-webgpu-buffer-cases.c
 tests/browser-webgpu-client-cases.c
+tests/browser-webgpu-texture-cases.c
 tests/browser-webgpu-encoder-cases.c
 "
 

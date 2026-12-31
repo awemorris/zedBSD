@@ -30,6 +30,12 @@ static void webgpu_dispatch_buffer_map_refuse(struct webgpu_session *session, vo
 static void webgpu_dispatch_buffer_unmap(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_buffer_destroy(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_write_buffer(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_texture(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_texture_destroy(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_view(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_sampler(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_query_set(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_query_set_destroy(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_encoder(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_encoder_finish(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_copy_buffer(struct webgpu_session *session, void *command);
@@ -59,6 +65,12 @@ static const struct webgpu_command_info webgpu_command_table[WEBGPU_OP_COUNT] = 
 	{sizeof(struct webgpu_command_buffer_unmap), webgpu_dispatch_buffer_unmap, (int)offsetof(struct webgpu_command_buffer_unmap, data), 0},
 	{sizeof(struct webgpu_command_buffer_name), webgpu_dispatch_buffer_destroy, -1, 0},
 	{sizeof(struct webgpu_command_write_buffer), webgpu_dispatch_write_buffer, (int)offsetof(struct webgpu_command_write_buffer, data), 0},
+	{sizeof(struct webgpu_command_texture), webgpu_dispatch_texture, -1, 0},
+	{sizeof(struct webgpu_command_texture_destroy), webgpu_dispatch_texture_destroy, -1, 0},
+	{sizeof(struct webgpu_command_view), webgpu_dispatch_view, -1, 0},
+	{sizeof(struct webgpu_command_sampler), webgpu_dispatch_sampler, -1, 0},
+	{sizeof(struct webgpu_command_query_set), webgpu_dispatch_query_set, -1, 0},
+	{sizeof(struct webgpu_command_query_set_destroy), webgpu_dispatch_query_set_destroy, -1, 0},
 	{sizeof(struct webgpu_command_encoder), webgpu_dispatch_encoder, -1, 0},
 	{sizeof(struct webgpu_command_finish), webgpu_dispatch_encoder_finish, -1, 0},
 	{sizeof(struct webgpu_command_copy_buffer), webgpu_dispatch_copy_buffer, -1, 0},
@@ -363,6 +375,96 @@ webgpu_dispatch_write_buffer(
 	/* The bytes belong to the command until it has run. */
 	write = command;
 	webgpu_queue_write_buffer(write->device, write->buffer, write->offset, write->data.bytes, write->data.size);
+}
+
+/* Makes a texture. */
+static void
+webgpu_dispatch_texture(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_texture *make;
+
+	UNUSED_PARAMETER(session);
+
+	/* The view formats and the label are in the record; the texture keeps copies. */
+	make = command;
+	webgpu_texture_create(make->device, make->texture, &make->descriptor);
+}
+
+/* Destroys a texture. */
+static void
+webgpu_dispatch_texture_destroy(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_texture_destroy *destroy;
+
+	UNUSED_PARAMETER(session);
+
+	/* A second destroy does nothing. */
+	destroy = command;
+	webgpu_texture_destroy(destroy->texture);
+}
+
+/* Makes a view of a texture. */
+static void
+webgpu_dispatch_view(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_view *make;
+
+	UNUSED_PARAMETER(session);
+
+	/* The handle becomes a view of the texture. */
+	make = command;
+	webgpu_view_create(make->texture, make->view, &make->descriptor);
+}
+
+/* Makes a sampler. */
+static void
+webgpu_dispatch_sampler(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_sampler *make;
+
+	UNUSED_PARAMETER(session);
+
+	/* The handle becomes a sampler of the device. */
+	make = command;
+	webgpu_sampler_create(make->device, make->sampler, &make->descriptor);
+}
+
+/* Makes a query set. */
+static void
+webgpu_dispatch_query_set(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_query_set *make;
+
+	UNUSED_PARAMETER(session);
+
+	/* The handle becomes a query set of the device. */
+	make = command;
+	webgpu_query_set_create(make->device, make->query_set, &make->descriptor);
+}
+
+/* Destroys a query set. */
+static void
+webgpu_dispatch_query_set_destroy(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_query_set_destroy *destroy;
+
+	UNUSED_PARAMETER(session);
+
+	/* A second destroy does nothing. */
+	destroy = command;
+	webgpu_query_set_destroy(destroy->query_set);
 }
 
 /* Makes a command encoder. */
