@@ -10,7 +10,8 @@
  * without swapping, over the host's Vulkan (lavapipe): what the surface
  * left recorded (its descriptor sets, uniforms, textures deleted since and
  * a framebuffer object's texture) still stands when the frame ends on the
- * other surface by a readback, a glFinish or a swap.
+ * other surface by a readback, a glFinish or a swap, and when the other
+ * surface is read while the first one is drawn to.
  *
  * The program's own vkQueueSubmit and vkWaitForFences stand before the
  * library's and count, so that a context that keeps to one surface is seen
@@ -67,6 +68,7 @@ static int pixel_is(int x, unsigned char red, unsigned char green);
 static void test_turn(const char *name, int end, int unwaited);
 static void test_drawn_into(void);
 static void test_many_turns(void);
+static void test_read_apart(void);
 static void test_released(void);
 
 /*
@@ -86,6 +88,9 @@ main(
 	/* A framebuffer object's texture, and many turns. */
 	test_drawn_into();
 	test_many_turns();
+
+	/* A surface read that is not the one drawn to. */
+	test_read_apart();
 
 	/* A context of one surface. */
 	test_released();
@@ -528,6 +533,50 @@ test_many_turns(
 			held = 0;
 	}
 	check("many turns", held);
+	close_display(first, second);
+}
+
+/* The second surface is read back while the first one records. */
+static void
+test_read_apart(
+	void)
+{
+	EGLSurface first;
+	EGLSurface second;
+	GLuint texture;
+	EGLBoolean made;
+	int turn;
+	int held;
+
+	/* The second surface has a picture. */
+	open_display();
+	first = make_surface(0);
+	second = make_surface(0);
+	open_context(second);
+	texture = texture_of(90U);
+	draw_columns(texture, 5U, 0, SIDE);
+	(void)eglSwapBuffers(display, second);
+
+	/* Drawn to the first, read from the second, in turn. */
+	made = eglMakeCurrent(display, first, second, context);
+	held = 0;
+	if (made == EGL_TRUE)
+		held = 1;
+	for (turn = 0; turn < SIDE; turn++) {
+		draw_columns(texture, (unsigned char)(100 + turn), turn, 1);
+		if (!pixel_is(2, 90U, 5U))
+			held = 0;
+	}
+	check("read apart: the surface read", held);
+
+	/* The first has every draw. */
+	use_surface(first);
+	held = 1;
+	for (turn = 0; turn < SIDE; turn++) {
+		if (!pixel_is(turn, 90U, (unsigned char)(100 + turn)))
+			held = 0;
+	}
+	check("read apart: the surface drawn to", held);
 	close_display(first, second);
 }
 
