@@ -434,7 +434,8 @@ audio_post(
  * Accounts one completed fragment reported by the interrupt handler.
  *
  * The consumed playback range is cleared to silence so that the hardware
- * plays silence, not stale sound, if the application falls behind.
+ * plays silence, not stale sound, if the application falls behind.  A
+ * mapped ring is not cleared here: silencing it is the mapper's work.
  */
 void
 drv_audio_interrupt(
@@ -474,12 +475,10 @@ drv_audio_interrupt(
 
 	/*
 	 * A mapped playback direction leaves silencing to the caller, which
-	 * owns the DMA ring directly; track released for consistency.
+	 * owns the DMA ring directly; released still follows the hardware.
 	 */
-	if (stream->mapped != 0U) {
-		if (capture == 0)
-			stream->released = stream->hardware;
-	}
+	if (stream->mapped != 0U && capture == 0)
+		stream->released = stream->hardware;
 
 	/*
 	 * Clearing marks the consumed range as owned by this handler.  A writer
@@ -1071,6 +1070,7 @@ audio_stream_free(
 		stream->allocated = 0U;
 	}
 
+	/* Forgets the mapping, which named the ring just returned. */
 	stream->mapped = 0U;
 
 	/* Succeeded: the direction owns no ring. */
@@ -2177,23 +2177,36 @@ audio_dsp_poll(
 	if (device->playback_open != 0U) {
 		stream = &device->streams[AUDIO_PLAYBACK];
 		audio_stream_sync_locked(device, AUDIO_PLAYBACK);
-		if (stream->mapped != 0U)
-			bytes = stream->hardware / AUDIO_FRAGMENT_BYTES > stream->reported ?
-			    AUDIO_FRAGMENT_BYTES : 0U;
-		else
+
+		/* A mapping counts fragments moved; write counts room. */
+		if (stream->mapped != 0U) {
+			bytes = 0U;
+			if (stream->hardware / AUDIO_FRAGMENT_BYTES > stream->reported)
+				bytes = AUDIO_FRAGMENT_BYTES;
+		} else {
 			bytes = audio_playback_room_locked(device);
+		}
+
+		/* A whole fragment makes playback writable. */
 		if (bytes >= AUDIO_FRAGMENT_BYTES)
 			*revents |= events & (POLLOUT | POLLWRNORM);
 	}
 
+	/* Capture is ready by the same measure, in captured data. */
 	if (device->capture_open != 0U) {
 		stream = &device->streams[AUDIO_CAPTURE];
 		audio_stream_sync_locked(device, AUDIO_CAPTURE);
-		if (stream->mapped != 0U)
-			bytes = stream->hardware / AUDIO_FRAGMENT_BYTES > stream->reported ?
-			    AUDIO_FRAGMENT_BYTES : 0U;
-		else
+
+		/* A mapping counts fragments moved; read counts bytes held. */
+		if (stream->mapped != 0U) {
+			bytes = 0U;
+			if (stream->hardware / AUDIO_FRAGMENT_BYTES > stream->reported)
+				bytes = AUDIO_FRAGMENT_BYTES;
+		} else {
 			bytes = audio_capture_available_locked(device);
+		}
+
+		/* A whole fragment makes capture readable. */
 		if (bytes >= AUDIO_FRAGMENT_BYTES)
 			*revents |= events & (POLLIN | POLLRDNORM);
 	}
@@ -2230,23 +2243,32 @@ audio_dsp_mmap(
 	uint32_t attributes;
 	uint32_t maximum;
 	int capture;
+	int gone;
+	int coherent;
 	int busy;
 	int error;
 
 	/* Hardware that went away has no ring to map. */
 	device = cdev_file_private(file);
-	if (audio_gone(device))
+	gone = audio_gone(device);
+	if (gone != 0)
 		return ENODEV;
 
 	/* The protection chooses the ring; the open must have that direction. */
 	if ((prot & KERN_PROT_WRITE) != 0) {
+		/* A writable mapping is playback's, which the open must have. */
 		if (device->playback_open == 0U)
 			return EACCES;
+
+		/* Playback's ring may be read and written. */
 		capture = AUDIO_PLAYBACK;
 		maximum = KERN_PROT_READ | KERN_PROT_WRITE;
 	} else {
+		/* A read-only mapping is capture's, which the open must have. */
 		if (device->capture_open == 0U)
 			return EINVAL;
+
+		/* Capture's ring may only be read. */
 		capture = AUDIO_CAPTURE;
 		maximum = KERN_PROT_READ;
 	}
@@ -2268,12 +2290,15 @@ audio_dsp_mmap(
 
 	/* A direction already moving through read or write cannot switch. */
 	irq = spin_lock_irqsave(&device->lock);
+
 	busy = 0;
 	if (stream->mapped == 0U &&
 	    (stream->running != 0U || stream->application != 0))
 		busy = 1;
+
 	spin_unlock_irqrestore(&device->lock, irq);
 
+	/* Carries the refusal through the steps below to the one unlock. */
 	error = 0;
 	if (busy != 0)
 		error = EBUSY;
@@ -2287,31 +2312,41 @@ audio_dsp_mmap(
 	attributes = 0U;
 	if (error == 0) {
 		physical = drv_dma_buffer_physical(&stream->buffer);
-		if (physical == 0)
+
+		/* A ring with no physical address cannot be mapped. */
+		if (physical == 0) {
 			error = ENOMEM;
-		else if (drv_dma_device_is_coherent(device->dma) == 0)
-			attributes = VM_DEVICE_UNCACHED_RAM;
+		} else {
+			/* A ring whose owner is not coherent is mapped uncached. */
+			coherent = drv_dma_device_is_coherent(device->dma);
+			if (coherent == 0)
+				attributes = VM_DEVICE_UNCACHED_RAM;
+		}
 	}
 
 	/* Hands the DMA ring directly to the VM; the mapping retains the file. */
-	if (error == 0)
+	if (error == 0) {
 		error = vm_device_create(file,
-		    physical,
-		    stream->buffer.address,
-		    bytes,
-		    attributes,
-		    maximum,
-		    audio_mapping_release,
-		    device,
-		    result);
+					 physical,
+					 stream->buffer.address,
+					 bytes,
+					 attributes,
+					 maximum,
+					 audio_mapping_release,
+					 device,
+					 result);
+	}
 
 	/* From here read and write are refused until close. */
 	if (error == 0) {
 		irq = spin_lock_irqsave(&device->lock);
+
 		stream->mapped = 1U;
+
 		spin_unlock_irqrestore(&device->lock, irq);
 	}
 
+	/* Lets the other users of the direction go on. */
 	mutex_unlock(&stream->lock);
 
 	/* Reports a refused or failed mapping. */
@@ -2350,6 +2385,8 @@ audio_mmap_start(
 	irq = spin_lock_irqsave(&device->lock);
 
 	stream->reported = 0;
+
+	/* Playback counts its fragments afresh from this trigger. */
 	if (capture == 0) {
 		stream->interrupts = 0;
 		stream->released = 0;
@@ -2431,7 +2468,7 @@ audio_trigger(
 	return 0;
 }
 
-/* Copies the frontier of one mapped direction to the caller. */
+/* Copies the hardware position of one mapped direction to the caller. */
 static int
 audio_mmap_position_get(
 	struct drv_audio_device *device,
@@ -2442,8 +2479,9 @@ audio_mmap_position_get(
 	struct audio_stream *stream;
 	unsigned long irq;
 	uint64_t fragments;
+	int error;
 
-	/* A direction that is not mapped has no frontier. */
+	/* A direction that is not mapped has no mapped position. */
 	stream = &device->streams[capture];
 	if (stream->mapped == 0U)
 		return EINVAL;
@@ -2462,7 +2500,12 @@ audio_mmap_position_get(
 	spin_unlock_irqrestore(&device->lock, irq);
 
 	/* Publishes the snapshot. */
-	return copyout(&position, argument, sizeof(position));
+	error = copyout(&position, argument, sizeof(position));
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller has the position. */
+	return 0;
 }
 
 /* Reports one format of a direction's list, by its place in it. */
@@ -2504,15 +2547,21 @@ audio_caps_get(
 	uintptr_t argument)
 {
 	struct audio_caps caps;
+	int error;
 
-	/* The mapping exposes the DMA ring directly without a shadow copy. */
+	/* The mapping is the DMA ring itself, so a writer needs no lead. */
 	kern_memset(&caps, 0, sizeof(caps));
 	caps.caps = KERN_AUDIO_CAP_MMAP | KERN_AUDIO_CAP_TRIGGER;
 	caps.mmap_bytes = AUDIO_RING_BYTES;
 	caps.mmap_lead_bytes = 0U;
 
 	/* Publishes the report. */
-	return copyout(&caps, argument, sizeof(caps));
+	error = copyout(&caps, argument, sizeof(caps));
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller has the report. */
+	return 0;
 }
 
 /* Admits any number of opens of /dev/mixerN while the device is registered. */
