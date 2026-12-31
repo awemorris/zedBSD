@@ -183,17 +183,17 @@
 #define VP9_DPB_ROWS_ALIGN		64U
 
 /*
- * The decoder context of a VP9 session, for any picture: the
- * probabilities' tables, the data the engine keeps once and for each
- * picture, and the data at the pictures' edges; in whole pages.
+ * The decoder context of a VP9 session, of one size for any picture: the
+ * room of five probability tables, a term taken once, a term taken for
+ * each picture the session holds, and the last term; in whole pages.
  *
  * Values referenced: Mesa 26.3.1 src/amd/common/ac_vcn_dec.c
  * (calc_ctx_size_vp9).
  */
 #define VP9_CONTEXT_TABLE_BYTES		(2304U * 5U)
-#define VP9_CONTEXT_SHARED_BYTES	(32U * 2U * 128U * 68U)
+#define VP9_CONTEXT_ONCE_BYTES		(32U * 2U * 128U * 68U)
 #define VP9_CONTEXT_PICTURE_BYTES	(64U * 2U * 128U * 68U)
-#define VP9_CONTEXT_EDGE_BYTES		(8U * 2U * 2U * 8192U)
+#define VP9_CONTEXT_LAST_BYTES		(8U * 2U * 2U * 8192U)
 #define VP9_CONTEXT_PAGE		4096U
 
 static void vp9_dynamic_body(uint8_t *body, uint32_t pitch, uint32_t rows);
@@ -284,6 +284,7 @@ amdrdna_vcn_vp9_default_probabilities(
 	for (at = 0U; at < AMDRDNA_VCN_VP9_DEFAULT_BYTES; at++)
 		bytes[at] = 0U;
 
+	/* The probabilities of the specification, which the drivers share. */
 	source = &drv_gpu_vp9_default_probabilities;
 
 	/* The coefficients, then the block's modes. */
@@ -339,11 +340,11 @@ amdrdna_vcn_vp9_context_bytes(void)
 	uint64_t bytes;
 	uint64_t pages;
 
-	/* The tables, the shared data, each picture's data and the edges. */
+	/* The tables, the term taken once, each picture's and the last one. */
 	bytes = VP9_CONTEXT_TABLE_BYTES;
-	bytes += VP9_CONTEXT_SHARED_BYTES;
+	bytes += VP9_CONTEXT_ONCE_BYTES;
 	bytes += (uint64_t)AMDRDNA_VCN_VP9_PICTURES * VP9_CONTEXT_PICTURE_BYTES;
-	bytes += VP9_CONTEXT_EDGE_BYTES;
+	bytes += VP9_CONTEXT_LAST_BYTES;
 
 	/* In whole pages. */
 	pages = (bytes + VP9_CONTEXT_PAGE - 1U) / VP9_CONTEXT_PAGE;
@@ -387,6 +388,7 @@ vp9_body(
 	uint32_t index;
 	uint32_t bias;
 
+	/* The picture as the application gave it. */
 	picture = vp9->picture;
 
 	/* The flags of the header. */
@@ -449,6 +451,7 @@ vp9_flags(
 	uint32_t given;
 	uint32_t flags;
 
+	/* The picture's own flags, turned into the engine's bits one by one. */
 	given = picture->flags;
 	flags = 0U;
 
@@ -514,6 +517,7 @@ vp9_levels(
 				if (reference == 0U && mode != 0U)
 					continue;
 
+				/* The level the filter takes for such a block. */
 				level = drv_gpu_vp9_loop_level(picture, segment, reference, mode);
 				at = VP9_LEVELS_AT + (segment * VP9_LEVEL_REFERENCES + reference) * VP9_LEVELS_PER_REFERENCE + mode;
 				body[at] = (uint8_t)level;
@@ -538,9 +542,8 @@ vp9_reference_map(
 	uint32_t index;
 	uint32_t listed;
 
-	count = 0U;
-
 	/* The references of an inter picture, a repeated one once. */
+	count = 0U;
 	intra = vp9->picture->flags & (DRV_GPU_VP9_KEY | DRV_GPU_VP9_INTRA_ONLY);
 	if (intra == 0U) {
 		for (index = 0U; index < DRV_GPU_VP9_REFERENCES; index++) {
@@ -614,6 +617,7 @@ vp9_append_component(
 {
 	const struct drv_gpu_vp9_probabilities *source;
 
+	/* The probabilities of the specification. */
 	source = &drv_gpu_vp9_default_probabilities;
 
 	/* The sign, the class, the class 0 bit and the offset's bits. */
@@ -720,6 +724,7 @@ vp9_segment_word(
 	uint32_t value;
 	uint32_t word;
 
+	/* The features the segment has decide which values it keeps. */
 	enabled = picture->segment_enabled[segment];
 	word = 0U;
 
@@ -767,6 +772,9 @@ vp9_dpb_pitch(
 	if (pitch < VP9_DPB_PITCH_LEAST)
 		pitch = VP9_DPB_PITCH_LEAST;
 
-	/* Succeeded: the pitch on its boundary. */
-	return vp9_align(pitch, VP9_DPB_PITCH_ALIGN);
+	/* Puts it on the pitch's boundary. */
+	pitch = vp9_align(pitch, VP9_DPB_PITCH_ALIGN);
+
+	/* Succeeded: the pitch. */
+	return pitch;
 }

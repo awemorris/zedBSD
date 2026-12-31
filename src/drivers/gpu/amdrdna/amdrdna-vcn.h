@@ -105,10 +105,9 @@
  * names none of them, the bytes of the table of one picture, and the
  * bytes of default probabilities its context starts with.
  *
- * Values referenced: Mesa 26.3.1 src/amd/common/ac_vcn_dec.h
- * (rvcn_dec_message_vp9_t, rvcn_dec_vp9_probs_segment_t) and
- * src/amd/common/ac_vcn_dec.c (the pictures a VP9 session holds, and the
- * number of a picture's absent reference).
+ * Values referenced: Mesa 26.3.1 src/amd/common/ac_vcn_dec.c
+ * (build_vp9_msg, calc_ctx_size_vp9), src/amd/common/ac_vcn_dec.h
+ * (rvcn_dec_vp9_probs_segment_t) and src/amd/common/ac_vcn_vp9_default.h.
  */
 #define AMDRDNA_VCN_VP9_PICTURES	9U
 #define AMDRDNA_VCN_VP9_NO_PICTURE	0x7fU
