@@ -365,6 +365,8 @@ union css_gradient_held {
 	} computed;
 };
 
+struct css_spaced_color;
+
 /*
  * One entry of a gradient's stop list: a color stop, or (hint is 1) a
  * transition hint that sits between the two stops around it and has no
@@ -377,6 +379,11 @@ struct css_gradient_stop {
 	int hint;
 	/* CSS_GRADIENT_AT_LENGTH only; position is then the computed length's value. */
 	union css_gradient_held held;
+	/*
+	 * A color written in a space of its own (color(), lab(), color-mix() and the like), which color rounds to 8 bits;
+	 * NULL for a legacy color.  The engine shares one of equal contents, so that equal gradients keep equal bytes.
+	 */
+	const struct css_spaced_color *spaced;
 };
 
 /*
@@ -446,17 +453,19 @@ struct css_gradient {
 	uint32_t current_stops;
 	struct css_gradient_stop stops[CSS_GRADIENT_STOPS];
 	/*
-	 * The color space the colors between the stops are mixed in (enum css_color_space; 0, sRGB, is the default) and, for
-	 * a polar one, how the hue goes round (enum css_hue_method; 0, shorter, is the default).
+	 * The color space written for the colors between the stops (enum css_color_space) and, for a polar one, how the hue
+	 * goes round (enum css_hue_method; 0, shorter, is the default); method is 1 when a space is written.  Without one,
+	 * the stops give the space (css_gradient_space).
 	 */
 	int space;
 	int hue;
+	int method;
 	/*
 	 * How many bitmap pixels one pixel of the lengths the cascade kept is, for a bitmap smaller than the area it covers
 	 * (0 means 1): the lengths that are only pixels are scaled themselves, the kept ones are scaled when they are read.
 	 */
 	float scale;
-	/* Authoring flags for -webkit- gradients (enum css_gradient_legacy_flag); also fills trailing padding. */
+	/* Authoring flags for -webkit- gradients (enum css_gradient_legacy_flag). */
 	unsigned legacy_flags;
 	/* A cross-fade only: the two gradients mixed, the second's share (0 to 1), and how many cross-fades deep it is (1 for one of plain gradients). */
 	const struct css_gradient *fade_from;
@@ -487,6 +496,8 @@ float css_gradient_length_at(const struct css_gradient *gradient, const struct c
  */
 int css_gradient_ramp(const struct css_gradient *gradient, struct wb_arena *arena, const uint32_t **ramp);
 
+/* The space a gradient's colors mix in: the written one, or the default its stops give it (sRGB for legacy colors, else Oklab). */
+int css_gradient_space(const struct css_gradient *gradient);
 /* Writes a gradient's color interpolation method ("in oklab", "in hsl longer hue"); empty when it is the default. */
 void css_gradient_method_text(const struct css_gradient *gradient, char *text, size_t size);
 
@@ -1442,7 +1453,8 @@ enum css_transform_kind {
 /*
  * One function of a computed transform.  TRANSLATE keeps x and y in length (pixels, or a percentage of the border box that may
  * carry an offset) and z in number[0] (pixels); SCALE keeps x, y and z; ROTATE keeps the angle in degrees in number[0]; ROTATE3D
- * the axis x, y, z and the angle; SKEW the angles x and y; MATRIX a to f (e and f in pixels); PERSPECTIVE the distance in pixels
+ * the axis x, y, z and the angle; SKEW the angles x and y, and in number[2] the function it was written with (0 skew(),
+ * 1 skewX(), 2 skewY()); MATRIX a to f (e and f in pixels); PERSPECTIVE the distance in pixels
  * (zero for none; otherwise at least one pixel).  MATRIX keeps in depth the entries of a matrix3d that a matrix of the plane does
  * not have (m13, m14, m23, m24, m31, m32, m33, m34, m43, m44), each less the identity's, so a matrix of the plane has them zero.
  * Unused fields stay zero, so equal functions are equal bytes.
@@ -3316,6 +3328,8 @@ int css_color_url_serialize(const uint16_t *units, size_t length, struct wb_unit
  * the space it was written in, when the style has it (*handled 1); otherwise nothing is written.
  */
 int css_computed_spaced_color(const struct css_style *style, int slot, uint32_t color, int current, struct wb_units *out, int *handled);
+/* Writes a color in the space it was written in, as a computed value does ("lab(50 20 30)", "color(srgb 1 0 0)"). */
+int css_spaced_color_text(const struct css_spaced_color *color, struct wb_units *out);
 int css_decoration_line_parse(const uint16_t *units, size_t length, int *lines);
 int css_serialize_ident(const struct vm_string *name, struct wb_units *out);
 int css_serialize_ident_units(const uint16_t *units, size_t length, struct wb_units *out);
@@ -3355,6 +3369,20 @@ struct css_shape_room {
 	char *path_data;
 };
 
+/* The mix and the sum of two lengths, a calculation among them kept as one (css/motion.c). */
+struct css_length css_motion_length_mix(const struct css_length *a, const struct css_length *b, float share, struct css_calc_holder *holder);
+struct css_length css_motion_length_add(const struct css_length *a, const struct css_length *b, struct css_calc_holder *holder);
+
+/* Two transform lists and two rotations between and on one another (css/transform-mix.c). */
+/* Mixes two transform lists at share into out (room for CSS_TRANSFORMS); returns how many functions it wrote. */
+int css_transform_list_mix(const struct css_transform_op *a, int a_count, const struct css_transform_op *b, int b_count, float share, struct css_calc_holder *holder, struct css_transform_op *out);
+/* Accumulates a transform list onto the one under it into out (room for CSS_TRANSFORMS); returns how many functions it wrote. */
+int css_transform_list_accumulate(const struct css_transform_op *under, int under_count, const struct css_transform_op *value, int value_count, struct css_calc_holder *holder, struct css_transform_op *out);
+/* Mixes two rotations (an axis and an angle in degrees) at share. */
+void css_rotation_mix(const float *a, const float *b, float share, float *out);
+/* Puts one rotation on another: the angles summed about one axis, the product of the two otherwise. */
+void css_rotation_add(const float *under, const float *value, float *out);
+
 /* Basic shapes between two others (css/shape-mix.c). */
 int css_shape_mixable(const struct css_shape *a, const struct css_shape *b, int add);
 int css_shape_mix(struct css_calc_holder *holder, const struct css_shape *a, const struct css_shape *b, float share, int add, struct css_shape *out, struct css_shape_room *room);
@@ -3392,6 +3420,8 @@ struct css_whole {
 void css_whole_init(struct css_whole *whole);
 void css_whole_release(struct css_whole *whole);
 int css_border_image_tidy(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
+/* Writes the gradients of a declared value as they are serialized; *handled is 0 when the value stays as written. */
+int css_gradient_tidy(const struct vm_string *value, struct wb_units *out, int *handled);
 int css_whole_split(const struct vm_string *shorthand, const struct vm_string *value, int plain, struct css_whole *whole, int *found);
 int css_whole_set(struct css_whole *whole, const struct vm_string *longhand, const struct vm_string *value, int *known, int *changed);
 int css_whole_join(const struct css_whole *whole, struct wb_units *out, int *known);

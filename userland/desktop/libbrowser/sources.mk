@@ -217,6 +217,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wgsl/emit-resource.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-sync.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-sample.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-texel.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-binding.c \
 	userland/desktop/libglesv2/glsl/module.c \
 	userland/desktop/libglesv2/glsl/arena.c
@@ -324,6 +325,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/css/transform.c \
 	$(LIBBROWSER_DIR)/css/offset-path.c \
 	$(LIBBROWSER_DIR)/css/shape-mix.c \
+	$(LIBBROWSER_DIR)/css/transform-mix.c \
 	$(LIBBROWSER_DIR)/css/whole.c \
 	$(LIBBROWSER_DIR)/css/motion.c \
 	$(LIBBROWSER_DIR)/css/timing.c \
