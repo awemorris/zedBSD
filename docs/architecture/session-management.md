@@ -187,6 +187,13 @@ Once authenticated, `sessiond` launches the user's desktop environment:
      still finds one or cannot be taken. When none of the runs is confirmed, the
      log says how many processes are left.
    - The input devices are then opened for the greeter.
+   - The longest these waits can take, after the display is released (at most
+     5 seconds), is about 40 seconds: 20 + 3 seconds for the session's end, then
+     17 seconds for three runs of the sweep (6, 4 and 4 seconds, and 1 second
+     each to collect a run that had to be killed). The new greeter shows but has
+     no input all that time, and while the sweep runs `sessiond` answers nothing
+     else. This is reached only when the session hangs; an ordinary end takes
+     well under a second on a machine whose compositor ends quickly.
 6. **Stop** (`service stop greeter`, a shutdown or a reboot: `init` sends
    `SIGTERM` and, 5 seconds later, `SIGKILL`):
    - No more input devices are opened. In a session, the session is sent
