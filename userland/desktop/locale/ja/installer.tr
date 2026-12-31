@@ -528,7 +528,7 @@ msg	Restart and choose the disk in the firmware's boot menu; the firmware's sett
 # userland/desktop/installer/screens.c:2567
 msg	Start the installed system	インストールしたシステムを起動する
 # userland/desktop/installer/screens.c:2570
-msg	Log in as {1} with the PIN or the password you chose.	{1} として、決めた PIN かパスワードでログインします。
+msg	Log in as {1} the way you chose.	{1} として、決めた方法でログインします。
 # userland/desktop/installer/screens.c:2574
 msg	Remove the drive this system started from	このシステムを起動したドライブを外してください
 # userland/desktop/installer/screens.c:2575

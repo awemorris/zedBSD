@@ -528,7 +528,7 @@ msg	Restart and choose the disk in the firmware's boot menu; the firmware's sett
 # userland/desktop/installer/screens.c:2567
 msg	Start the installed system	启动已安装的系统
 # userland/desktop/installer/screens.c:2570
-msg	Log in as {1} with the PIN or the password you chose.	使用您设置的 PIN 或密码以 {1} 登录。
+msg	Log in as {1} the way you chose.	使用您选择的方式以 {1} 登录。
 # userland/desktop/installer/screens.c:2574
 msg	Remove the drive this system started from	请移除启动本系统的驱动器
 # userland/desktop/installer/screens.c:2575

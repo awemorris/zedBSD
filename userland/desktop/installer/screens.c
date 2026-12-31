@@ -2874,7 +2874,7 @@ screen_done(
 	y = screen_card(app, x, y, width, kl_tr("Start the installed system"), words, theme->accent);
 
 	/* The user. */
-	(void)kl_tr_format(words, sizeof(words), kl_tr("Log in as {1} with the PIN or the password you chose."), app->installed_user, (const char *)NULL);
+	(void)kl_tr_format(words, sizeof(words), kl_tr("Log in as {1} the way you chose."), app->installed_user, (const char *)NULL);
 	y = screen_lines(app, x, y + SCREEN_GAP, width, words, SCREEN_TEXT, 0, theme->text, 2);
 
 	/* The drive this system was started from. */

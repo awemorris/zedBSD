@@ -239,8 +239,8 @@ Rules the screens apply (the helper checks them again, section 4.3):
   disk chosen is not removable; this is decided again at each Next of the User
   screen. **Use a PIN Instead**, under the keypad, goes back to the plain PIN.
   After the second typing the installer (not the helper) runs
-  `/usr/sbin/passkey`, writes it `make-line`, the login name, the key's
-  iteration count and the PIN, closes its input and reads one line:
+  `/usr/sbin/passkey`, writes it `make-line`, the login name, the
+  user ID and the PIN, closes its input and reads one line:
   `ok line=LINE` (the account's `tpm` line) or `fail WORD`. While it answers,
   the field and the keypad are faded and Back is closed. On a line the
   Password screen follows. On a failure, or an answer that never comes, the

@@ -528,7 +528,7 @@ msg	Restart and choose the disk in the firmware's boot menu; the firmware's sett
 # userland/desktop/installer/screens.c:2567
 msg	Start the installed system	Installiertes System starten
 # userland/desktop/installer/screens.c:2570
-msg	Log in as {1} with the PIN or the password you chose.	Melden Sie sich als {1} mit der gewählten PIN oder dem Passwort an.
+msg	Log in as {1} the way you chose.	Melden Sie sich als {1} auf die gewählte Weise an.
 # userland/desktop/installer/screens.c:2574
 msg	Remove the drive this system started from	Entfernen Sie das Startmedium
 # userland/desktop/installer/screens.c:2575

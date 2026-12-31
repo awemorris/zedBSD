@@ -528,7 +528,7 @@ msg	Restart and choose the disk in the firmware's boot menu; the firmware's sett
 # userland/desktop/installer/screens.c:2567
 msg	Start the installed system	Démarrer le système installé
 # userland/desktop/installer/screens.c:2570
-msg	Log in as {1} with the PIN or the password you chose.	Connectez-vous en tant que {1} avec le PIN ou le mot de passe choisi.
+msg	Log in as {1} the way you chose.	Connectez-vous en tant que {1} de la manière choisie.
 # userland/desktop/installer/screens.c:2574
 msg	Remove the drive this system started from	Retirez le support sur lequel ce système a démarré
 # userland/desktop/installer/screens.c:2575
