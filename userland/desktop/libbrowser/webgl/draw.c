@@ -48,6 +48,7 @@ struct draw_call {
 };
 
 static void draw_submit(struct webgl_context *context, const struct draw_call *call);
+static int draw_check_blend(struct webgl_context *context, const struct draw_call *call);
 static int draw_check_call(struct webgl_context *context, const struct draw_call *call);
 static int draw_check_indices(struct webgl_context *context, const struct draw_call *call);
 static int draw_check_arrays(struct webgl_context *context, const struct draw_call *call);
@@ -200,6 +201,11 @@ draw_submit(
 	if (!passed)
 		return;
 
+	/* Blending only into what it may blend into. */
+	passed = draw_check_blend(context, call);
+	if (!passed)
+		return;
+
 	/* A program that can draw. */
 	inputs = webgl_program_inputs(context);
 	if (inputs == NULL) {
@@ -252,6 +258,32 @@ draw_submit(
 	cost = draw_cost(context, call, inputs, largest);
 	work = draw_work(context, call);
 	webgl_context_spend(context, cost, work);
+}
+
+/*
+ * Whether a draw that blends may, which into 32-bit floats needs
+ * EXT_float_blend (half floats take it always); else records the error.
+ */
+static int
+draw_check_blend(
+	struct webgl_context *context,
+	const struct draw_call *call)
+{
+	GLenum type;
+
+	/* A draw without blending, or with the extension, may. */
+	if (!context->state.blend || context->float_blend)
+		return 1;
+
+	/* What is drawn into decides. */
+	type = webgl_framebuffer_colour_type(context);
+	if (type == GL_FLOAT) {
+		webgl_error(context, call->function, GL_INVALID_OPERATION, "blending into floats needs EXT_float_blend");
+		return 0;
+	}
+
+	/* Succeeded: it may. */
+	return 1;
 }
 
 /* Whether the mode, the numbers and the indices of a call are ones there are; else records the error. */
