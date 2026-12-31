@@ -559,6 +559,14 @@ struct fm_cloud_place {
 /* How many servers the sidebar shows, as many as may be registered. */
 #define FM_SERVER_PLACES	32
 
+/* What the user asks of a server's row. */
+enum fm_server_act {
+	FM_SERVER_OPEN,			/* its folder, after connecting when it is not mounted */
+	FM_SERVER_CONNECT,
+	FM_SERVER_DISCONNECT,
+	FM_SERVER_SETTINGS		/* the window of Remote Files */
+};
+
 /*
  * One server of Remote Files as its daemon tells it: its registration, its
  * name, where it is or is to be mounted, how its connection is, and what its
@@ -1092,6 +1100,9 @@ enum fm_action {
 	FM_ACTION_CLOUD_DOWNLOAD,
 	FM_ACTION_CLOUD_FREE,
 	FM_ACTION_CLOUD_DETAILS,
+	FM_ACTION_SERVER_CONNECT,
+	FM_ACTION_SERVER_DISCONNECT,
+	FM_ACTION_SERVER_SETTINGS,
 	FM_ACTION_SET_WALLPAPER,
 	FM_ACTION_EXTRACT,
 	FM_ACTION_COLUMN_FIRST = 100,
@@ -1756,6 +1767,8 @@ struct fm_app {
 	int (*cloud_trash)(struct fm_app *app, char *const *paths, size_t count);
 	/* The part that watches the servers of Remote Files (servers.c); NULL without it. */
 	struct fm_servers *servers;
+	/* What is asked of a server's row (enum fm_server_act), by its index in places.servers; NULL without that part. */
+	void (*server_act)(struct fm_app *app, int index, unsigned act);
 };
 
 /*
