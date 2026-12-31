@@ -3719,15 +3719,16 @@ sampler_variables(
 	const char *name,
 	uint32_t *binding)
 {
-	const uint32_t *made;
 	char text[256];
 	unsigned found;
 	unsigned opcode;
 	unsigned length;
+	unsigned used;
 	uint32_t target;
 	size_t bytes;
 	size_t at;
-	size_t decoration;
+	size_t other;
+	int variable;
 
 	/* Each OpName of the name, whose target is a UniformConstant variable. */
 	found = 0U;
@@ -3747,22 +3748,26 @@ sampler_variables(
 		if (strcmp(text, name) != 0)
 			continue;
 
-		/* A variable of the storage class of samplers. */
+		/* A variable of the storage class of samplers (0), and its binding. */
 		target = words[at + 1U];
-		made = definition(words, count, target);
-		if (made == NULL || (made[0] & 0xffffU) != OP_VARIABLE || made[3] != 0U)
-			continue;
-		found++;
-
-		/* Its binding. */
-		for (decoration = 5U; decoration < count; decoration += words[decoration] >> 16) {
-			if ((words[decoration] >> 16) == 0U)
+		variable = 0;
+		used = 0U;
+		for (other = 5U; other < count; other += words[other] >> 16) {
+			if ((words[other] >> 16) == 0U)
 				break;
-			if ((words[decoration] & 0xffffU) != OP_DECORATE || words[decoration + 1U] != target)
-				continue;
-			if (words[decoration + 2U] == DECORATION_BINDING && found == 1U)
-				*binding = words[decoration + 3U];
+			opcode = words[other] & 0xffffU;
+			if (opcode == OP_VARIABLE && words[other + 2U] == target && words[other + 3U] == 0U)
+				variable = 1;
+			if (opcode == OP_DECORATE && words[other + 1U] == target && words[other + 2U] == DECORATION_BINDING)
+				used = words[other + 3U];
 		}
+
+		/* One found. */
+		if (!variable)
+			continue;
+		if (found == 0U)
+			*binding = used;
+		found++;
 	}
 
 	/* Succeeded: how many there are. */
@@ -3794,6 +3799,8 @@ check_struct_case(
 	unsigned variables;
 	unsigned looked;
 	unsigned wanted;
+	uint32_t other;
+	unsigned others;
 	int linked;
 
 	/* Compiled and linked. */
@@ -3833,6 +3840,13 @@ check_struct_case(
 			variables = sampler_variables(words, count, name, &binding);
 			snprintf(label, sizeof(label), "struct sampler: %s: %s %s", form->name, wanted == 0U ? "one" : "no", name);
 			report(label, variables == (wanted == 0U ? 1U : 0U), NULL);
+
+			/* The other stage's variable of the name has the same binding. */
+			others = sampler_variables(program.code[1U - form->stage], program.words[1U - form->stage], name, &other);
+			if (others != 0U && variables != 0U) {
+				snprintf(label, sizeof(label), "struct sampler: %s: %s bound alike in both stages", form->name, name);
+				report(label, others == 1U && other == binding, NULL);
+			}
 			list += length;
 			while (*list == ' ')
 				list++;

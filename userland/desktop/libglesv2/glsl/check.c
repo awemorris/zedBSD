@@ -167,6 +167,7 @@ static const struct glsl_type *check_user_call(struct glsl_shader *shader, struc
 static struct glsl_function *check_overload(struct glsl_shader *shader, struct glsl_function *functions, const struct glsl_type **types, unsigned count, int convert, int *ambiguous);
 static const struct glsl_type *check_builtin_call(struct glsl_shader *shader, struct glsl_node *node, const struct glsl_type **types, unsigned count);
 static const struct glsl_type *check_field(struct glsl_shader *shader, struct glsl_node *node);
+static int check_sampler_member(struct glsl_shader *shader, struct glsl_node *node, const struct glsl_type *field_type);
 static int check_swizzle(struct glsl_shader *shader, struct glsl_node *node, const struct glsl_type *type);
 static const struct glsl_type *check_index(struct glsl_shader *shader, struct glsl_node *node);
 static const struct glsl_type *check_length(struct glsl_shader *shader, struct glsl_node *node);
@@ -1746,13 +1747,13 @@ check_struct(
 	struct glsl_node *variable;
 	const struct glsl_type *member_type;
 	const struct glsl_type *field_type;
+	const struct glsl_type *element_type;
 	struct glsl_symbol *symbol;
 	uint64_t values;
 	unsigned count;
 	unsigned index;
 	unsigned other;
 	int differs;
-	int has_sampler;
 	int status;
 
 	/* A definition is resolved once. */
@@ -1785,10 +1786,12 @@ check_struct(
 			if ((variable->flags & GLSL_NODE_ARRAY) != 0U)
 				field_type = check_array(shader, member_type, variable, variable->child[0], variable->line);
 
-			/* Samplers in structs, and initializers, are not supported. */
-			has_sampler = glsl_type_contains_sampler(field_type);
-			if (has_sampler)
-				glsl_error(shader, variable->line, "samplers in structs are not supported");
+			/* Images in structs, and initializers, are not supported. */
+			element_type = field_type;
+			if (element_type->kind == GLSL_KIND_ARRAY)
+				element_type = element_type->element;
+			if (element_type->kind == GLSL_KIND_SAMPLER && element_type->image)
+				glsl_error(shader, variable->line, "images in structs are not supported");
 			if (variable->child[1] != NULL)
 				glsl_error(shader, variable->line, "struct members cannot have initializers");
 
@@ -4763,6 +4766,9 @@ check_field(
 			differs = strcmp(type->fields[index].name, node->name);
 			if (differs == 0) {
 				node->field = index;
+				status = check_sampler_member(shader, node, type->fields[index].type);
+				if (status != 0)
+					return glsl_type_error();
 				return type->fields[index].type;
 			}
 		}
@@ -4784,6 +4790,55 @@ check_field(
 	/* Nothing else has members. */
 	check_type_error(shader, node->line, "%s has no members", type, NULL);
 	return glsl_type_error();
+}
+
+/*
+ * Refuses a struct's sampler (or array of samplers) named through a
+ * computed subscript where the version does not let an array of samplers
+ * take one.  Returns 0, or -1 when refused.
+ */
+static int
+check_sampler_member(
+	struct glsl_shader *shader,
+	struct glsl_node *node,
+	const struct glsl_type *field_type)
+{
+	const struct glsl_type *element;
+	const struct glsl_node *object;
+	unsigned mask;
+	int computed;
+
+	/* Only a sampler or an array of samplers. */
+	element = field_type;
+	if (element->kind == GLSL_KIND_ARRAY)
+		element = element->element;
+	if (element->kind != GLSL_KIND_SAMPLER)
+		return 0;
+
+	/* Whether any subscript on the way to it is computed. */
+	computed = 0;
+	for (object = node->child[0]; object->kind == GLSL_N_FIELD || object->kind == GLSL_N_INDEX; object = object->child[0]) {
+		if (object->kind == GLSL_N_INDEX && object->child[1]->constant == NULL)
+			computed = 1;
+	}
+
+	/* Constant subscripts name one sampler. */
+	if (!computed)
+		return 0;
+
+	/* The versions that refuse a computed index of an array of samplers. */
+	mask = glsl_version_mask(shader);
+	if ((mask & GLSL_IN_DESKTOP_130_UP) != 0U && (mask & GLSL_IN_SHADER5) == 0U) {
+		glsl_error(shader, node->line, "an array of samplers takes a constant index (GLSL 4.00 or GL_ARB_gpu_shader5 takes others)");
+		return -1;
+	}
+	if ((mask & GLSL_IN_ES300) != 0U) {
+		glsl_error(shader, node->line, "an array of samplers takes a constant index in OpenGL ES 3.00 and 3.10");
+		return -1;
+	}
+
+	/* Succeeded: the language lets it pass (the link decides whether it can). */
+	return 0;
 }
 
 /* Reads a swizzle's components (from one of xyzw, rgba, stpq) into the node. */
@@ -4891,11 +4946,12 @@ check_index(
 	 * An array of samplers takes a computed (dynamically uniform) index
 	 * from GLSL 4.00 or GL_ARB_gpu_shader5; desktop 1.30 to 3.30 and
 	 * OpenGL ES 3.00 and 3.10 take only constant ones (OpenGL ES 1.00
-	 * keeps its own loop indices).
+	 * keeps its own loop indices).  An array of structs with samplers is
+	 * judged where one of their samplers is named.
 	 */
 	has_sampler = 0;
-	if (type->kind == GLSL_KIND_ARRAY && node->child[1]->constant == NULL)
-		has_sampler = glsl_type_contains_sampler(type);
+	if (type->kind == GLSL_KIND_ARRAY && node->child[1]->constant == NULL && type->element->kind == GLSL_KIND_SAMPLER)
+		has_sampler = 1;
 	if (has_sampler) {
 		mask = glsl_version_mask(shader);
 		if ((mask & GLSL_IN_DESKTOP_130_UP) != 0U && (mask & GLSL_IN_SHADER5) == 0U) {
