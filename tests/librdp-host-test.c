@@ -209,6 +209,25 @@ static void client_on_text(void *user, const char *text, size_t len);
 static void client_on_request(void *user);
 static void test_clip_client(void);
 static void test_clip_client_without(void);
+struct clip_pair;
+static void clip_pair_open(struct clip_pair *x, uint32_t server_channels, uint32_t client_channels, int offer_on_connected);
+static void clip_pair_pump(struct clip_pair *x);
+static void clip_pair_close(struct clip_pair *x);
+static void pair_on_connected(void *user, uint32_t w, uint32_t h);
+static void pair_on_server_ready(void *user);
+static void pair_on_server_offer(void *user, int has_text);
+static void pair_on_server_text(void *user, const char *text, size_t len);
+static void pair_on_server_request(void *user);
+static void pair_on_client_ready(void *user);
+static void pair_on_client_offer(void *user, int has_text);
+static void pair_on_client_text(void *user, const char *text, size_t len);
+static void pair_on_client_request(void *user);
+static void test_server_clip_both_ways(void);
+static void test_server_clip_early_offer(void);
+static void test_server_clip_bytes(void);
+static void test_server_clip_names(void);
+static void server_feed_mcs(struct rdp_server *s, const struct rdp_buf *mcs);
+static void test_server_clip_join_order(void);
 struct snd_record;
 struct snd_offer;
 static void scripted_connect_channels(struct scripted *x, const struct rdp_callbacks *ccb, uint32_t channels);
@@ -313,6 +332,13 @@ main(
 	/* Tests the clipboard's channel through the client, and doing without it. */
 	test_clip_client();
 	test_clip_client_without();
+
+	/* Tests the server's side of the clipboard, against the library's client. */
+	test_server_clip_both_ways();
+	test_server_clip_early_offer();
+	test_server_clip_bytes();
+	test_server_clip_names();
+	test_server_clip_join_order();
 
 	/* Tests the sound's messages and states, and its channel through the client. */
 	test_snd_examples();
@@ -5920,4 +5946,446 @@ unexpected_audio_format(
 	UNUSED_PARAMETER(rate);
 	UNUSED_PARAMETER(channels);
 	assert(0);
+}
+
+/*
+ * One client and one server joined in memory, with what their clipboard
+ * callbacks saw.  The loopback peers carry their user pointer to the callbacks.
+ */
+struct clip_side {
+	int ready;
+	int offers;
+	int has_text;
+	int texts;
+	int no_text;
+	int requests;
+	char text[128];
+};
+
+struct clip_pair {
+	struct loopback_peer cp;
+	struct loopback_peer sp;
+	struct rdp_client *c;
+	struct rdp_server *s;
+	struct clip_side client;
+	struct clip_side server;
+	struct rdp_buf server_sent;	/* Everything the server sent. */
+	int offer_on_connected;		/* The server offers text as soon as it is connected. */
+};
+
+/* The pair under test, which the callbacks write; the peers' user pointers carry the transport. */
+static struct clip_pair *pair_now;
+
+/* Connects the pair and pumps it to the end. */
+static void
+clip_pair_open(
+	struct clip_pair *x,
+	uint32_t server_channels,
+	uint32_t client_channels,
+	int offer_on_connected)
+{
+	struct rdp_callbacks ccb;
+	struct rdp_callbacks scb;
+	struct rdp_server_config scfg;
+	struct rdp_client_config ccfg;
+
+	memset(x, 0, sizeof(*x));
+	pair_now = x;
+	x->offer_on_connected = offer_on_connected;
+	rdp_buf_init(&x->cp.tx);
+	rdp_buf_init(&x->sp.tx);
+	rdp_buf_init(&x->server_sent);
+	memset(&ccb, 0, sizeof(ccb));
+	ccb.send_bytes = peer_send_bytes;
+	ccb.on_clip_ready = pair_on_client_ready;
+	ccb.on_clip_offer = pair_on_client_offer;
+	ccb.on_clip_text = pair_on_client_text;
+	ccb.on_clip_request = pair_on_client_request;
+	memset(&scb, 0, sizeof(scb));
+	scb.send_bytes = peer_send_bytes;
+	scb.on_auth_request = peer_on_auth;
+	scb.on_connected = pair_on_connected;
+	scb.on_clip_ready = pair_on_server_ready;
+	scb.on_clip_offer = pair_on_server_offer;
+	scb.on_clip_text = pair_on_server_text;
+	scb.on_clip_request = pair_on_server_request;
+	memset(&scfg, 0, sizeof(scfg));
+	scfg.channels = server_channels;
+	x->s = rdp_server_create(&scb, &x->sp, &scfg);
+	assert(x->s != NULL);
+	x->sp.srv_handle = x->s;
+	x->c = rdp_client_create(&ccb, &x->cp);
+	assert(x->c != NULL);
+	memset(&ccfg, 0, sizeof(ccfg));
+	ccfg.width = 1280U;
+	ccfg.height = 720U;
+	ccfg.user_name = "awe";
+	ccfg.password = "pass123";
+	ccfg.channels = client_channels;
+	assert(rdp_client_connect(x->c, &ccfg) == RDP_OK);
+	clip_pair_pump(x);
+	assert(rdp_server_tls_established(x->s) == RDP_OK);
+	assert(rdp_client_tls_established(x->c) == RDP_OK);
+	clip_pair_pump(x);
+	assert(rdp_client_is_connected(x->c) == 1);
+	assert(rdp_server_is_connected(x->s) == 1);
+}
+
+/* Carries the bytes both ways until neither side has more. */
+static void
+clip_pair_pump(
+	struct clip_pair *x)
+{
+	struct rdp_buf tmp;
+	int progress;
+
+	rdp_buf_init(&tmp);
+	do {
+		progress = 0;
+		if (x->cp.tx.len > 0U) {
+			rdp_buf_clear(&tmp);
+			assert(rdp_buf_append(&tmp, x->cp.tx.data, x->cp.tx.len) == RDP_OK);
+			rdp_buf_clear(&x->cp.tx);
+			assert(rdp_server_feed(x->s, tmp.data, tmp.len) == RDP_OK);
+			progress = 1;
+		}
+		if (x->sp.tx.len > 0U) {
+			rdp_buf_clear(&tmp);
+			assert(rdp_buf_append(&tmp, x->sp.tx.data, x->sp.tx.len) == RDP_OK);
+			assert(rdp_buf_append(&x->server_sent, x->sp.tx.data, x->sp.tx.len) == RDP_OK);
+			rdp_buf_clear(&x->sp.tx);
+			assert(rdp_client_feed(x->c, tmp.data, tmp.len) == RDP_OK);
+			progress = 1;
+		}
+	} while (progress != 0);
+	rdp_buf_free(&tmp);
+}
+
+/* Destroys the pair. */
+static void
+clip_pair_close(
+	struct clip_pair *x)
+{
+	rdp_client_destroy(x->c);
+	rdp_server_destroy(x->s);
+	rdp_buf_free(&x->cp.tx);
+	rdp_buf_free(&x->sp.tx);
+	rdp_buf_free(&x->server_sent);
+}
+
+/* The server's session is up; some cases offer text at once, before the client listed anything. */
+static void
+pair_on_connected(
+	void *user,
+	uint32_t w,
+	uint32_t h)
+{
+	UNUSED_PARAMETER(user);
+	UNUSED_PARAMETER(w);
+	UNUSED_PARAMETER(h);
+	if (pair_now->offer_on_connected != 0)
+		assert(rdp_server_clip_offer(pair_now->s, 1) == RDP_OK);
+}
+
+static void
+pair_on_server_ready(
+	void *user)
+{
+	UNUSED_PARAMETER(user);
+	pair_now->server.ready++;
+}
+
+static void
+pair_on_server_offer(
+	void *user,
+	int has_text)
+{
+	UNUSED_PARAMETER(user);
+	pair_now->server.offers++;
+	pair_now->server.has_text = has_text;
+}
+
+static void
+pair_on_server_text(
+	void *user,
+	const char *text,
+	size_t len)
+{
+	UNUSED_PARAMETER(user);
+	pair_now->server.texts++;
+	pair_now->server.no_text = 0;
+	pair_now->server.text[0] = '\0';
+	if (text == NULL) {
+		pair_now->server.no_text = 1;
+		return;
+	}
+	assert(len < sizeof(pair_now->server.text));
+	memcpy(pair_now->server.text, text, len + 1U);
+}
+
+static void
+pair_on_server_request(
+	void *user)
+{
+	UNUSED_PARAMETER(user);
+	pair_now->server.requests++;
+}
+
+static void
+pair_on_client_ready(
+	void *user)
+{
+	UNUSED_PARAMETER(user);
+	pair_now->client.ready++;
+}
+
+static void
+pair_on_client_offer(
+	void *user,
+	int has_text)
+{
+	UNUSED_PARAMETER(user);
+	pair_now->client.offers++;
+	pair_now->client.has_text = has_text;
+}
+
+static void
+pair_on_client_text(
+	void *user,
+	const char *text,
+	size_t len)
+{
+	UNUSED_PARAMETER(user);
+	pair_now->client.texts++;
+	pair_now->client.no_text = 0;
+	pair_now->client.text[0] = '\0';
+	if (text == NULL) {
+		pair_now->client.no_text = 1;
+		return;
+	}
+	assert(len < sizeof(pair_now->client.text));
+	memcpy(pair_now->client.text, text, len + 1U);
+}
+
+static void
+pair_on_client_request(
+	void *user)
+{
+	UNUSED_PARAMETER(user);
+	pair_now->client.requests++;
+}
+
+/* Text goes both ways with its line ends, and nothing placed comes back on its own. */
+static void
+test_server_clip_both_ways(
+	void)
+{
+	static const char to_server[] = "\xe3\x81\x82\r\nb";
+	static const char at_server[] = "\xe3\x81\x82\nb";
+	static const char to_client[] = "\xe3\x81\x84\n\xe3\x81\x86";
+	static const uint8_t wire[10] = { 0x44U, 0x30U, 0x0DU, 0x00U, 0x0AU, 0x00U, 0x46U, 0x30U, 0x00U, 0x00U };
+	struct clip_pair x;
+	size_t i;
+	int found;
+
+	/* Both sides are ready once the client listed its (empty) formats. */
+	clip_pair_open(&x, RDP_CHANNEL_CLIPBOARD, RDP_CHANNEL_CLIPBOARD, 0);
+	assert(x.client.ready == 1 && x.server.ready == 1);
+	assert(x.server.offers == 1 && x.server.has_text == 0);
+	assert(x.client.offers == 0);
+
+	/* The client copies: the server asks, and gets the text with LF line ends. */
+	assert(rdp_client_clip_offer(x.c, 1) == RDP_OK);
+	clip_pair_pump(&x);
+	assert(x.server.offers == 2 && x.server.has_text == 1);
+	assert(rdp_server_clip_request(x.s) == RDP_OK);
+	clip_pair_pump(&x);
+	assert(x.client.requests == 1);
+	assert(rdp_client_clip_send(x.c, to_server, sizeof(to_server) - 1U) == RDP_OK);
+	clip_pair_pump(&x);
+	assert(x.server.texts == 1 && strcmp(x.server.text, at_server) == 0);
+
+	/* What the server took is not announced back to the client. */
+	assert(x.client.offers == 0);
+
+	/* The server copies: the client asks, and the wire has CR LF. */
+	assert(rdp_server_clip_offer(x.s, 1) == RDP_OK);
+	clip_pair_pump(&x);
+	assert(x.client.offers == 1 && x.client.has_text == 1);
+	assert(rdp_client_clip_request(x.c) == RDP_OK);
+	clip_pair_pump(&x);
+	assert(x.server.requests == 1);
+	rdp_buf_clear(&x.server_sent);
+	assert(rdp_server_clip_send(x.s, to_client, sizeof(to_client) - 1U) == RDP_OK);
+	clip_pair_pump(&x);
+	found = 0;
+	for (i = 0U; i + sizeof(wire) <= x.server_sent.len; i++) {
+		if (memcmp(x.server_sent.data + i, wire, sizeof(wire)) == 0)
+			found = 1;
+	}
+	assert(found == 1);
+	assert(x.client.texts == 1 && strcmp(x.client.text, to_client) == 0);
+
+	/* A request the server cannot answer is refused, and the session stays. */
+	assert(rdp_client_clip_request(x.c) == RDP_OK);
+	clip_pair_pump(&x);
+	assert(rdp_server_clip_send(x.s, NULL, 0U) == RDP_OK);
+	clip_pair_pump(&x);
+	assert(x.client.texts == 2 && x.client.no_text == 1);
+	assert(rdp_server_is_connected(x.s) == 1);
+	clip_pair_close(&x);
+}
+
+/* A server that holds text before the client listed lists it once it did. */
+static void
+test_server_clip_early_offer(
+	void)
+{
+	struct clip_pair x;
+
+	clip_pair_open(&x, RDP_CHANNEL_CLIPBOARD, RDP_CHANNEL_CLIPBOARD, 1);
+	assert(x.client.offers == 1 && x.client.has_text == 1);
+	clip_pair_close(&x);
+}
+
+/* A client that asks for no clipboard gets the same bytes, and a server that serves none says nothing. */
+static void
+test_server_clip_bytes(
+	void)
+{
+	struct clip_pair with;
+	struct clip_pair without;
+
+	clip_pair_open(&without, 0U, 0U, 1);
+	clip_pair_open(&with, RDP_CHANNEL_CLIPBOARD, 0U, 1);
+	assert(with.server_sent.len == without.server_sent.len);
+	assert(memcmp(with.server_sent.data, without.server_sent.data, with.server_sent.len) == 0);
+	assert(with.server.ready == 0);
+
+	/* The server's calls do nothing without a channel. */
+	pair_now = &with;
+	assert(rdp_server_clip_request(with.s) == RDP_OK);
+	assert(rdp_server_clip_send(with.s, "x", 1U) == RDP_OK);
+	assert(with.sp.tx.len == 0U);
+	clip_pair_close(&with);
+	clip_pair_close(&without);
+}
+
+/* The clipboard's channel name is found in capitals too. */
+static void
+test_server_clip_names(
+	void)
+{
+	struct rdp_mcs_connect_info info;
+	struct rdp_buf out;
+	size_t i;
+	int patched;
+
+	/* As the client names it. */
+	rdp_buf_init(&out);
+	assert(rdp_mcs_encode_connect_initial(&out, 1280U, 720U, RDP_VC_DRDYNVC | RDP_VC_CLIPRDR, RDP_NEG_PROTO_SSL, 0U) == RDP_OK);
+	assert(rdp_mcs_decode_connect_initial(out.data, out.len, &info) == RDP_OK);
+	assert(info.has_cliprdr == 1 && info.cliprdr_channel == 1005U);
+	assert(info.has_drdynvc == 1 && info.drdynvc_channel == 1004U);
+
+	/* In capitals. */
+	patched = 0;
+	for (i = 0U; i + 8U <= out.len; i++) {
+		if (memcmp(out.data + i, "cliprdr", 8U) == 0) {
+			memcpy(out.data + i, "CLIPRDR", 8U);
+			patched = 1;
+		}
+	}
+	assert(patched == 1);
+	assert(rdp_mcs_decode_connect_initial(out.data, out.len, &info) == RDP_OK);
+	assert(info.has_cliprdr == 1 && info.cliprdr_channel == 1005U);
+
+	/* Another name is not the clipboard's. */
+	for (i = 0U; i + 8U <= out.len; i++) {
+		if (memcmp(out.data + i, "CLIPRDR", 8U) == 0)
+			memcpy(out.data + i, "cliprdx", 8U);
+	}
+	assert(rdp_mcs_decode_connect_initial(out.data, out.len, &info) == RDP_OK);
+	assert(info.has_cliprdr == 0);
+	rdp_buf_free(&out);
+}
+
+/* Feeds one MCS PDU to the server inside its X.224 framing. */
+static void
+server_feed_mcs(
+	struct rdp_server *s,
+	const struct rdp_buf *mcs)
+{
+	struct rdp_buf tpkt;
+
+	rdp_buf_init(&tpkt);
+	assert(rdp_x224_encode_dt(&tpkt, mcs->data, mcs->len) == RDP_OK);
+	assert(rdp_server_feed(s, tpkt.data, tpkt.len) == RDP_OK);
+	rdp_buf_free(&tpkt);
+}
+
+/* A client that joins drdynvc before the clipboard is answered for both, and its logon is taken. */
+static void
+test_server_clip_join_order(
+	void)
+{
+	struct loopback_peer sp;
+	struct rdp_callbacks scb;
+	struct rdp_server_config scfg;
+	struct rdp_client_config ccfg;
+	struct rdp_server *s;
+	struct rdp_buf buf;
+	static const uint16_t joins[4] = { RDP_MCS_IO_CHANNEL, 1002U, 1004U, 1005U };
+	size_t i;
+
+	memset(&sp, 0, sizeof(sp));
+	rdp_buf_init(&sp.tx);
+	memset(&scb, 0, sizeof(scb));
+	scb.send_bytes = peer_send_bytes;
+	memset(&scfg, 0, sizeof(scfg));
+	scfg.channels = RDP_CHANNEL_CLIPBOARD;
+	s = rdp_server_create(&scb, &sp, &scfg);
+	assert(s != NULL);
+	rdp_buf_init(&buf);
+	assert(rdp_x224_encode_cr(&buf, RDP_NEG_PROTO_SSL) == RDP_OK);
+	assert(rdp_server_feed(s, buf.data, buf.len) == RDP_OK);
+	assert(rdp_server_tls_established(s) == RDP_OK);
+	rdp_buf_clear(&buf);
+	assert(rdp_mcs_encode_connect_initial(&buf, 1280U, 720U, RDP_VC_DRDYNVC | RDP_VC_CLIPRDR, RDP_NEG_PROTO_SSL, 0U) == RDP_OK);
+	server_feed_mcs(s, &buf);
+	rdp_buf_clear(&buf);
+	assert(rdp_mcs_encode_erect_domain(&buf) == RDP_OK);
+	server_feed_mcs(s, &buf);
+	rdp_buf_clear(&buf);
+	assert(rdp_mcs_encode_attach_user_req(&buf) == RDP_OK);
+	server_feed_mcs(s, &buf);
+
+	/* Every join is confirmed, the clipboard's after drdynvc's. */
+	for (i = 0U; i < 4U; i++) {
+		rdp_buf_clear(&sp.tx);
+		rdp_buf_clear(&buf);
+		assert(rdp_mcs_encode_channel_join_req(&buf, 1002U, joins[i]) == RDP_OK);
+		server_feed_mcs(s, &buf);
+		assert(sp.tx.len > 0U);
+	}
+
+	/* The logon follows and the license goes out. */
+	rdp_buf_clear(&sp.tx);
+	memset(&ccfg, 0, sizeof(ccfg));
+	ccfg.user_name = "awe";
+	ccfg.password = "pass123";
+	rdp_buf_clear(&buf);
+	{
+		struct rdp_buf info;
+
+		rdp_buf_init(&info);
+		assert(rdp_sec_encode_info_pkt(&info, &ccfg) == RDP_OK);
+		assert(rdp_mcs_encode_send_data_req(&buf, 1002U, RDP_MCS_IO_CHANNEL, info.data, info.len) == RDP_OK);
+		rdp_buf_free(&info);
+	}
+	server_feed_mcs(s, &buf);
+	assert(sp.tx.len > 0U);
+	rdp_server_destroy(s);
+	rdp_buf_free(&buf);
+	rdp_buf_free(&sp.tx);
 }

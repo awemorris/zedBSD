@@ -1,13 +1,14 @@
 #!/bin/sh
 # Checks that the machine code of WebAssembly's functions gives what the
-# interpreter gives on random modules of integers, globals, memory, calls and
-# control (tests/wasm-jit-modules.py, run by tests/wasm-jit-run.c): the run with
+# interpreter gives on random modules of integers, floating-point numbers,
+# globals, memory, calls and control (tests/wasm-jit-modules.py, run by tests/wasm-jit-run.c): the run with
 # BROWSER_JIT_WASM=0 is compared byte for byte with the runs under four
 # settings (every unit compiled at its first call; the same with instructions
 # left to the step and entries refused; units compiled while their loops run; a
 # small code memory that is flushed again and again).  Each setting passes when
 # the lines are the interpreter's and at least 8 more units a module were given
-# machine code than in the interpreter's run.  SEED (1) is the first seed and
+# machine code than in the interpreter's run; the small code memory must also
+# have been flushed.  SEED (1) is the first seed and
 # COUNT (300) the number of modules.
 # Last line: browser-wasm-jit-random-host-test: PASS or FAIL.
 #   sh tests/browser-wasm-jit-random-host-test.sh [WORK_DIR]
@@ -55,14 +56,15 @@ settings() {
 	eager) echo "BROWSER_JIT_EAGER=1" ;;
 	stress) echo "BROWSER_JIT_EAGER=1 BROWSER_JIT_STRESS_EXIT=7" ;;
 	warm) echo "BROWSER_JIT_BASELINE=2 BROWSER_JIT_LOOP_WEIGHT=1" ;;
-	flush) echo "BROWSER_JIT_EAGER=1 BROWSER_JIT_CODE_MAX=256K BROWSER_JIT_FLUSH_GAP_MS=1" ;;
+	flush) echo "BROWSER_JIT_EAGER=1 BROWSER_JIT_CODE_MAX=256K BROWSER_JIT_FLUSH_GAP_MS=1 BROWSER_JIT_WASM_SHARE=100" ;;
 	esac
 }
 on="BROWSER_JIT=1 BROWSER_JIT_WASM=1 BROWSER_JIT_SEAL_BYTES=0"
 
-# The count of a kind ("units" or "enters") the runner wrote.
+# The count of a kind ("units", "enters" or "flushes") the runner wrote.
 written() {
-	awk -v kind="$2" '$1 == "units" { if (kind == "units") print $2; else print $4 }' "$1" | tail -1
+	awk -v kind="$2" '$1 == "units" { if (kind == "units") print $2; else if (kind == "enters") print $4; else print $6 }' \
+	    "$1" | tail -1
 }
 
 # The interpreter's run, which the others are compared with.
@@ -80,7 +82,8 @@ for setting in eager stress warm flush; do
 	env $on $(settings $setting) timeout 900 "$out/run" "$out/modules.txt" >"$out/$setting.txt" 2>"$out/$setting.log"
 	status=$?
 	units=$(written "$out/$setting.log" units)
-	echo "$setting: units ${units:-none} enters $(written "$out/$setting.log" enters)"
+	flushes=$(written "$out/$setting.log" flushes)
+	echo "$setting: units ${units:-none} enters $(written "$out/$setting.log" enters) flushes ${flushes:-none}"
 	if [ "$status" -ne 0 ]; then
 		echo "$setting: the run ended with $status (see $out/$setting.txt and $out/$setting.log)"
 		failed=1
@@ -92,6 +95,10 @@ for setting in eager stress warm flush; do
 	fi
 	if [ "${units:-0}" -lt $((base_units + count * 8)) ]; then
 		echo "$setting: too few units were given machine code"
+		failed=1
+	fi
+	if [ "$setting" = flush ] && [ "${flushes:-0}" -eq 0 ]; then
+		echo "$setting: the code memory was never flushed"
 		failed=1
 	fi
 done

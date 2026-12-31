@@ -34,6 +34,10 @@
 #define THREAD_ROUNDS		50U
 #define CYCLES			200U
 
+/* The draws, each over a drawing buffer of this side, that still run when a wait for them is said to have run out. */
+#define LONG_DRAWS		200U
+#define LONG_SIDE		1024U
+
 /* The device that stands for the page's renderer: it reads each presented image back into a buffer. */
 struct reader {
 	VkInstance instance;
@@ -76,6 +80,9 @@ static const char *const fill_fragment =
 /* The checks that failed. */
 static unsigned failures;
 
+/* Nonzero makes the next wait for a fence say at once that its time ran out (vkWaitForFences below). */
+static int wait_expires;
+
 static void check(int passed, const char *name);
 static int reader_open(struct reader *reader);
 static void reader_close(struct reader *reader);
@@ -112,6 +119,7 @@ static void test_resize(struct gpu_share *share, struct reader *reader);
 static unsigned count_descriptors(void);
 static void test_cycles(struct gpu_share *share);
 static void test_lost(struct gpu_share *share, struct reader *reader);
+static void test_expired(struct gpu_share *share, struct reader *reader);
 
 /* Runs the checks and prints the count of those that failed. */
 int
@@ -149,6 +157,7 @@ main(
 	test_resize(share, &reader);
 	test_cycles(share);
 	test_lost(share, &reader);
+	test_expired(share, &reader);
 
 	/* The end. */
 	gpu_share_close(share);
@@ -159,6 +168,32 @@ main(
 
 	/* Succeeded: all held. */
 	return 0;
+}
+
+/*
+ * Takes the place of the Vulkan library's for the libraries under test: a
+ * wait fails with its time run out when the test asks, while the device
+ * still runs what was submitted.
+ */
+VKAPI_ATTR VkResult VKAPI_CALL
+vkWaitForFences(
+	VkDevice device,
+	uint32_t count,
+	const VkFence *fences,
+	VkBool32 all,
+	uint64_t timeout)
+{
+	PFN_vkWaitForFences wait;
+
+	/* The one wait asked for. */
+	if (wait_expires) {
+		wait_expires = 0;
+		return VK_TIMEOUT;
+	}
+
+	/* The library's own. */
+	wait = (PFN_vkWaitForFences)vkGetDeviceProcAddr(device, "vkWaitForFences");
+	return wait(device, count, fences, all, timeout);
 }
 
 /* Counts a check that failed and names it. */
@@ -1740,4 +1775,93 @@ test_lost(
 		context_end(again, context);
 	}
 	check(right, "a session opened afterwards draws");
+}
+
+/* A submission that does not end in time loses the context: nothing it still uses is recorded into or freed. */
+static void
+test_expired(
+	struct gpu_share *share,
+	struct reader *reader)
+{
+	struct webgl_session *session;
+	struct webgl_context *context;
+	struct webgl_attributes wanted;
+	struct paint_shared_image *image;
+	unsigned char pixel[4];
+	unsigned char *picture;
+	GLuint program;
+	GLenum reported;
+	unsigned index;
+	int error;
+	int lost;
+	int right;
+
+	attributes_all(&wanted);
+	error = context_new(share, &wanted, LONG_SIDE, LONG_SIDE, &session, &context);
+	if (error != 0) {
+		check(0, "a context to draw long with");
+		return;
+	}
+
+	/* A long recording, whose reading back runs out of time. */
+	program = fill_program();
+	for (index = 0U; index < LONG_DRAWS; index++)
+		fill_draw(program, 1.0f, 0.0f, 0.0f, 1.0f);
+	webgl_context_drawn(context);
+	memset(pixel, 7, sizeof(pixel));
+	wait_expires = 1;
+	webgl_read_pixels(context, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel, sizeof(pixel), GL_UNSIGNED_BYTE);
+	check(!wait_expires && pixel[0] == 7U, "a reading whose wait runs out reads nothing");
+	lost = webgl_context_lost(context);
+	check(lost, "the context is lost as soon as the reading returns");
+	reported = webgl_get_error(context);
+	check(reported == WEBGL_CONTEXT_LOST_WEBGL, "and getError tells of the loss, not of a want of memory");
+
+	/* The page goes on: draws and readings, then the picture, which is refused. */
+	for (index = 0U; index < 3U; index++) {
+		error = webgl_context_begin(context);
+		if (error != 0)
+			break;
+		fill_draw(program, 0.0f, 1.0f, 0.0f, 1.0f);
+		webgl_context_drawn(context);
+		webgl_read_pixels(context, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel, sizeof(pixel), GL_UNSIGNED_BYTE);
+	}
+	error = webgl_context_present(context, &image);
+	lost = webgl_context_lost(context);
+	check(error == EIO && image == NULL && lost, "the next picture is EIO and the context lost");
+	context_end(session, context);
+
+	/* The same of the browser's own reading of the whole picture. */
+	error = context_new(share, &wanted, LONG_SIDE, LONG_SIDE, &session, &context);
+	picture = malloc((size_t)LONG_SIDE * LONG_SIDE * 4U);
+	if (error == 0 && picture != NULL) {
+		program = fill_program();
+		fill_draw(program, 1.0f, 0.0f, 0.0f, 1.0f);
+		webgl_context_drawn(context);
+		wait_expires = 1;
+		error = webgl_read_picture(context, picture, (size_t)LONG_SIDE * LONG_SIDE * 4U);
+		lost = webgl_context_lost(context);
+		check(error == EIO && lost, "a picture whose wait runs out is EIO and the context lost");
+		context_end(session, context);
+	} else {
+		check(0, "a context whose picture is read");
+	}
+	free(picture);
+
+	/* A new session, whose device is made anew, draws. */
+	error = context_new(share, &wanted, 16U, 16U, &session, &context);
+	right = 0;
+	if (error == 0) {
+		program = fill_program();
+		error = frame(context, program, 0.0f, 0.0f, 1.0f, 1.0f, &image);
+		if (error == 0) {
+			error = reader_picture(reader, image);
+			if (error == 0)
+				right = reader_is(reader, 8U, 8U, 0, 0, 255, 255);
+			paint_shared_image_drop(image);
+		}
+		glDeleteProgram(program);
+		context_end(session, context);
+	}
+	check(right, "a session opened after the loss draws");
 }

@@ -10,8 +10,8 @@
  * reader (mp4.c) and the push parser of fragmented MP4 (fragments.c)
  * share: a box's header and its children inside a buffer, a track's media
  * header and first sample entry (the codec, the picture's size or the
- * sound's format, and the codec's configuration), a track's ID, a track
- * extends box's defaults, and the fields of a track fragment's header,
+ * sound's format, and the codec's configuration), a track's ID and turn, a
+ * track extends box's defaults, and the fields of a track fragment's header,
  * decode time and runs.
  *
  * Every function reads only within the bytes it is given, whatever they
@@ -220,6 +220,17 @@ int mf_mp4_sample_entry(const struct mf_box *stbl, struct media_track *info);
  * Spec: ISO/IEC 14496-12:2015, 8.3.2.
  */
 int mf_mp4_track_id(const struct mf_box *trak, uint32_t *id);
+
+/*
+ * Reads how a track's picture is turned from its header's matrix (tkhd,
+ * versions 0 and 1): 0 to 3 quarter turns clockwise.  Only the matrices of
+ * exactly these turns count, whatever their translation; any other matrix, a
+ * missing header, one too short or of another version gives 0.
+ *
+ * Spec: ISO/IEC 14496-12:2015, 8.3.2 (tkhd), 6.2.2 (the matrix).
+ * Untrusted input: reads only within the box.
+ */
+unsigned mf_mp4_track_turn(const struct mf_box *trak);
 
 /*
  * Reads a track's edit list (its edts and elst; ISO/IEC 14496-12:2015

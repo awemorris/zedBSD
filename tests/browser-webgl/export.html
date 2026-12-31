@@ -354,6 +354,9 @@ function presented() {
     ['cleared opaque', webgl(4, 4, { alpha: false }), reference(4, 4, [0, 0, 0, 255])],
     ['preserved', webgl(4, 4, { preserveDrawingBuffer: true }), reference(4, 4, [255, 0, 0, 255])]
   ];
+  // Only a canvas of the document is composited, which is what clears a buffer that is not preserved.
+  made.forEach(function (entry) { document.body.appendChild(entry[1].canvas); });
+  made.push(['outside the document', webgl(4, 4), reference(4, 4, [255, 0, 0, 255])]);
   made.forEach(function (entry) { paint(entry[1], 1, 0, 0, 1); });
   group = 'present';
   made.forEach(function (entry) {

@@ -8,8 +8,10 @@ is read by the boot loader.
 It names the kernel to load and gives the boot parameters that the loader
 hands on to the kernel.
 .PP
-It is kept in the top directory of the boot volume, the FAT volume that
-holds the kernel.
+It is kept in the top directory of a FAT volume, the boot volume.
+The kernel may be on that volume or, with the x86_64 UEFI loader, on the root
+partition
+.RB ( kernel=rootpart: ).
 On a running system the boot volume is seen at
 .IR /boot/boot0 .
 On PC-98 the file is named
@@ -41,7 +43,10 @@ Every other line is
 .IB name = value
 with neither part empty, split at the first
 .BR = .
-When one line is wrong, the boot stops.
+When one line is wrong, the whole file is refused.
+The x86_64 UEFI loader then uses the settings before it
+.RI ( zedbsd.bak ),
+and shows its failure screen when there are none; the other loaders stop.
 .PP
 .TP
 .BI kernel= path
@@ -50,7 +55,9 @@ The kernel file, as a path from the top of the boot volume.
 A leading
 .B /
 is removed.
-The path holds at most 255 bytes and no colon, and does not begin with
+The path holds at most 255 bytes and no colon (apart from the
+.B rootpart:
+prefix described below), and does not begin with
 .BR dev/ ,
 .BR UUID= ,
 .BR LABEL= ,
@@ -66,7 +73,7 @@ When the file has no
 .B boot0=
 line, the loader puts
 .BI boot0=UUID= XXXX\-XXXX
-first, naming by its serial number the FAT volume the loader started from.
+first, naming by its serial number the FAT volume the file was read from.
 .PP
 For
 .BR overlay\-root= ,
@@ -81,7 +88,7 @@ selector such as
 is prefixed by the loader with
 .BR boot0: .
 .PP
-With UEFI only,
+With the x86_64 UEFI loader only,
 .BI kernel=rootpart: path
 and
 .BI logo=rootpart: path
@@ -91,6 +98,69 @@ The file must then hold exactly one line
 that selects the partition.
 .BI logo= path
 names the picture shown while booting.
+.SS Lines read by the x86_64 UEFI loader
+The x86_64 UEFI loader acts on these lines; other loaders do not.
+They stay in the boot parameters, where the kernel skips the names it does
+not know.
+.TP
+.BI video= WxH
+The screen mode the loader sets.
+The mode must exist; when it does not, the loader shows its failure screen.
+Without this line the loader asks for the size of the monitor.
+.TP
+.B logo=firmware
+Keeps the picture the firmware left on the screen as the logo; no file is
+read.
+.TP
+.BI kernel_phys= "auto|link|0xaddress"
+Where the kernel image is placed in physical memory.
+.B auto
+(the default) takes the address it was linked for when that is free, and
+otherwise the lowest free run below 1\ GiB that is aligned to 2\ MiB;
+.B link
+takes the linked address or fails; a hexadecimal address, aligned to 2\ MiB,
+takes that address or fails.
+.TP
+.B uefi\-runtime=off
+Leaves the firmware's runtime services where they are.
+The kernel then starts without UEFI variables.
+This is for a firmware that stops the machine when the services are moved.
+.PP
+Lines whose names start with
+.B menu.
+are for the loader alone: the x86_64 UEFI loader takes them out before the
+kernel gets the parameters.
+.TP
+.BI menu.wait= seconds
+How long the first screen waits for a key before the system starts, 0 to 30
+seconds; 1 when the line is absent.
+With 0 there is no first screen, and the boot menu opens only when a key is
+typed while the loader runs.
+.TP
+.BI menu.option= name = value
+An option offered in the boot menu.
+The line may be given more than once.
+.TP
+.BR menu.kernel= ", " menu.logo= ", " menu.rootpart= ", " menu.swap0= " to " menu.swap3=
+Lines of the usual settings that the boot menu sets aside while a system
+image is booted.
+The menu writes them; they are not meant to be written by hand.
+.SS Saved and one\-time settings
+The x86_64 UEFI loader keeps more than one set of settings in the boot
+volume.
+When the boot menu saves, it writes
+.I zedtry.cfg
+and starts it once;
+.BR bootconfirm (8)
+makes it the new
+.I zedbsd.cfg
+when the system reaches the login, and keeps the file of before as
+.IR zedbsd.bak .
+A file
+.I zedonce.cfg
+is used for one start and deleted as it is read.
+How the loader chooses among these files is described in
+.BR boot (7).
 .SS Boot parameters
 The kernel knows the following names.
 A name given twice is an error.
@@ -132,10 +202,26 @@ A word the kernel checks and keeps for the graphical login and for
 .BR init (8),
 which uses it to order the services.
 .TP
+.BI kmsg.debug= name[,name...]
+Which diagnostic records of the drivers and the kernel are drawn on the
+console:
+.BR i915 ,
+.BR xe ,
+.BR nvrtx ,
+.BR amdrdna ,
+.BR boot ,
+.BR hal ,
+.BR ucsi ,
+.B gpu
+(the four graphics drivers),
+.B all
+or
+.BR off .
+All records are in the message buffer whatever is given.
+.TP
 .BI display= "auto|hdmi|edp|panel"
-Which display is used.
-.B auto
-takes the external display first and then the panel.
+Accepted, but it no longer chooses the display: the Intel driver lights the
+output the firmware was using, or the built\-in panel when none was lit.
 .TP
 .BI display.mode= WxH
 .TP
@@ -156,15 +242,31 @@ setting.
 .B off
 keeps the display path quiet,
 .B display
-logs it in detail,
+logs it in detail.
 .B video
-offers the video decode engine, and
-.B display,video
-does both.
+is accepted and changes nothing.
 .TP
 .BI i915.gen9= "on|off"
 Whether the Intel driver drives a Gen9 graphics processor (on, the
 default) or leaves it as the firmware set it.
+.TP
+.BI xe.start= "auto|manual"
+The same choice as
+.B i915.start
+for the graphics of Meteor Lake, Arrow Lake and Lunar Lake.
+.TP
+.BI xe.debug= "off|gt"
+.B gt
+logs what the driver reads of each GT while it starts it.
+.TP
+.BI xe.native= "on|off"
+Whether that driver takes over the display itself (on, the default) or copies
+the frames into the firmware's framebuffer (off).
+.TP
+.BI xe.mtl= "on|off"
+.B off
+leaves the graphics of Meteor Lake and Arrow Lake untouched, so that a system
+whose graphics driver fails can be repaired from the text console.
 .TP
 .BI dc8200.zerocopy= "off|test"
 On the VisionFive 2, whether the display scans a program's render buffer
@@ -225,6 +327,16 @@ directly.
 .B mac0
 Read by the driver of the Zynq Ethernet controller.
 .TP
+.BI cpus= N
+The most CPUs the arm64 and RISC\-V kernels start.
+.TP
+.B vf2.fb=nocache
+On the VisionFive 2, draws the early console without writing the processor's
+cache back; for development.
+.TP
+.BI amd64.nmi\-test= seconds , rounds
+Read only by an amd64 kernel built with the NMI test; for development.
+.TP
 .BI desktop_balancer= "on|off"
 Whether the desktop thread balancer starts (on, the default), in a kernel
 built with it.
@@ -258,7 +370,7 @@ so that no line is misread as quoting or as a comment, and they require
 .BR kernel= ,
 so that the kernel to boot is always named by the file and never chosen by a
 default.
-A line that is wrong stops the boot.
+A file with a wrong line is refused as a whole.
 .IP \(bu
 The file for a Macintosh 68k machine is written on Mac OS, where a line
 ends with a carriage return, so that loader accepts a carriage return as
@@ -275,9 +387,32 @@ A file meant for more than one kind of machine must therefore keep to the
 strict rules, and must name the kernel with
 .BR kernel= .
 .SH FILES
+All are in the top directory of the boot volume, except the copy.
 .TP
 .I zedbsd.cfg
-In the top directory of the boot volume.
+The usual settings.
+.TP
+.I zedbsd.bak
+The settings before the usual ones.
+.TP
+.I zedtry.cfg
+Settings saved in the boot menu and not yet confirmed.
+.TP
+.I zedtry.ok
+The mark that confirms them.
+.TP
+.I zedbsd.bad
+A
+.I zedbsd.cfg
+that could not be used and was replaced, kept for a person to read.
+.TP
+.I zedonce.cfg
+Settings for one start.
+.TP
+.I /boot/zedbsd.cfg
+A copy of the usual settings on the root partition, written by
+.BR bootconfirm (8).
+The loader starts it only when no settings on the boot volume can be used.
 .SH EXAMPLES
 .PP
 .RS
@@ -302,4 +437,6 @@ panic.action=halt
 .SH SEE ALSO
 .BR boot (7),
 .BR hier (7),
+.BR bootconfirm (8),
+.BR sysinst (8),
 .BR kern_fatal (9)

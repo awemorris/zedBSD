@@ -105,6 +105,7 @@ static void representative(struct link *link, uint32_t tree, unsigned which);
 static void entry_put(uint8_t *entry, uint32_t next, const uint16_t *units, size_t count, uint32_t attributes, uint32_t tag, uint64_t number);
 static void entry_name(uint8_t *entry, const char *name);
 static void test_look(void);
+static void test_look_handle(void);
 static void test_set_path(void);
 static void test_remove(void);
 static void test_rename(void);
@@ -162,6 +163,7 @@ main(
 
 	/* The requests against the server. */
 	test_look();
+	test_look_handle();
 	test_set_path();
 	test_remove();
 	test_rename();
@@ -765,6 +767,68 @@ look_check(
 	time_check(&info->changed, &status.st_ctim, what);
 	time_check(&info->accessed, &status.st_atim, what);
 	time_check(&info->modified, &status.st_mtim, what);
+}
+
+/* The facts of an open file, which stay told when its name is gone. */
+static void
+test_look_handle(void)
+{
+	struct smb_client_options options;
+	struct smb_client_reply reply;
+	struct smb_client_reply named;
+	struct smb_handle handle;
+	struct server server;
+	struct link link;
+	uint32_t tree;
+	uint32_t id;
+	uint64_t number;
+	unsigned before;
+	int error;
+
+	/* Opens a file to read, as a caller that asks about it would. */
+	folder_start("look-handle");
+	file_make("file", 1U, 0600);
+	options_default(&options);
+	error = session_start(&server, &link, NULL, &options, &tree);
+	if (error != 0) {
+		session_end(&server, &link);
+		return;
+	}
+	error = smb_client_create(link.client, tree, in_folder("file"), SMB_OPEN_READ, 0U, &id);
+	check(error == 0, "open");
+	error = link_run(&link, id, &reply);
+	check(error == 0 && reply.status == 0U && reply.has_handle == 1, "opened");
+	handle = reply.handle;
+
+	/* One QUERY_INFO alone, with the same facts as a look at the name. */
+	before = log_count(&server, "request 1 CREATE ");
+	error = smb_client_look_handle(link.client, &handle, &id);
+	check(error == 0, "asked of the handle");
+	error = answer_take(&link, id, SMB_REPLY_LOOK, &reply);
+	check(error == 0 && reply.status == 0U && reply.has_handle == 0, "the handle's facts");
+	check(reply.info.kind == SMB_KIND_FILE && reply.info.size == 1U, "a file of one byte");
+	check(log_count(&server, "request 1 CREATE ") == before, "no name was opened");
+	error = look_ask(&link, tree, in_folder("file"), &named);
+	check(error == 0 && named.status == 0U, "look at the name");
+	check((reply.info.have & SMB_INFO_ID) != 0U && reply.info.file_id == named.info.file_id, "the same file");
+
+	/* The name removed while the handle is open, the handle still tells the file. */
+	number = reply.info.file_id;
+	error = remove_ask(&link, tree, in_folder("file"), 0, &named);
+	check(error == 0 && named.status == 0U, "removed");
+	error = smb_client_look_handle(link.client, &handle, &id);
+	check(error == 0, "asked of the handle again");
+	error = answer_take(&link, id, SMB_REPLY_LOOK, &reply);
+	check(error == 0 && reply.status == 0U && reply.info.file_id == number && reply.info.size == 1U, "told when the name is removed");
+
+	/* The arguments it needs. */
+	check(smb_client_look_handle(link.client, NULL, &id) == EINVAL, "no handle");
+	check(smb_client_look_handle(link.client, &handle, NULL) == EINVAL, "no id");
+	error = close_ask(&link, &handle, &reply);
+	check(error == 0 && reply.status == 0U, "closed");
+	handle.tree = tree + 1000U;
+	check(smb_client_look_handle(link.client, &handle, &id) == EINVAL, "no such tree");
+	session_end(&server, &link);
 }
 
 /* A look takes the facts of a file, a folder, a link and the top; what is not there has its status. */

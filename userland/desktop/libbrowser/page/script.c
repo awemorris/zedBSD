@@ -2215,6 +2215,7 @@ page_start_scripts(
 	if (page->shared != NULL)
 		host.canvas_reclaim = &page->shared->canvas_reclaim;
 	host.element_bitmap = page_element_bitmap;
+	host.element_vector_draw = page_element_vector_draw;
 	host.text_system = page_text_system;
 	host.vt_pseudo_style = page_vt_pseudo_style;
 	host.view_transition_active = page_view_transition_active;

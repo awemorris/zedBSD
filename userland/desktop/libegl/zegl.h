@@ -101,6 +101,14 @@ struct zegl_display {
 	VkQueue queue;
 	uint32_t family;
 
+	/*
+	 * Nonzero once a submission was not seen to end: the device may still
+	 * run it, so its command buffer, its fence and what it reads are never
+	 * used again, and nothing more is recorded or submitted until the
+	 * device is made anew (eglTerminate).
+	 */
+	int lost;
+
 	/* The optional device features enabled (those of the ones GL's translation uses the device has). */
 	VkPhysicalDeviceFeatures features;
 

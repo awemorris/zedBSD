@@ -9,7 +9,8 @@ include both the expected success observation and a diagnostic path.
 ## Guides
 
 - [Boot, root storage and installation](boot-and-storage.md): disposable
-  boot, root modes, and installing amd64 UEFI PCs with the graphical installer.
+  boot, the boot menu and recovery, root modes, and installing amd64 UEFI PCs
+  with the graphical installer.
 
 - [Build zedBSD from source](build-from-source.md): host prerequisites,
   toolchain bootstrap, target selection, parallel image builds, QEMU launch,

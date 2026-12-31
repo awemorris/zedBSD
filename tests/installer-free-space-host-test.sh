@@ -21,5 +21,8 @@ export TMPDIR
 	userland/desktop/installer/disk.c \
 	userland/desktop/installer/screens.c \
 	userland/desktop/libkeiland/translate.c \
-	userland/base/passkey/request.c
+	userland/base/passkey/request.c \
+	userland/base/passkey/recovery.c \
+	userland/base/common/account.c \
+	-lcrypt
 "$OUT/installer-free-space-host-test"

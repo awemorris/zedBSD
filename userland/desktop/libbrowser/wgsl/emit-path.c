@@ -41,7 +41,7 @@ static void path_access(struct wgsl_emitter *emitter, uint32_t node, struct wgsl
 static uint32_t path_piece(struct wgsl_emitter *emitter, uint32_t node);
 static uint32_t path_length(struct wgsl_emitter *emitter, const struct wgsl_path *path);
 static uint32_t path_member(struct wgsl_emitter *emitter, uint32_t node, uint32_t type);
-static void path_check_value(struct wgsl_emitter *emitter, uint32_t type);
+static void path_check_value(struct wgsl_emitter *emitter, const struct wgsl_path *path);
 
 /*
  * Makes the path of a reference or a pointer expression, evaluating the
@@ -195,7 +195,8 @@ wgsl_path_step(
 }
 
 /*
- * Loads the scalar or the vector a path ends at.
+ * Loads the value a path ends at: a scalar or a vector, or any value of the
+ * function's own memory.
  */
 uint32_t
 wgsl_emit_load(
@@ -206,8 +207,8 @@ wgsl_emit_load(
 	uint32_t type_id;
 	uint32_t id;
 
-	/* Only a scalar or a vector is read in one piece. */
-	path_check_value(emitter, path->type);
+	/* A buffer is read a scalar or a vector at a time. */
+	path_check_value(emitter, path);
 
 	/* The pointer, then the load. */
 	pointer = wgsl_emit_pointer(emitter, path);
@@ -219,7 +220,8 @@ wgsl_emit_load(
 }
 
 /*
- * Stores a scalar or a vector where a path ends.
+ * Stores a value where a path ends: a scalar or a vector, or any value in the
+ * function's own memory.
  */
 void
 wgsl_emit_store(
@@ -229,8 +231,8 @@ wgsl_emit_store(
 {
 	uint32_t operands[2];
 
-	/* Only a scalar or a vector is written in one piece. */
-	path_check_value(emitter, path->type);
+	/* A buffer is written a scalar or a vector at a time. */
+	path_check_value(emitter, path);
 
 	/* The pointer, then the store. */
 	operands[0] = wgsl_emit_pointer(emitter, path);
@@ -488,16 +490,23 @@ path_member(
 	wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
 }
 
-/* Refuses a load or a store of anything but a scalar or a vector. */
+/* Refuses a load or a store of a buffer of anything but a scalar or a vector. */
 static void
 path_check_value(
 	struct wgsl_emitter *emitter,
-	uint32_t type)
+	const struct wgsl_path *path)
 {
 	const struct wgsl_type *found;
+	enum wgsl_form form;
+	uint32_t storage;
 
-	/* Structures, arrays, matrices and atomics are not read or written in one piece yet. */
-	found = wgsl_type_at(&emitter->checked->types, type);
+	/* A value in the function's own memory is one value of its type, however it is made. */
+	form = wgsl_emit_form(emitter, path->variable, &storage);
+	if (form == WGSL_FORM_VALUE)
+		return;
+
+	/* Structures, arrays, matrices and atomics of a buffer are not read or written in one piece yet. */
+	found = wgsl_type_at(&emitter->checked->types, path->type);
 	switch (found->kind) {
 	case WGSL_TYPE_BOOL:
 	case WGSL_TYPE_I32:

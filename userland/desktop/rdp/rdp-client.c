@@ -17,7 +17,9 @@
  *
  * A connection the user chose also shares the text clipboard.  The window's
  * thread and this one pass the texts through the session under its lock, and
- * every copy of them is erased before it is freed.
+ * every copy of them is erased before it is freed.  It also plays the
+ * server's sound: this thread hands it to rdp-audio.c, which plays it on a
+ * stream of its own and confirms what was played.
  *
  * With KEILAND_RDP_LOG set to 1 the thread writes lines about the
  * connection's progress to stderr: stages and numbers only, never a name, an
@@ -31,6 +33,7 @@
  */
 
 #include "rdp-client.h"
+#include "rdp-audio.h"
 
 #include "userland/desktop/libmedia/media-decoder.h"
 #include "userland/desktop/librdp/rdp.h"
@@ -152,6 +155,7 @@ struct rdp_app_session {
 	SSL *ssl;
 	int tls_active;
 	struct rdp_client *client;
+	struct rdp_audio *audio;	/* The thread's: the server's sound, of a connection with a PIN; NULL without. */
 	struct media_decoder *decoder;	/* Of a Display Sink connection. */
 	struct media_scaler *scaler;
 	struct surface_decoder surfaces[RDP_SURFACE_DECODERS];	/* The thread's. */
@@ -240,6 +244,10 @@ static void session_on_disconnect(void *user, uint32_t error_info);
 static void session_on_clip_offer(void *user, int has_text);
 static void session_on_clip_text(void *user, const char *text, size_t len);
 static void session_on_clip_request(void *user);
+static void session_on_audio_format(void *user, uint32_t rate, uint32_t channels);
+static void session_on_audio_data(void *user, const uint8_t *pcm, size_t len, uint16_t stamp, uint8_t block);
+static void session_on_audio_close(void *user);
+static void session_audio_confirm(void *user, uint16_t stamp, uint8_t block);
 static void session_drain_inputs(struct rdp_app_session *s);
 static void session_drain_clip(struct rdp_app_session *s);
 static char *session_clip_copy(const char *text, size_t len);
@@ -752,6 +760,10 @@ rdp_thread_entry(
 	 */
 	session_end(s, RDP_END_PROTOCOL, 0U, NULL);
 
+	/* The sound's stream closes before the client, so no confirmation follows its end. */
+	rdp_audio_destroy(s->audio);
+	s->audio = NULL;
+
 	/* Leaves the protocol; the client erases its copy of the password. */
 	if (s->client != NULL) {
 		rdp_client_disconnect(s->client);
@@ -906,6 +918,8 @@ session_run(
 	struct kl_socket_wait waits[2];
 	size_t ready;
 	int64_t left;
+	int64_t now;
+	int audio_wait;
 	int timeout;
 	int stopping;
 	int error;
@@ -953,6 +967,14 @@ session_run(
 		cb.on_clip_offer = session_on_clip_offer;
 		cb.on_clip_text = session_on_clip_text;
 		cb.on_clip_request = session_on_clip_request;
+
+		/* The server's sound plays here; without memory for it the connection is silent. */
+		s->audio = rdp_audio_create(session_audio_confirm, s);
+		if (s->audio != NULL) {
+			cb.on_audio_format = session_on_audio_format;
+			cb.on_audio_data = session_on_audio_data;
+			cb.on_audio_close = session_on_audio_close;
+		}
 	} else {
 		cb.on_avc_frame = session_on_avc_frame;
 	}
@@ -975,6 +997,8 @@ session_run(
 		cfg.security = RDP_SECURITY_NLA_OR_TLS;
 		cfg.server_name = s->target.host;
 		cfg.channels = RDP_CHANNEL_CLIPBOARD;
+		if (s->audio != NULL)
+			cfg.channels |= RDP_CHANNEL_AUDIO;
 	} else {
 		cfg.security = RDP_SECURITY_TLS;
 		cfg.server_name = NULL;
@@ -999,6 +1023,12 @@ session_run(
 		session_drain_clip(s);
 		if (s->disconnected != 0)
 			break;
+
+		/* Plays the sound that is due; a confirmation that cannot be sent ends the session. */
+		now = session_now();
+		audio_wait = rdp_audio_run(s->audio, now);
+		if (s->disconnected != 0)
+			break;
 		session_log_progress(s);
 
 		/* A step that takes too long ends the session. */
@@ -1021,6 +1051,10 @@ session_run(
 			if (left < timeout)
 				timeout = (int)left;
 		}
+
+		/* Sound that waits to start or to be confirmed wakes it too. */
+		if (audio_wait >= 0 && audio_wait < timeout)
+			timeout = audio_wait;
 
 		memset(waits, 0, sizeof(waits));
 		waits[0].socket = s->sock;
@@ -1098,6 +1132,10 @@ session_receive(
 		session_watch_reactivation(s);
 		session_watch_graphics(s);
 		session_log_progress(s);
+
+		/* Sound starts and is confirmed even while the server keeps sending. */
+		now = session_now();
+		(void)rdp_audio_run(s->audio, now);
 
 		/* Records once credentials have been handed to the transport. */
 		sent = rdp_client_credentials_sent(s->client);
@@ -2248,6 +2286,61 @@ session_on_clip_request(
 	s->clip_wanted = 1;
 	kl_mutex_unlock(&s->lock);
 	(void)kl_app_post(s->app, RDP_APP_POST_CLIP, s);
+}
+
+/* The server's sound starts in this format. */
+static void
+session_on_audio_format(
+	void *user,
+	uint32_t rate,
+	uint32_t channels)
+{
+	struct rdp_app_session *s;
+
+	s = (struct rdp_app_session *)user;
+	rdp_audio_format(s->audio, rate, channels);
+}
+
+/* A block of the server's sound, stamped with when it came. */
+static void
+session_on_audio_data(
+	void *user,
+	const uint8_t *pcm,
+	size_t len,
+	uint16_t stamp,
+	uint8_t block)
+{
+	struct rdp_app_session *s;
+	int64_t now;
+
+	s = (struct rdp_app_session *)user;
+	now = session_now();
+	rdp_audio_data(s->audio, pcm, len, stamp, block, now);
+}
+
+/* The server's sound ends; what is written plays out. */
+static void
+session_on_audio_close(
+	void *user)
+{
+	struct rdp_app_session *s;
+
+	s = (struct rdp_app_session *)user;
+	rdp_audio_close(s->audio);
+}
+
+/* Tells the server a block of its sound was played. */
+static void
+session_audio_confirm(
+	void *user,
+	uint16_t stamp,
+	uint8_t block)
+{
+	struct rdp_app_session *s;
+
+	/* A send that fails ends the session by itself. */
+	s = (struct rdp_app_session *)user;
+	(void)rdp_client_audio_confirm(s->client, stamp, block);
 }
 
 /* Drains queued input and resize events to librdp. */

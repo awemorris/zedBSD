@@ -4,7 +4,8 @@
 # without BROWSER_WEBGL and with BROWSER_WEBGL=0, where WebGL is hidden; with BROWSER_WEBGL=1 and no GPU for the view,
 # where getContext gives null without a wait; and with a GPU (--gpu-first), where the context works.
 # tests/browser-webgl/paint.html is drawn on the GPU, without and with the view's own threads, and its pixels are read.
-# tests/browser-webgl/leave.html checks a context whose frame went and many contexts let go.  The runs with a GPU are
+# tests/browser-webgl/leave.html checks a context whose frame went and many contexts let go, and
+# tests/browser-webgl/turns.html one that a frame's thread and the page's take turns with.  The runs with a GPU are
 # repeated as the collector moves every young cell.  A page prints WEBGL PASS name or WEBGL FAIL name why on the
 # console and WEBGL DONE when it ran to the end.  The Khronos validation layer is turned on when the host has it, and a
 # validation message fails the test.  The files in WORK_DIR are written over, and none is removed.
@@ -121,6 +122,21 @@ for gc in usual moving; do
 	judge leave-$gc $? leave
 done
 
+# A frame's context, drawn with by the page's script and ended by the frame's own load, on one thread and on the
+# view's own threads.
+for threads in one own; do
+	(
+		BROWSER_WEBGL=1
+		export BROWSER_WEBGL
+		if [ "$threads" = own ]; then
+			render turns-$threads turns --render --async --gpu-first --threads
+		else
+			render turns-$threads turns --render --async --gpu-first
+		fi
+	)
+	judge turns-$threads $? turns
+done
+
 # Reads the pixels of paint.html's picture at the middle of each canvas.
 pixels() {
 	"$python" -I - "$work/$1.ppm" <<'PY'
@@ -140,6 +156,7 @@ expected = (
     ("attribute", 120, 70, (0, 255, 0)),
     ("attribute below", 120, 90, (255, 255, 255)),
     ("later", 170, 80, (0, 0, 255)),
+    ("outside", 10, 110, (0, 0, 255)),
     ("between", 45, 20, (255, 255, 255)),
 )
 wrong = 0

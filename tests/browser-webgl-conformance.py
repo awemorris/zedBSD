@@ -40,7 +40,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RESULTS = ("pass", "fail", "skip", "timeout", "crash", "empty")
 
 # The results whose page's standard error is kept.
-LOGGED = ("fail", "timeout", "crash")
+LOGGED = ("fail", "timeout", "crash", "empty")
 
 # The most of a page's standard error that is kept, and of one line that is read, in bytes.
 LOG_LIMIT = 1 << 20
@@ -80,7 +80,8 @@ TYPES = {
 }
 
 # The frame's page: it gives the harness object the suite's pages report to, then opens the page.  A build that
-# cannot make a context of the version asked skips the page, as the suite's own page does.
+# cannot make a context of the version asked skips the page, as the suite's own page does.  A timer that does
+# nothing keeps the headless browser from judging the page settled, and ending, before it has reported.
 FRAME = """<!DOCTYPE html>
 <meta charset="utf-8">
 <body><script>
@@ -91,6 +92,7 @@ window.webglTestHarness = {
   reportResults: function (url, success, msg, skipped) { say(!!success, !!skipped, msg); },
   notifyFinished: function (url) { console.log("CTS-END"); }
 };
+setInterval(function () {}, 100);
 var context = null;
 var canvas = document.createElement("canvas");
 var names = %(names)s;
@@ -474,7 +476,8 @@ class Runner:
 		"""Runs one page in a process of its own; returns its row, or None when interrupted."""
 		settle = max(1, min(int(self.options.timeout * 1000), MOST_SETTLE))
 		# --async: a view that reads every page at once has no loader for a frame's http page, so the page would never open.
-		command = [self.options.browser, "--render", "--async", "--gpu-first", "--settle-ms=%d" % settle,
+		# --threads: the page runs on the view's own threads, as in the window, so that timers, workers and media are driven.
+		command = [self.options.browser, "--threads", "--render", "--async", "--gpu-first", "--settle-ms=%d" % settle,
 			   "--output=" + os.path.join(self.out, "job-%d.ppm" % job), "--width=800", "--height=600",
 			   self.server.url(page)]
 		reports = Reports()

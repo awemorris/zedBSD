@@ -289,6 +289,9 @@ layout_block_beside(
 		int vertical;
 		int side;
 
+		/* What it covered is of the layout before this one. */
+		box->cover_known = 0;
+
 		/*
 		 * Percentage margins and paddings resolve against the containing block's inline size, not the child's.  A box
 		 * out of the flow of a vertical containing block is given the room across the lines, which is not that size:
@@ -353,6 +356,10 @@ layout_block_beside(
 		if (grafted)
 			return 0;
 	}
+
+	/* A box laid out again covers what this layout makes (one taken as it is keeps what it covered). */
+	box->cover_known = 0;
+
 	/*
 	 * A width an aspect-ratio carries over from the height is no narrower than the content's narrowest, for a block in a
 	 * block's flow (a container gives its items theirs), measured before anything of the box is written.

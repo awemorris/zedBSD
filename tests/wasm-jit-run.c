@@ -8,13 +8,14 @@
 /*
  * Runs the random modules of tests/wasm-jit-modules.py on libbrowser and
  * writes what each call did, one line each: the seed, the function, the set of
- * arguments, the result's 64 bits or the error thrown, the fuel and the two
+ * arguments, the result's 64 bits or the error thrown, the fuel and the four
  * globals after it, and the memory's size and the FNV-1a of all its bytes.
  * Every export f0..f7 is called with six sets of arguments from the edges of
- * the widths, with "reset" before each call.  The lines of one run of the
+ * the widths and of the floating-point formats, with "reset" before each call.
+ * The lines of one run of the
  * engine are compared with those of another with the machine code on.  The
- * last line of the standard error has how many units were given machine code
- * and how often it was entered.
+ * last line of the standard error has how many units were given machine code,
+ * how often it was entered and how often the code memory was flushed.
  *   wasm-jit-run MODULES
  */
 
@@ -65,10 +66,27 @@ static vm_value run_slots[RUN_SLOTS];
 static vm_value run_references[1];
 static struct wasm_shared_module *run_shared;
 
-/* The edges the arguments are taken from. */
+/* The edges the integer arguments are taken from. */
 static const uint64_t run_edges[] = {
 	0U, 1U, 0xFFFFFFFFFFFFFFFFULL, 31U, 32U, 33U, 63U, 64U, 0x7FFFFFFFULL,
 	0x80000000ULL, 0xFFFFULL, 0x10000ULL, 0x7FFFFFFFFFFFFFFFULL, 0x8000000000000000ULL
+};
+
+/*
+ * The edges of the f32 arguments: 0, -0, 1, -1, 0.5, -1.5, 2^31, 2^32, 2^63,
+ * 2^64, both infinities, the canonical NaN and a negative one with a payload.
+ */
+static const uint64_t run_edges32f[] = {
+	0x00000000ULL, 0x80000000ULL, 0x3F800000ULL, 0xBF800000ULL, 0x3F000000ULL, 0xBFC00000ULL, 0x4F000000ULL,
+	0x4F800000ULL, 0x5F000000ULL, 0x5F800000ULL, 0x7F800000ULL, 0xFF800000ULL, 0x7FC00000ULL, 0xFFC00001ULL
+};
+
+/* The edges of the f64 arguments: the same numbers, with 2^32 - 1 for 2^32. */
+static const uint64_t run_edges64f[] = {
+	0x0000000000000000ULL, 0x8000000000000000ULL, 0x3FF0000000000000ULL, 0xBFF0000000000000ULL,
+	0x3FE0000000000000ULL, 0xBFF8000000000000ULL, 0x41E0000000000000ULL, 0x41EFFFFFFFE00000ULL,
+	0x43E0000000000000ULL, 0x43F0000000000000ULL, 0x7FF0000000000000ULL, 0xFFF0000000000000ULL,
+	0x7FF8000000000000ULL, 0xFFF8000000000001ULL
 };
 
 static void run_module(unsigned long seed, const unsigned char *bytes, size_t size);
@@ -103,6 +121,7 @@ main(
 	int status;
 	int64_t units;
 	int64_t enters;
+	int64_t flushes;
 
 	/* The file of the modules. */
 	if (argc != 2)
@@ -168,10 +187,11 @@ main(
 	vm_realm_destroy(run_realm);
 	vm_heap_destroy(run_heap);
 
-	/* How many units were given machine code and how often it was entered, which the heap's end counted. */
+	/* How many units were given machine code, how often it was entered and how often flushed, which the heap's end counted. */
 	units = wb_stats_get(WB_STAT_JS_JIT_BASELINE_COUNT);
 	enters = wb_stats_get(WB_STAT_JS_JIT_ENTER_COUNT);
-	fprintf(stderr, "units %lld enters %lld\n", (long long)units, (long long)enters);
+	flushes = wb_stats_get(WB_STAT_JS_JIT_FLUSH_COUNT);
+	fprintf(stderr, "units %lld enters %lld flushes %lld\n", (long long)units, (long long)enters, (long long)flushes);
 
 	/* Succeeded: every module ran. */
 	return 0;
@@ -317,6 +337,7 @@ run_one(
 	uint32_t edge;
 	uint32_t index;
 	uint32_t type;
+	uint32_t float_edge;
 	uint8_t kind;
 	int status;
 
@@ -342,14 +363,22 @@ run_one(
 		kind = module->value_types[signature->first + index];
 		if (kind == 0x7FU)
 			values[index] &= 0xFFFFFFFFULL;
+
+		/* A floating-point parameter takes an edge of its format, which steps by 5 to take 6 different ones. */
+		float_edge = (set * 5U + index * 3U + function) % (uint32_t)(sizeof(run_edges32f) / sizeof(run_edges32f[0]));
+		if (kind == 0x7DU)
+			values[index] = run_edges32f[float_edge];
+		if (kind == 0x7CU)
+			values[index] = run_edges64f[float_edge];
 	}
 
 	/* The call and what it did. */
 	printf("%lu %s %u ", seed, name, (unsigned)set);
 	status = run_call(name, values);
 	run_outcome(status, values[0]);
-	printf(" fuel %llx g0 %llx g1 %llx", (unsigned long long)run_word("fuel"),
-	    (unsigned long long)run_word("g0"), (unsigned long long)run_word("g1"));
+	printf(" fuel %llx g0 %llx g1 %llx g2 %llx g3 %llx", (unsigned long long)run_word("fuel"),
+	    (unsigned long long)run_word("g0"), (unsigned long long)run_word("g1"),
+	    (unsigned long long)run_word("g2"), (unsigned long long)run_word("g3"));
 	run_memory();
 	printf("\n");
 }
