@@ -608,7 +608,7 @@ CONFIG_DRIVER_SMARTCARD           ?= n
 ########################
 
 # [TPM 2.0 driver] (/dev/security)
-#  - Note: Only a chip with the FIFO interface is attached.
+#  - Note: Start methods 6 (FIFO) and 7 (command buffer) of the firmware's table.
 #  - Depends: CONFIG_DRIVER_ACPI
 CONFIG_DRIVER_TPM                 ?= n
 
