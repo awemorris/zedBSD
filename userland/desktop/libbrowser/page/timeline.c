@@ -102,6 +102,7 @@ static int page_timeline_define(struct page_timeline_table *table, struct dom_el
 static int page_timeline_scrolls(const struct layout_box *box);
 static int page_timelines_lend(struct page *page, struct dom_document *document, struct page_timeline_view *view, struct page_snap_view *lent);
 static int page_timeline_insets(const struct page_timeline_view *view, const struct bind_timeline_query *query, struct css_length *insets);
+static int page_timeline_length(const struct page_timeline_view *view, const struct bind_timeline_query *query, double *length);
 static struct dom_element *page_timeline_scrolling(const struct page_timeline_view *view);
 static int page_timeline_potentially_scrolls(const struct layout_box *box);
 static void page_timelines_tell(struct bind_window *window, struct css_motions *motions);
@@ -283,7 +284,8 @@ page_timeline_table_release(
  * Measures the timeline a script holds (bind_host.script_timeline): 1 when it
  * is active, 0 when it is inactive (another document, no box, no scroll
  * container, nothing to scroll), -1 when only a layout could tell and none is
- * wanted.  A frame's document is laid out for every measure.
+ * wanted.  A frame's document is laid out for every measure.  A query of a
+ * length (query->length_text) gives 1 with measure->length alone.
  */
 int
 page_timeline_script(
@@ -305,6 +307,8 @@ page_timeline_script(
 	/* The element measured: a scroll timeline's scroller or a view timeline's subject, of this window's document. */
 	page = context;
 	element = query->source != NULL ? query->source : query->subject;
+	if (query->length_text != NULL && query->subject != NULL)
+		element = query->subject;
 	if (element == NULL || element->node.document != window->document)
 		return 0;
 	if (!query->layout && window->frame == NULL && (!page->laid_out || page_needs_layout(page)))
@@ -319,6 +323,14 @@ page_timeline_script(
 	if (!borrowed)
 		return 0;
 	view.serial = page->layout_serial;
+
+	/* A length in the style of the element's box. */
+	if (query->length_text != NULL) {
+		memset(measure, 0, sizeof(*measure));
+		active = page_timeline_length(&view, query, &measure->length);
+		page_snap_return(page, &lent);
+		return active;
+	}
 
 	/* The timeline, as scroll() or view() of the element would ask for it. */
 	memset(&state, 0, sizeof(state));
@@ -343,10 +355,12 @@ page_timeline_script(
 		measure->scroll = measure->direction * position;
 		measure->horizontal = state.horizontal;
 		measure->scroller = state.document ? NULL : state.source;
-		if (state.view)
+		if (state.view) {
 			memcpy(measure->edge, state.edge, sizeof(measure->edge));
-		else
+			measure->scroll_length = state.scroll_length;
+		} else {
 			measure->edge[3] = fabs(state.range);
+		}
 	}
 	page_snap_return(page, &lent);
 	return active;
@@ -556,6 +570,50 @@ page_timeline_insets(
 		if (status != 0)
 			return 0;
 	}
+	return 1;
+}
+
+/*
+ * Computes the pixels a query's offset of animation-range stands for, with the
+ * style of the box of its subject (of its source without one); returns 0
+ * without a box or a cascade, or for a text that is not an offset.
+ */
+static int
+page_timeline_length(
+	const struct page_timeline_view *view,
+	const struct bind_timeline_query *query,
+	double *length)
+{
+	struct page_timeline_place place;
+	struct css_range_edge edge;
+	struct css_engine *engine;
+	struct dom_element *element;
+	double zoom;
+	int width;
+	int height;
+	int status;
+	int found;
+
+	/* The element's box and the cascade of its document. */
+	element = query->subject != NULL ? query->subject : query->source;
+	found = page_timeline_place(view, element, &place);
+	if (!found || place.box->style == NULL)
+		return 0;
+	engine = view->page->css;
+	if (view->window->frame != NULL) {
+		status = bind_window_child_styles(view->window, &engine, &width, &height);
+		if (status != 0)
+			return 0;
+	}
+	if (engine == NULL)
+		return 0;
+
+	/* The offset as an edge of the range computes it, in the layout's pixels and back. */
+	status = css_engine_timeline_edge(engine, query->length_text, query->length_text_length, place.box->style, 0, &edge);
+	if (status != 0 || edge.name != CSS_RANGE_PLAIN)
+		return 0;
+	zoom = view->zoom > 0.0 ? view->zoom : 1.0;
+	*length = (double)css_length_at(&edge.offset, (float)(query->length_basis * zoom)) / zoom;
 	return 1;
 }
 

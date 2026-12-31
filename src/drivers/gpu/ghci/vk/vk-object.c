@@ -359,17 +359,34 @@ ghci_vk_decoded_count(
 	const struct ghci_vk_session *session,
 	const void *array)
 {
+	uint64_t count;
+
+	count = ghci_vk_decoded_count_in(&session->arena, array);
+
+	/* Succeeded: the count the session's scratch keeps for it. */
+	return count;
+}
+
+/*
+ * Reports the element count of an array decoded into the arena given, as
+ * ghci_vk_decoded_count() does for the session's scratch.
+ */
+uint64_t
+ghci_vk_decoded_count_in(
+	const struct i915_wire_arena *arena,
+	const void *array)
+{
 	const uint8_t *at;
 	uint64_t count;
 	size_t offset;
 
-	/* An absent array, or one outside the scratch's used bytes. */
+	/* An absent array, or one outside the arena's used bytes. */
 	at = array;
-	if (at == NULL || session->arena.base == NULL)
+	if (at == NULL || arena->base == NULL)
 		return 0U;
-	if (at < session->arena.base + sizeof(count) || at > session->arena.base + session->arena.used)
+	if (at < arena->base + sizeof(count) || at > arena->base + arena->used)
 		return 0U;
-	offset = (size_t)(at - session->arena.base);
+	offset = (size_t)(at - arena->base);
 	if ((offset & (sizeof(count) - 1U)) != 0U)
 		return 0U;
 

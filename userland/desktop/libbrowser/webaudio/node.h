@@ -135,6 +135,9 @@ void webaudio_graph_unlock(struct webaudio_graph *graph);
 double webaudio_graph_rate(const struct webaudio_graph *graph);
 uint64_t webaudio_graph_position(const struct webaudio_graph *graph);
 
+/* The frame a change made now is heard from: past a quantum that is being computed.  With the lock held. */
+uint64_t webaudio_graph_next(const struct webaudio_graph *graph);
+
 /* Finds the first frame whose time is a time or later (a frame past all times is UINT64_MAX). */
 uint64_t webaudio_frame_of(double time, double rate);
 
