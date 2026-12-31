@@ -28,10 +28,12 @@
 
 #ifdef INDEXED_TEST_REAL_ENGINE
 #include "bind/bind.h"
+#include "bind/idb-value.h"
 #include "bind/internal.h"
 #include "page/page.h"
 #include "userland/desktop/portable.h"
 #include "userland/tests/browser-threads/threads-posix.h"
+#include <malloc.h>
 #endif
 
 #include <errno.h>
@@ -5305,133 +5307,6 @@ main(
 
 #else /* INDEXED_TEST_REAL_ENGINE */
 
-/* Encodes a zero-port bind_tape into canonical serialized value bytes. */
-static int
-tape_to_value_bytes(
-	const struct bind_tape *tape,
-	struct wb_buffer *out)
-{
-	const struct bind_tape_item *head;
-	const struct bind_tape_item *src;
-	struct wb_idb_value_writer writer;
-	struct wb_idb_item dst;
-	size_t i;
-	int err;
-
-	/* Requires a 0-port tape head followed by value items. */
-	wb_buffer_clear(out);
-	if (tape->items.count < 2U)
-		return EINVAL;
-	head = (const struct bind_tape_item *)wb_vector_at(&tape->items, 0U);
-	if (head->type != BIND_TAPE_NUMBER || head->number != 0.0)
-		return EINVAL;
-	err = wb_idb_value_begin(&writer, out);
-	if (err != 0)
-		return err;
-	for (i = 1U; i < tape->items.count; i++) {
-		src = (const struct bind_tape_item *)wb_vector_at(&tape->items, i);
-		memset(&dst, 0, sizeof(dst));
-		switch (src->type) {
-		case BIND_TAPE_UNDEFINED:
-			dst.type = WB_IDB_ITEM_UNDEFINED;
-			break;
-		case BIND_TAPE_NULL:
-			dst.type = WB_IDB_ITEM_NULL;
-			break;
-		case BIND_TAPE_FALSE:
-			dst.type = WB_IDB_ITEM_FALSE;
-			break;
-		case BIND_TAPE_TRUE:
-			dst.type = WB_IDB_ITEM_TRUE;
-			break;
-		case BIND_TAPE_NUMBER:
-			dst.type = WB_IDB_ITEM_NUMBER;
-			dst.number = src->number;
-			break;
-		case BIND_TAPE_STRING:
-			dst.type = WB_IDB_ITEM_STRING;
-			dst.units = src->units;
-			dst.length = src->length;
-			break;
-		default:
-			return EINVAL;
-		}
-		err = wb_idb_value_put(&writer, &dst);
-		if (err != 0)
-			return err;
-	}
-	return 0;
-}
-
-/* Decodes serialized value bytes back into a zero-port bind_tape. */
-static int
-value_bytes_to_tape(
-	const unsigned char *bytes,
-	size_t length,
-	struct bind_tape *tape)
-{
-	struct wb_idb_value_reader reader;
-	struct wb_idb_value_item src;
-	struct bind_tape_item dst;
-	size_t i;
-	int err;
-
-	/* Writes the 0-port head first, then streams every decoded item. */
-	bind_tape_init(tape);
-	memset(&dst, 0, sizeof(dst));
-	dst.type = BIND_TAPE_NUMBER;
-	dst.number = 0.0;
-	err = wb_vector_push(&tape->items, &dst);
-	if (err != 0)
-		return err;
-	err = wb_idb_value_reader_init(&reader, bytes, length);
-	if (err != 0)
-		return err;
-	for (;;) {
-		err = wb_idb_value_reader_next(&reader, &src);
-		if (err != 0)
-			return err;
-		if (src.type == WB_IDB_ITEM_DONE)
-			break;
-		memset(&dst, 0, sizeof(dst));
-		switch (src.type) {
-		case WB_IDB_ITEM_UNDEFINED:
-			dst.type = BIND_TAPE_UNDEFINED;
-			break;
-		case WB_IDB_ITEM_NULL:
-			dst.type = BIND_TAPE_NULL;
-			break;
-		case WB_IDB_ITEM_FALSE:
-			dst.type = BIND_TAPE_FALSE;
-			break;
-		case WB_IDB_ITEM_TRUE:
-			dst.type = BIND_TAPE_TRUE;
-			break;
-		case WB_IDB_ITEM_NUMBER:
-			dst.type = BIND_TAPE_NUMBER;
-			dst.number = src.number;
-			break;
-		case WB_IDB_ITEM_STRING:
-			dst.type = BIND_TAPE_STRING;
-			dst.length = src.length;
-			dst.units = (uint16_t *)malloc(src.length == 0 ? 1U : src.length * sizeof(uint16_t));
-			if (dst.units == NULL)
-				return ENOMEM;
-			for (i = 0; i < src.length; i++)
-				dst.units[i] = wb_idb_value_item_unit(&src, i);
-			break;
-		default:
-			return EINVAL;
-		}
-		err = wb_vector_push(&tape->items, &dst);
-		if (err != 0) {
-			free(dst.units);
-			return err;
-		}
-	}
-	return 0;
-}
-
 /* Evaluates an ASCII script snippet in page->window and settles microtasks. */
 static int
 run_script_ascii(
@@ -5494,6 +5369,10 @@ test_real_engine_values(
 		"  var sparse = [1, , 3];\n"
 		"  var protoObj = JSON.parse('{\"__proto__\":{\"a\":4},\"x\":2}');\n"
 		"  var dvBuf = bufOf([1, 2, 3, 4]);\n"
+		"  var rsab = new ArrayBuffer(2, { maxByteLength: 8 }); new Uint8Array(rsab).set([1, 2]);\n"
+		"  var selfCause = new TypeError('self'); selfCause.cause = selfCause;\n"
+		"  var given = new File(['hi'], 'a', { type: 't/x', lastModified: 7 });\n"
+		"  var twice = new DataTransfer(); twice.items.add(given); twice.items.add(given);\n"
 		"  return [\n"
 		"    ['undef', undefined, function (v) { return v === undefined; }],\n"
 		"    ['null', null, function (v) { return v === null; }],\n"
@@ -5570,7 +5449,20 @@ test_real_engine_values(
 		"    ['cyc_arr', ca, function (v) { return Array.isArray(v) && v.length === 2 && v[0] === 1 && v[1] === v; }],\n"
 		"    ['sh_arr', sharedArr, function (v) { return Array.isArray(v) && v.length === 2 && v[0] === v[1] && v[0][0] === 1; }],\n"
 		"    ['cyc_map', cm, function (v) { return v instanceof Map && v.get(v) === 'm'; }],\n"
-		"    ['cyc_set', cs, function (v) { return v instanceof Set && v.has(v); }]\n"
+		"    ['cyc_set', cs, function (v) { return v instanceof Set && v.has(v); }],\n"
+		"    ['rsab', rsab, function (v) { var u = new Uint8Array(v); return v instanceof ArrayBuffer && v.resizable === true && v.maxByteLength === 8 && v.byteLength === 2 && u[0] === 1 && u[1] === 2; }],\n"
+		"    ['rsab0', new ArrayBuffer(0, { maxByteLength: 0 }), function (v) { return v.resizable === true && v.byteLength === 0 && v.maxByteLength === 0; }],\n"
+		"    ['rsview', { u: new Uint8Array(rsab, 1, 1), b: rsab }, function (v) { return v.u.buffer === v.b && v.b.resizable === true && v.u.byteOffset === 1 && v.u.length === 1 && v.u[0] === 2; }],\n"
+		"    ['ab1', bufOf([200]), function (v) { return v instanceof ArrayBuffer && v.resizable === false && v.byteLength === 1 && new Uint8Array(v)[0] === 200; }],\n"
+		"    ['u8one', new Uint8Array([7]), function (v) { return v instanceof Uint8Array && v.length === 1 && v[0] === 7; }],\n"
+		"    ['noblob', new Blob([]), function (v) { return v instanceof Blob && !(v instanceof File) && v.size === 0 && v.type === ''; }],\n"
+		"    ['nocause', new Error('n'), function (v) { return v instanceof Error && !('cause' in v); }],\n"
+		"    ['cause', new Error('why', { cause: 5 }), function (v) { return v instanceof Error && v.message === 'why' && v.cause === 5; }],\n"
+		"    ['causeundef', new RangeError('u', { cause: undefined }), function (v) { return v instanceof RangeError && ('cause' in v) && v.cause === undefined; }],\n"
+		"    ['causeself', selfCause, function (v) { return v instanceof TypeError && v.message === 'self' && v.cause === v; }],\n"
+		"    ['causeobj', new Error('o', { cause: { a: [1] } }), function (v) { return v.cause.a[0] === 1; }],\n"
+		"    ['files', twice.files, function (v) { return v instanceof FileList && v.length === 2 && v[0] === v[1] && v[0] instanceof File && v[0].name === 'a' && v[0].lastModified === 7 && v[0].size === 2; }],\n"
+		"    ['nofiles', new DataTransfer().files, function (v) { return v instanceof FileList && v.length === 0; }]\n"
 		"  ];\n"
 		"})();\n"
 		"window.__ok = false;\n"
@@ -5632,6 +5524,19 @@ test_real_engine_values(
 		"  for (i = 0; i < 6; i++) if (s[3 + i] !== String.fromCharCode(codes[i])) return false;\n"
 		"  return v.flags[0].flags === 'dgimsuy' && v.flags[1].flags === 'v' && v.flags[0].source === 'x';\n"
 		"};\n";
+	static const char later_check_js[] =
+		"window.__ok = false; window.__check = function (v) {\n"
+		"  var z = v.z, f = v.f;\n"
+		"  if (!(z instanceof ArrayBuffer) || z.resizable !== true || z.maxByteLength !== 8 || z.byteLength !== 2) return false;\n"
+		"  if (new Uint8Array(z)[0] !== 1 || new Uint8Array(z)[1] !== 2) return false;\n"
+		"  if (!(v.v instanceof Uint8Array) || v.v.buffer !== z || v.v.byteOffset !== 1 || v.v.length !== 1) return false;\n"
+		"  if (!(v.c instanceof Error) || v.c.message !== 'why' || v.c.cause !== 5) return false;\n"
+		"  if (!(v.s instanceof TypeError) || v.s.message !== 'self' || v.s.cause !== v.s) return false;\n"
+		"  if (!(f instanceof FileList) || f.length !== 2 || f[0] !== f[1] || f[0].name !== 'a' || f[0].lastModified !== 7 ||\n"
+		"      f[0].type !== 't/x' || f[0].size !== 2) return false;\n"
+		"  if (!(v.x instanceof ArrayBuffer) || v.x.resizable !== false || v.x.byteLength !== 1 || new Uint8Array(v.x)[0] !== 9) return false;\n"
+		"  return v.e instanceof ArrayBuffer && v.e.byteLength === 0;\n"
+		"};\n";
 	struct bind_tape src_tape;
 	struct bind_tape dst_tape;
 	struct bind_remote_source from;
@@ -5684,7 +5589,7 @@ test_real_engine_values(
 		snprintf(label, sizeof(label), "real case %zu bind_remote_write", i);
 		check(err == 0, label);
 		if (err == 0) {
-			err = tape_to_value_bytes(&src_tape, &encoded);
+			err = bind_idb_value_write(&src_tape, &encoded);
 			snprintf(label, sizeof(label), "real case %zu encode", i);
 			check(err == 0, label);
 		}
@@ -5697,7 +5602,8 @@ test_real_engine_values(
 				wb_idb_value_close(&opened);
 		}
 		if (err == 0) {
-			err = value_bytes_to_tape(encoded.data, encoded.length, &dst_tape);
+			bind_tape_init(&dst_tape);
+			err = bind_idb_value_read(encoded.data, encoded.length, &dst_tape);
 			snprintf(label, sizeof(label), "real case %zu decode to tape", i);
 			check(err == 0, label);
 			if (err == 0) {
@@ -5720,7 +5626,8 @@ test_real_engine_values(
 	check(run_script_ascii(page, golden_check_js) == 0, "install golden JS checker");
 	check(wb_idb_value_open(golden.data, golden.length, &opened) == 0, "open golden in real engine");
 	wb_idb_value_close(&opened);
-	err = value_bytes_to_tape(golden.data, golden.length, &dst_tape);
+	bind_tape_init(&dst_tape);
+	err = bind_idb_value_read(golden.data, golden.length, &dst_tape);
 	check(err == 0, "decode golden to tape");
 	if (err == 0) {
 		check(bind_remote_deliver(page->window, &dst_tape, "http://127.0.0.1", "*", &from) == 0,
@@ -5737,7 +5644,8 @@ test_real_engine_values(
 	wb_buffer_init(&golden);
 	check(load_hex_file(hex_path, "value-kinds", &golden) == 0, "load the second sample in real engine");
 	check(run_script_ascii(page, kinds_check_js) == 0, "install the second sample's checker");
-	err = value_bytes_to_tape(golden.data, golden.length, &dst_tape);
+	bind_tape_init(&dst_tape);
+	err = bind_idb_value_read(golden.data, golden.length, &dst_tape);
 	check(err == 0, "decode the second sample to tape");
 	if (err == 0) {
 		check(bind_remote_deliver(page->window, &dst_tape, "http://127.0.0.1", "*", &from) == 0,
@@ -5748,6 +5656,24 @@ test_real_engine_values(
 		check(val_ok == VM_VALUE_TRUE, "second sample JS equality check");
 	}
 
+	bind_tape_release(&dst_tape);
+	wb_buffer_release(&golden);
+
+	/* Delivers the later sample: blocks of bytes, a resizable buffer, causes and a FileList. */
+	wb_buffer_init(&golden);
+	check(load_hex_file(hex_path, "later-kinds", &golden) == 0, "load the later sample in real engine");
+	check(run_script_ascii(page, later_check_js) == 0, "install the later sample's checker");
+	bind_tape_init(&dst_tape);
+	err = bind_idb_value_read(golden.data, golden.length, &dst_tape);
+	check(err == 0, "decode the later sample to tape");
+	if (err == 0) {
+		check(bind_remote_deliver(page->window, &dst_tape, "http://127.0.0.1", "*", &from) == 0,
+		      "deliver the later sample");
+		(void)page_checkpoint(page);
+		val_ok = VM_VALUE_FALSE;
+		(void)global_get(page, "__ok", &val_ok);
+		check(val_ok == VM_VALUE_TRUE, "later sample JS equality check");
+	}
 	bind_tape_release(&dst_tape);
 	wb_buffer_release(&golden);
 
@@ -5764,7 +5690,8 @@ test_real_engine_values(
 					break;
 				}
 				flip_total++;
-				if (value_bytes_to_tape(flip_buf, flip_len, &dst_tape) != 0) {
+				bind_tape_init(&dst_tape);
+				if (bind_idb_value_read(flip_buf, flip_len, &dst_tape) != 0) {
 					flip_bad++;
 				} else {
 					holder = NULL;
@@ -5782,6 +5709,87 @@ test_real_engine_values(
 		check(flip_total > 0U && flip_bad == 0U, "all passing 1-bit flips readable by real bind_remote_read");
 	}
 
+	wb_buffer_release(&encoded);
+}
+
+/*
+ * A value holding a port, an ImageBitmap or an OffscreenCanvas is refused, and
+ * so are bytes cut short; neither leaves memory behind.
+ */
+static void
+test_real_engine_refused(
+	struct page *page)
+{
+	static const char setup_js[] =
+		"window.__refused = (function () {\n"
+		"  var drawn = new OffscreenCanvas(1, 1); drawn.getContext('2d');\n"
+		"  var picture = drawn.transferToImageBitmap();\n"
+		"  var drawn2 = new OffscreenCanvas(1, 1); drawn2.getContext('2d');\n"
+		"  var canvas = new OffscreenCanvas(1, 1);\n"
+		"  return [[picture, []], [{ a: drawn2.transferToImageBitmap() }, []], [canvas, [canvas]]];\n"
+		"})();\n";
+	static const unsigned char cut[] = { 0x01, 0x61, 0x82, 0x07, 0x02, 0x10, 0x11, 0x05, 0x05, 0x41 };
+	struct bind_tape tape;
+	struct bind_tape_item item;
+	struct wb_buffer encoded;
+	char label[64];
+	struct mallinfo2 before;
+	struct mallinfo2 after;
+	vm_value list;
+	vm_value pair;
+	vm_value vals[2];
+	size_t i;
+	size_t j;
+	int err;
+
+	wb_buffer_init(&encoded);
+	check(run_script_ascii(page, setup_js) == 0, "install the refused values");
+	check(global_get(page, "__refused", &list) == 0, "get __refused");
+
+	/* Each of them writes to a tape and not to a value. */
+	for (i = 0; i < 3U; i++) {
+		pair = VM_VALUE_UNDEFINED;
+		check(vm_get(page->realm, list, vm_value_int32((int32_t)i), &pair) == 0, "get a refused pair");
+		for (j = 0; j < 2U; j++)
+			check(vm_get(page->realm, pair, vm_value_int32((int32_t)j), &vals[j]) == 0, "get a refused argument");
+		bind_tape_init(&tape);
+		err = bind_remote_write(page->realm, page->window, vals, 2U, &tape);
+		snprintf(label, sizeof(label), "write refused value %zu to a tape (%d)", i, err);
+		check(err == 0, label);
+		check(bind_idb_value_write(&tape, &encoded) == EINVAL && encoded.length == 0U, "a picture or canvas is not stored");
+
+		/* A failed write keeps nothing. */
+		before = mallinfo2();
+		for (j = 0; j < 4096U; j++)
+			(void)bind_idb_value_write(&tape, &encoded);
+		after = mallinfo2();
+		check(after.uordblks < before.uordblks + 65536U, "refused writes leak nothing");
+		bind_tape_release(&tape);
+	}
+
+	/* A tape that carries a port: its head counts one and names it. */
+	bind_tape_init(&tape);
+	memset(&item, 0, sizeof(item));
+	item.type = BIND_TAPE_NUMBER;
+	item.number = 1.0;
+	check(wb_vector_push(&tape.items, &item) == 0, "push a head of one port");
+	item.number = 7.0;
+	check(wb_vector_push(&tape.items, &item) == 0, "push the port's number");
+	item.type = BIND_TAPE_NULL;
+	check(wb_vector_push(&tape.items, &item) == 0, "push a value beside the port");
+	check(bind_idb_value_write(&tape, &encoded) == EINVAL && encoded.length == 0U, "a port is not stored");
+	bind_tape_release(&tape);
+
+	/* Bytes cut short after a block leave an empty tape, and nothing behind. */
+	bind_tape_init(&tape);
+	err = bind_idb_value_read(cut, sizeof(cut), &tape);
+	check(err == EINVAL && tape.items.count == 0U, "cut bytes read into no tape");
+	before = mallinfo2();
+	for (j = 0; j < 4096U; j++)
+		(void)bind_idb_value_read(cut, sizeof(cut), &tape);
+	after = mallinfo2();
+	check(after.uordblks < before.uordblks + 65536U, "failed reads leak nothing");
+	bind_tape_release(&tape);
 	wb_buffer_release(&encoded);
 }
 
@@ -5874,7 +5882,7 @@ test_real_engine_key_paths(
 		check(global_get(page, "__cur", &js_val) == 0, "get JS path value");
 		bind_tape_init(&tape);
 		check(bind_remote_write(page->realm, page->window, &js_val, 1U, &tape) == 0, "write JS path tape");
-		check(tape_to_value_bytes(&tape, &encoded) == 0, "encode JS path tape");
+		check(bind_idb_value_write(&tape, &encoded) == 0, "encode JS path tape");
 		bind_tape_release(&tape);
 		check(wb_idb_value_open(encoded.data, encoded.length, &opened) == 0, "open JS path value");
 		plen = strlen(path_cases[i].path);
@@ -5901,7 +5909,7 @@ test_real_engine_key_paths(
 		check(global_get(page, "__cur", &js_val) == 0, "get JS inject value");
 		bind_tape_init(&tape);
 		check(bind_remote_write(page->realm, page->window, &js_val, 1U, &tape) == 0, "write JS inject tape");
-		check(tape_to_value_bytes(&tape, &encoded) == 0, "encode JS inject tape");
+		check(bind_idb_value_write(&tape, &encoded) == 0, "encode JS inject tape");
 		bind_tape_release(&tape);
 		check(wb_idb_value_open(encoded.data, encoded.length, &opened) == 0, "open JS inject value");
 		plen = strlen(inject_cases[i].path);
@@ -5944,6 +5952,7 @@ main(
 		if (err == 0 && page->window != NULL) {
 			test_real_engine_values(page, hex_path, flip_dump_path);
 			test_real_engine_key_paths(page);
+			test_real_engine_refused(page);
 		}
 		page_destroy(page);
 	}
