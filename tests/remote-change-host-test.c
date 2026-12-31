@@ -21,7 +21,8 @@
  * failure with the connection kept never stops a change for good; and that
  * what another client wrote is left as it is.
  *
- * fsync is wrapped (--wrap) for the failures of the disk, and pread to make
+ * fsync is wrapped (--wrap) for the failures of the disk, with open and close
+ * for the disk that loses bytes (tests/remote-disk-fake.h), and pread to make
  * the comparing of a long file slow.
  *
  *   remote-change-host-test DIR [--small]
@@ -32,6 +33,7 @@
 
 #include "userland/desktop/remotefiles/change.h"
 #include "tests/remote-backend-fake.h"
+#include "tests/remote-disk-fake.h"
 
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -245,6 +247,7 @@ static void test_halt(void);
 static void test_end_failure(void);
 static void test_take_after_move(void);
 static void test_sync_failure(void);
+static void test_disk_lost(void);
 static void test_left(void);
 static void test_concurrent(void);
 static void test_sweep(void);
@@ -297,6 +300,7 @@ main(
 	test_end_failure();
 	test_take_after_move();
 	test_sync_failure();
+	test_disk_lost();
 	test_left();
 	test_concurrent();
 	test_other_between_fsyncs();
@@ -349,7 +353,7 @@ __wrap_fsync(
 		errno = error;
 		return -1;
 	}
-	return __real_fsync(descriptor);
+	return disk_fake_fsync(descriptor);
 }
 
 /* Reads through the slowing. */
@@ -890,6 +894,7 @@ world_open(
 	(void)pthread_cond_init(&world->wake, NULL);
 	rf_fake_reset(world->host);
 	spy_reset(world->host);
+	disk_fake_reset();
 	world_start(world);
 }
 
@@ -2371,6 +2376,67 @@ test_sync_failure(void)
 	fault_hits = 0;
 	(void)pthread_mutex_unlock(&fault_lock);
 	printf("flush of the bytes failed: record OPEN, blocked, fsync EIO once, then sent\n");
+}
+
+/*
+ * The disk loses a part of what a program wrote when it writes it back: the
+ * server's file stays as it was, every fsync says EIO, and nothing is sent.
+ * In the second turn the program's own fsync is told first, and only the
+ * descriptor opened when the change began still sees it.
+ */
+static void
+test_disk_lost(void)
+{
+	struct world world;
+	struct content content;
+	struct fsync_result result;
+	struct fsync_result again;
+	struct rf_change *joined;
+	struct rf_info info;
+	unsigned char original[100000];
+	int descriptor;
+	int by_program;
+	int flushed;
+	int same;
+
+	for (by_program = 0; by_program < 2; by_program++) {
+		world_open(&world, 2, 20);
+		server_put(&world, "a.txt", sizeof(original), 1);
+		pattern(original, sizeof(original), 1);
+		content_open(&world, "a.txt", &content);
+		disk_fake_arm(world.edit_dir, EIO, 110, 100, 1);
+		content_begin(&world, &content);
+		CHECK(rf_changes_join(world.changes, NODE, &joined, &info, &descriptor) == 0);
+		content_write(&content, 10, 200, 2);
+		spy_plan(0, 0, SPY_PASS, 0, 0);
+		if (by_program != 0) {
+			flushed = fsync(descriptor);
+			CHECK(flushed != 0 && errno == EIO);
+		}
+		content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+		CHECK(wait_blocked(&world, 1, LONG_MS));
+		result_open(&result);
+		rf_changes_sync(world.changes, joined, result_done, &result);
+		CHECK(result_wait(&result, LONG_MS) == EIO);
+		result_open(&again);
+		rf_changes_sync(world.changes, joined, result_done, &again);
+		CHECK(result_wait(&again, LONG_MS) == EIO);
+		pause_ms(200);
+		same = server_is(&world, "a.txt", original, sizeof(original));
+		if (same == 0)
+			fprintf(stderr, "the server holds torn bytes\n");
+		CHECK(same);
+		CHECK(record_says(&world, "phase open"));
+		CHECK(disk_fake_failures() != 0U);
+		rf_changes_leave(world.changes, joined, RF_CHANGE_SAME, NULL, NULL);
+		(void)close(descriptor);
+		content_close(&content);
+		world_close(&world);
+		if (by_program == 0)
+			printf("disk lost bytes after the close: fsync EIO twice, the server keeps the old file\n");
+		else
+			printf("disk lost bytes, the program told first: the close sends nothing, the server keeps the old file\n");
+	}
 }
 
 /* What an earlier run left, of any phase that is not SENT, is counted and not sent. */
