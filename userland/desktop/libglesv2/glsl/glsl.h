@@ -103,6 +103,13 @@
  * is not given is not there, whatever the shader asks for.
  */
 #define GLSL_WEBGL_STANDARD_DERIVATIVES	0x1U
+#define GLSL_WEBGL_TEXTURE_LOD		0x2U
+#define GLSL_WEBGL_FRAG_DEPTH		0x4U
+#define GLSL_WEBGL_DRAW_BUFFERS		0x8U
+#define GLSL_WEBGL_EXTENSIONS_ALL	0xfU
+
+/* The most draw buffers a web page's shader of GLSL_WEBGL_DRAW_BUFFERS may write. */
+#define GLSL_WEBGL_MAX_DRAW_BUFFERS	8U
 
 /*
  * The most a WebGL shader may be: the bytes of its source, and the levels
@@ -417,14 +424,16 @@ struct glsl_shader *glsl_compile_features(unsigned stage, const char *source, un
 /*
  * Compiles a shader of a web page, which nothing is trusted of.  webgl is
  * the version of the context (1 or 2), extensions the GLSL_WEBGL_* the page
- * enabled.  Beyond what glsl_compile checks, the shader keeps to WebGL's
+ * enabled, and draw_buffers the number of draw buffers (1 to
+ * GLSL_WEBGL_MAX_DRAW_BUFFERS) a shader of GLSL_WEBGL_DRAW_BUFFERS sees,
+ * 1 without that bit.  Beyond what glsl_compile checks, the shader keeps to WebGL's
  * language (its versions, reserved names and lengths) and to the limits
  * above, and every subscript the shader computes is brought inside what it
  * indexes, so that no memory outside it is read or written on a device
  * without robustBufferAccess.  Returns the shader, or NULL with the reasons
  * in *log, as glsl_compile does.
  */
-struct glsl_shader *glsl_compile_webgl(unsigned stage, const char *source, unsigned webgl, unsigned extensions, char **log);
+struct glsl_shader *glsl_compile_webgl(unsigned stage, const char *source, unsigned webgl, unsigned extensions, unsigned draw_buffers, char **log);
 
 /* Frees a compiled shader. */
 void glsl_shader_free(struct glsl_shader *shader);

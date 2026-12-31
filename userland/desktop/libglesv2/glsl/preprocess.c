@@ -185,6 +185,7 @@ static void pp_line_of_source(struct pp_state *state, struct glsl_token *tokens,
 static void pp_start(struct pp_state *state);
 static void pp_define_special(struct pp_state *state, const char *name, unsigned special);
 static void pp_define_text(struct pp_state *state, const char *name, const char *value);
+static void pp_define_web_extensions(struct pp_state *state);
 static unsigned pp_directive_number(const struct glsl_token *name);
 static void pp_directive(struct pp_state *state, const struct glsl_token *line, unsigned count);
 static void pp_version(struct pp_state *state, const struct glsl_token *line, unsigned count, unsigned directive_line);
@@ -344,7 +345,8 @@ pp_start(
 	/*
 	 * OpenGL ES's macros: GL_ES, high precision in fragment shaders, and
 	 * (1.00) the derivatives extension -- which a web page's shader has
-	 * only when its context is WebGL 1 and the page enabled it.
+	 * only when its context is WebGL 1 and the page enabled it, as it has
+	 * the other extensions of a web page.
 	 */
 	if (state->shader->es) {
 		pp_define_text(state, "GL_ES", "1");
@@ -357,6 +359,8 @@ pp_start(
 			derivatives = 0;
 		if (derivatives)
 			pp_define_text(state, "GL_OES_standard_derivatives", "1");
+		if (state->shader->webgl == 1U)
+			pp_define_web_extensions(state);
 	}
 
 	/* The desktop profiles of 1.50 on (a shader that names none is core), and the doubles and GL_ARB_gpu_shader5 on a device that has them. */
@@ -421,6 +425,23 @@ pp_define_text(
 	macro->body_count = count;
 	macro->next = state->macros;
 	state->macros = macro;
+}
+
+/* Defines the macro of each extension, but derivatives, that the page enabled for its WebGL 1 shader. */
+static void
+pp_define_web_extensions(
+	struct pp_state *state)
+{
+	unsigned extensions;
+
+	/* The lookups with a level or gradients. */
+	extensions = state->shader->webgl_extensions;
+	if ((extensions & GLSL_WEBGL_TEXTURE_LOD) != 0U)
+		pp_define_text(state, "GL_EXT_shader_texture_lod", "1");
+
+	/* The depth a fragment shader writes. */
+	if ((extensions & GLSL_WEBGL_FRAG_DEPTH) != 0U)
+		pp_define_text(state, "GL_EXT_frag_depth", "1");
 }
 
 /* Returns the PP_DIRECTIVE_* a directive's name token names. */

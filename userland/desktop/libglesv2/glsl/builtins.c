@@ -304,6 +304,16 @@ static const struct glsl_builtin builtins_table[] = {
 	{ "textureCube", "4c3", GLSL_BI_SPECIAL, GLSL_SPECIAL_TEXTURE, BI_BOTH, GLSL_IN_LEGACY },
 	{ "textureCube", "4c3f", GLSL_BI_SPECIAL, GLSL_SPECIAL_TEXTURE_BIAS, BI_FRAGMENT, GLSL_IN_LEGACY },
 	{ "textureCubeLod", "4c3f", GLSL_BI_SPECIAL, GLSL_SPECIAL_TEXTURE_LOD, BI_VERTEX, GLSL_IN_LEGACY },
+
+	/* EXT_shader_texture_lod's lookups of a web page's 1.00 fragment shader. */
+	{ "texture2DLodEXT", "4d2f", GLSL_BI_SPECIAL, GLSL_SPECIAL_TEXTURE_LOD, BI_FRAGMENT, GLSL_IN_ES100 | GLSL_IN_TEXTURE_LOD },
+	{ "texture2DProjLodEXT", "4d3f", GLSL_BI_SPECIAL, GLSL_SPECIAL_TEXTURE_PROJ_LOD, BI_FRAGMENT, GLSL_IN_ES100 | GLSL_IN_TEXTURE_LOD },
+	{ "texture2DProjLodEXT", "4d4f", GLSL_BI_SPECIAL, GLSL_SPECIAL_TEXTURE_PROJ_LOD, BI_FRAGMENT, GLSL_IN_ES100 | GLSL_IN_TEXTURE_LOD },
+	{ "textureCubeLodEXT", "4c3f", GLSL_BI_SPECIAL, GLSL_SPECIAL_TEXTURE_LOD, BI_FRAGMENT, GLSL_IN_ES100 | GLSL_IN_TEXTURE_LOD },
+	{ "texture2DGradEXT", "4d222", GLSL_BI_SPECIAL, GLSL_SPECIAL_TEXTURE_GRAD, BI_FRAGMENT, GLSL_IN_ES100 | GLSL_IN_TEXTURE_LOD },
+	{ "texture2DProjGradEXT", "4d322", GLSL_BI_SPECIAL, GLSL_SPECIAL_TEXTURE_PROJ_GRAD, BI_FRAGMENT, GLSL_IN_ES100 | GLSL_IN_TEXTURE_LOD },
+	{ "texture2DProjGradEXT", "4d422", GLSL_BI_SPECIAL, GLSL_SPECIAL_TEXTURE_PROJ_GRAD, BI_FRAGMENT, GLSL_IN_ES100 | GLSL_IN_TEXTURE_LOD },
+	{ "textureCubeGradEXT", "4c333", GLSL_BI_SPECIAL, GLSL_SPECIAL_TEXTURE_GRAD, BI_FRAGMENT, GLSL_IN_ES100 | GLSL_IN_TEXTURE_LOD },
 	{ "texture1D", "4af", GLSL_BI_SPECIAL, GLSL_SPECIAL_TEXTURE, BI_BOTH, GLSL_IN_DESKTOP },
 	{ "texture1D", "4aff", GLSL_BI_SPECIAL, GLSL_SPECIAL_TEXTURE_BIAS, BI_FRAGMENT, GLSL_IN_DESKTOP },
 	{ "texture1DProj", "4a2", GLSL_BI_SPECIAL, GLSL_SPECIAL_TEXTURE_PROJ, BI_BOTH, GLSL_IN_DESKTOP },
@@ -750,6 +760,10 @@ glsl_builtin_match(
 	if ((builtin->versions & GLSL_IN_DERIVATIVES) != 0U && shader->es && shader->version < GLSL_VERSION_ES300 && !shader->derivatives)
 		return 0;
 
+	/* So do the lookups of EXT_shader_texture_lod. */
+	if ((builtin->versions & GLSL_IN_TEXTURE_LOD) != 0U && !shader->texture_lod)
+		return 0;
+
 	/* The number of arguments. */
 	length = strlen(builtin->signature);
 	if (length != count + 1U)
@@ -894,9 +908,12 @@ glsl_builtin_variables(
 		builtins_variable(shader, "gl_FragData", type, GLSL_VAR_OUTPUT, GLSL_BUILTIN_FRAG_DATA);
 	}
 
-	/* The depth, which OpenGL ES 1.00 does not have. */
-	if ((mask & GLSL_IN_ES100) == 0U)
+	/* The depth, which OpenGL ES 1.00 does not have but by EXT_frag_depth, under that name. */
+	if ((mask & GLSL_IN_ES100) == 0U) {
 		builtins_variable(shader, "gl_FragDepth", glsl_type_scalar(GLSL_BASE_FLOAT), GLSL_VAR_OUTPUT, GLSL_BUILTIN_FRAG_DEPTH);
+	} else if (shader->frag_depth) {
+		builtins_variable(shader, "gl_FragDepthEXT", glsl_type_scalar(GLSL_BASE_FLOAT), GLSL_VAR_OUTPUT, GLSL_BUILTIN_FRAG_DEPTH);
+	}
 
 	/* Per-sample shading's: the sample shaded, its position in the pixel, the mask it writes. */
 	type = glsl_type_array(&shader->arena, glsl_type_scalar(GLSL_BASE_INT), 1U);

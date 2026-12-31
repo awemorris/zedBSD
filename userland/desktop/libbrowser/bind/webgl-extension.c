@@ -188,7 +188,9 @@ static const struct webgl_extension_entry webgl_extensions[WEBGL_EXTENSIONS] = {
 	[WEBGL_EXT_DERIVATIVES] = { "OES_standard_derivatives", "OESStandardDerivatives", webgl_derivatives_constants, webgl_no_methods },
 	[WEBGL_EXT_MINMAX] = { "EXT_blend_minmax", "EXTBlendMinMax", webgl_minmax_constants, webgl_no_methods },
 	[WEBGL_EXT_ANISOTROPIC] = { "EXT_texture_filter_anisotropic", "EXTTextureFilterAnisotropic", webgl_anisotropic_constants, webgl_no_methods },
-	[WEBGL_EXT_RENDERER_INFO] = { "WEBGL_debug_renderer_info", "WEBGLDebugRendererInfo", webgl_renderer_info_constants, webgl_no_methods }
+	[WEBGL_EXT_RENDERER_INFO] = { "WEBGL_debug_renderer_info", "WEBGLDebugRendererInfo", webgl_renderer_info_constants, webgl_no_methods },
+	[WEBGL_EXT_TEXTURE_LOD] = { "EXT_shader_texture_lod", "EXTShaderTextureLod", webgl_no_constants, webgl_no_methods },
+	[WEBGL_EXT_FRAG_DEPTH] = { "EXT_frag_depth", "EXTFragDepth", webgl_no_constants, webgl_no_methods }
 };
 
 /*

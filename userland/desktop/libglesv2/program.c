@@ -846,7 +846,9 @@ glCompileWebShaderZEDBSD(
 	}
 
 	/* A WebGL version there is, and extensions there are. */
-	unknown = extensions & ~(GLbitfield)GL_WEB_SHADER_STANDARD_DERIVATIVES_BIT_ZEDBSD;
+	unknown = extensions & ~(GLbitfield)(GL_WEB_SHADER_STANDARD_DERIVATIVES_BIT_ZEDBSD |
+					     GL_WEB_SHADER_TEXTURE_LOD_BIT_ZEDBSD |
+					     GL_WEB_SHADER_FRAG_DEPTH_BIT_ZEDBSD);
 	if (version < 1U || version > 2U || unknown != 0U) {
 		gles_error(context, GL_INVALID_VALUE);
 		return;
@@ -856,6 +858,10 @@ glCompileWebShaderZEDBSD(
 	enabled = 0U;
 	if ((extensions & GL_WEB_SHADER_STANDARD_DERIVATIVES_BIT_ZEDBSD) != 0U)
 		enabled |= GLSL_WEBGL_STANDARD_DERIVATIVES;
+	if ((extensions & GL_WEB_SHADER_TEXTURE_LOD_BIT_ZEDBSD) != 0U)
+		enabled |= GLSL_WEBGL_TEXTURE_LOD;
+	if ((extensions & GL_WEB_SHADER_FRAG_DEPTH_BIT_ZEDBSD) != 0U)
+		enabled |= GLSL_WEBGL_FRAG_DEPTH;
 
 	/* The call, timed as glCompileShader is. */
 	started = gles_time_begin();
@@ -957,7 +963,7 @@ program_compile(
 		compiled = glsl_compile_features(stage, shader->source, version, features, &log);
 	} else {
 		/* A web page's shader: WebGL's language, with none of the optional features. */
-		compiled = glsl_compile_webgl(stage, shader->source, webgl, extensions, &log);
+		compiled = glsl_compile_webgl(stage, shader->source, webgl, extensions, 1U, &log);
 	}
 
 	/* The log (errors, or the warnings of a shader that compiled). */
