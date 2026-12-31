@@ -2235,6 +2235,7 @@ page_start_scripts(
 	host.fonts_matching = page_fonts_matching;
 	host.fonts_watch = page_fonts_watch;
 	host.animation_tick = page_animation_tick;
+	host.timeline_tick = page_timeline_tick;
 	host.animation_catch_up = page_animation_catch_up;
 	host.animation_time = page_animation_time;
 	host.animation_elapsed = page_animation_elapsed;
@@ -2247,6 +2248,8 @@ page_start_scripts(
 	host.import_module = page_import_module;
 	host.textarea_wrapped_value = page_textarea_wrapped_value;
 	host.view_transition_pseudo_name = page_view_transition_pseudo_name;
+	host.view_transition_keyframes = page_view_transition_keyframes;
+	host.view_transition_rules = page_view_transition_rules_shown;
 	host.link_sheet = page_sheets_link;
 	host.link_sheet_state = page_sheets_link_state;
 	host.import_sheet_state = page_sheets_import_state;

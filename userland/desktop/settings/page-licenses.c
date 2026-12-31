@@ -76,14 +76,14 @@ static void licenses_show_file(struct se_app *app, size_t file);
 static void licenses_reset_text(struct se_app *app);
 static void licenses_path(const struct se_license_group *group, const struct se_license_row *row, const struct se_license_file *file, char *out, size_t size);
 static int licenses_draw_list(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
-static int licenses_draw_group(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const struct se_license_group *group, const char *title, size_t first, int *moved);
+static int licenses_draw_group(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const struct se_license_group *group, const char *title, size_t first);
 static void licenses_draw_row(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const struct se_license_row *row, size_t index, int last);
 static int licenses_draw_heading(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const char *title);
 static int licenses_draw_text(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 static int licenses_draw_meta(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const struct se_license_row *row);
 static int licenses_draw_wrapped(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const char *string, kl_color color);
 static int licenses_draw_tabs(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const struct se_license_row *row);
-static int licenses_draw_body(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const struct se_license_group *group, const struct se_license_row *row, int *moved);
+static int licenses_draw_body(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const struct se_license_group *group, const struct se_license_row *row);
 static int licenses_draw_others(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const struct se_license_row *row);
 static int licenses_message(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const char *pattern, const char *first, const char *second, kl_color color);
 static void licenses_format(const char *pattern, const char *first, const char *second, char *out, size_t size);
@@ -91,7 +91,7 @@ static void licenses_fit_path(struct se_app *app, const char *pattern, const cha
 static void licenses_elide(const char *path, size_t count, size_t keep, char *out, size_t size);
 static void licenses_card(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, int height, const char *title);
 static int licenses_visible(const struct se_app *app, int top, int height);
-static int licenses_wrap(struct se_app *app, int line_top, int width);
+static void licenses_wrap(struct se_app *app, int line_top, int width);
 static void licenses_wrap_step(struct se_app *app, int width);
 static void licenses_wrap_line(struct se_app *app, size_t from, int width, size_t *length, size_t *next);
 static int licenses_add_line(struct se_app *app, size_t start, size_t length);
@@ -700,7 +700,6 @@ licenses_draw_list(
 	size_t first;
 	unsigned root;
 	int errors;
-	int moved;
 	int y;
 
 	/* The heading with its Back. */
@@ -714,7 +713,6 @@ licenses_draw_list(
 	/* A card for each root there is: the system's, then the added packages'. */
 	first = 0;
 	errors = 0;
-	moved = 0;
 	for (root = 0; root < SE_LICENSE_ROOTS; root++) {
 		group = &app->licenses.list.groups[root];
 		title = ZEDBSD_OS_NAME;
@@ -723,7 +721,7 @@ licenses_draw_list(
 
 		/* Draws the card of a root that is there. */
 		if (group->present)
-			y = licenses_draw_group(app, canvas, x, y, width, group, title, first, &moved);
+			y = licenses_draw_group(app, canvas, x, y, width, group, title, first);
 
 		/* Remembers a wrong item of an index. */
 		if (group->errors)
@@ -740,11 +738,11 @@ licenses_draw_list(
 	/* The chosen row has been brought into sight. */
 	app->licenses.reveal = 0;
 
-	/* A scroll that moved for the chosen row is taken off the height, so that it is not clipped. */
-	return y - moved;
+	/* Succeeded: the edge below the cards, as they were drawn (a scroll moved for the chosen row does not change the page's height). */
+	return y;
 }
 
-/* Draws the card of one root; *moved adds what the chosen row's reveal scrolled by. */
+/* Draws the card of one root, scrolling the chosen row of it into the pane. */
 static int
 licenses_draw_group(
 	struct se_app *app,
@@ -754,8 +752,7 @@ licenses_draw_group(
 	int width,
 	const struct se_license_group *group,
 	const char *title,
-	size_t first,
-	int *moved)
+	size_t first)
 {
 	const struct kl_rect *pane;
 	char path[LICENSES_PATH_TEXT];
@@ -809,11 +806,9 @@ licenses_draw_group(
 		if (app->page_scroll < 0)
 			app->page_scroll = 0;
 
-		/* Takes account of the scroll the choice caused. */
-		if (app->page_scroll != before) {
-			*moved += app->page_scroll - before;
+		/* A scroll the choice caused is drawn by another frame. */
+		if (app->page_scroll != before)
 			app->dirty = 1;
-		}
 	}
 
 	/* The rows on screen. */
@@ -960,7 +955,6 @@ licenses_draw_text(
 	struct se_license_group *group;
 	struct se_license_row *row;
 	char path[LICENSES_PATH_TEXT];
-	int moved;
 	int y;
 
 	/* The row shown (it stays while the list does). */
@@ -986,13 +980,12 @@ licenses_draw_text(
 	}
 
 	/* The tabs of the texts, the text and the other files. */
-	moved = 0;
 	y = licenses_draw_tabs(app, canvas, x, y + LICENSES_GAP, width, row);
-	y = licenses_draw_body(app, canvas, x, y, width, group, row, &moved);
+	y = licenses_draw_body(app, canvas, x, y, width, group, row);
 	y = licenses_draw_others(app, canvas, x, y, width, row);
 
-	/* A scroll that moved to keep the top line is taken off the height, so that it is not clipped. */
-	return y - moved;
+	/* Succeeded: the edge below them, as they were drawn (a scroll that moved to keep the top line does not change the page's height). */
+	return y;
 }
 
 /* Draws the version, license and page of a row, its note, and whether its index was wrong. */
@@ -1163,7 +1156,7 @@ licenses_draw_tabs(
 	return y + LICENSES_BUTTON + LICENSES_GAP;
 }
 
-/* Draws the shown file's text, or why there is none; *moved adds what keeping the top line scrolled by. */
+/* Draws the shown file's text, or why there is none. */
 static int
 licenses_draw_body(
 	struct se_app *app,
@@ -1172,8 +1165,7 @@ licenses_draw_body(
 	int top,
 	int width,
 	const struct se_license_group *group,
-	const struct se_license_row *row,
-	int *moved)
+	const struct se_license_row *row)
 {
 	const struct se_license_file *file;
 	const struct se_license_line *line;
@@ -1215,7 +1207,7 @@ licenses_draw_body(
 	licenses->line_height = metrics.height + 2;
 	line_top = top + 12;
 	text_width = width - 2 * LICENSES_PAD;
-	*moved += licenses_wrap(app, line_top, text_width);
+	licenses_wrap(app, line_top, text_width);
 
 	/* The page's height counts the lines there are, or those kept for while they are cut again. */
 	count = licenses->line_count;
@@ -1605,9 +1597,8 @@ licenses_visible(
  * Cuts the text into lines of a width, a part a frame.  When the width
  * changed, the line at the top of the pane is remembered by its place in
  * the text, and the page is scrolled back to it once it is cut again.
- * Returns how far the page was scrolled by that.
  */
-static int
+static void
 licenses_wrap(
 	struct se_app *app,
 	int line_top,
@@ -1683,9 +1674,6 @@ licenses_wrap(
 
 	/* Remembers where the text stands on the page. */
 	licenses->body_top = line_top - moved;
-
-	/* Succeeded: how far the page moved. */
-	return moved;
 }
 
 /* Cuts more of the text into lines, up to a frame's share. */

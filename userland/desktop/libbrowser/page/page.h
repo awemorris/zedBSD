@@ -2101,7 +2101,8 @@ struct page {
 	 */
 	uint32_t transition_frame;
 	uint32_t laid_out_transition_frame;
-	double transition_shown;
+	/* The page's time the shown tree was last laid out for (page_view_transition_tick). */
+	double transition_ticked;
 	/* The count of the numbers given to the names of the view transitions of the page and its frames. */
 	uint32_t transition_serial;
 	/* Whether a view transition is active and its types (for :active-view-transition; the style engines are told). */
@@ -3198,6 +3199,10 @@ int page_view_transition_tick(struct page *page);
 int page_view_transition_follow(struct page *page);
 void page_view_transition_forget(struct css_motions *motions, const struct dom_document *document);
 int page_view_transition_pseudo_name(void *context, const struct dom_element *element, int pseudo, struct wb_units *units);
+int page_view_transition_keyframes(void *context, const struct dom_element *element, const struct vm_string *name, struct wb_units *units);
+int page_view_transition_look(struct dom_document *document, struct layout_transition *transition, const struct layout_box *root, int old_state, int *changed);
+int page_view_transition_rules(struct layout_transition *transition, int *changed);
+void page_view_transition_rules_shown(void *context, const struct dom_document *document, const uint16_t **units, size_t *length);
 /* Notes the change of the elements that have a transition running (the script's frame callback); gives how many transitions still run. */
 int page_animation_tick(void *context, int *rest);
 void page_animation_catch_up(void *context);
@@ -3282,6 +3287,13 @@ struct page_scroll_state {
 };
 int page_user_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
 int page_script_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
+const struct layout_box *page_layout_box(struct page *page, const struct dom_node *node);
+/* The scroll timelines (timeline.c). */
+void page_timeline_tick(void *context, struct bind_window *window);
+int page_timelines_settle(struct page *page);
+int page_child_timelines_settle(struct page *page, struct bind_window *window, const struct layout_tree *tree, double width, double height, double zoom);
+void page_timelines_changed(void *context, unsigned count);
+void page_child_timelines_changed(void *context, unsigned count);
 /* CSS Scroll Snap (snap.c): the person's inputs held and put on a snap position, a script's places put on one, and what rests on one kept there by a layout. */
 int page_snap_settle(struct page *page, struct dom_document *document, const struct layout_tree *tree, double width, double height, double zoom);
 void page_snap_forget(struct page *page);
