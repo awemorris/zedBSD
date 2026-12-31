@@ -88,6 +88,24 @@ fake_asked(const char *request)
 }
 
 int
+fake_answered(uint32_t number, const char *secret)
+{
+	size_t index;
+	int count;
+
+	count = 0;
+	for (index = 0U; index < fake_client.answer_count; index++) {
+		if (fake_client.answer_numbers[index] != number)
+			continue;
+		if (secret == NULL && fake_client.answer_no_secret[index])
+			count++;
+		if (secret != NULL && !fake_client.answer_no_secret[index] && strcmp(fake_client.answer_secrets[index], secret) == 0)
+			count++;
+	}
+	return count;
+}
+
+int
 rf_client_open(const char *name, const char *answers, void (*notify)(void *context), void *context, struct rf_client **client)
 {
 	(void)name;
@@ -207,7 +225,14 @@ rf_client_answer(struct rf_client *client, uint32_t number, const char *user, co
 {
 	(void)client;
 	(void)user;
-	(void)secret;
+	if (fake_client.answer_count < FAKE_ANSWERS) {
+		fake_client.answer_numbers[fake_client.answer_count] = number;
+		if (secret == NULL)
+			fake_client.answer_no_secret[fake_client.answer_count] = 1;
+		else
+			(void)snprintf(fake_client.answer_secrets[fake_client.answer_count], sizeof(fake_client.answer_secrets[0]), "%s", secret);
+		fake_client.answer_count++;
+	}
 	return fake_request(NULL, "answer %u remember=%d", (unsigned)number, remember);
 }
 
