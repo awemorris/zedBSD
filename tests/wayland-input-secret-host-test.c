@@ -19,6 +19,10 @@
  * the events counted then are not counted.  On the desktop, in an ordinary
  * field, the same presses are logged.
  *
+ * It also checks that a character typed with Super held reaches no field on
+ * the login screen and the lock screen (Super+L leaves no "l" there), while
+ * the other modifiers type as before.
+ *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/wayland -Iapps/keiland/include -no-pie \
  *    -Wl,--unresolved-symbols=ignore-all \
@@ -32,7 +36,9 @@
  *    userland/desktop/wayland/secret-log.c \
  *    userland/desktop/wayland/lock-keypad.c userland/desktop/wayland/edge.c \
  *    userland/desktop/libkeiland/motion.c \
- *    userland/desktop/wayland/typed-character.c -o <out> -lm && <out>
+ *    userland/desktop/wayland/typed-character.c \
+ *    userland/desktop/wayland/lock-key.c \
+ *    userland/desktop/wayland/lock-swipe.c -o <out> -lm && <out>
  */
 
 #include "userland/desktop/wayland/touch.c"
@@ -55,6 +61,10 @@ static int test_passphrase;
 
 /* Whether the rest of a security key's PIN is kept from the window. */
 static int test_draining;
+
+/* Whether the faked dialogs let a key pass on to the seat's own handling, and the locks asked of the manager. */
+static int test_through;
+static unsigned test_lock_asks;
 
 /* Whether the focused surface has an enabled text input, and where the faked on-screen keyboard begins (0: closed). */
 static int test_enabled = 1;
@@ -102,8 +112,10 @@ int kwl_key_ask_motion(struct kwl_server *server) { (void)server; return 0; }
 void kwl_key_ask_pressed(struct kwl_object *surface) { (void)surface; }
 int kwl_admin_ask_holds(struct kwl_server *server) { return test_dialog && !server->locked; }
 int kwl_admin_ask_showing(void) { return test_dialog; }
-/* The key is taken once it has been logged, so that the rest of the seat stays faked. */
-int kwl_admin_ask_key(struct kwl_server *server, uint32_t key, uint32_t state) { (void)server; (void)key; (void)state; return 1; }
+/* The key is taken once it has been logged, so that the rest of the seat stays faked, unless a case lets it pass. */
+int kwl_admin_ask_key(struct kwl_server *server, uint32_t key, uint32_t state) { (void)server; (void)key; (void)state; return !test_through; }
+int kwl_confirm_ask_key(struct kwl_server *server, uint32_t key, uint32_t state) { (void)server; (void)key; (void)state; return 0; }
+int kl_backend_session_lock_state(struct kl_backend *backend, unsigned locked) { (void)backend; test_lock_asks += locked; return 0; }
 int kwl_volume_media_key(struct kwl_server *server, uint32_t key, uint32_t state) { (void)server; (void)key; (void)state; return 0; }
 void kwl_titlebar_key_released(uint32_t key) { (void)key; }
 void kwl_menu_key_released(uint32_t key) { (void)key; }
@@ -539,6 +551,93 @@ case_desktop(
 	check(log_holds(before, "KWL TOUCH ignored contact=1 x=640 y=586"), "desktop second finger is placed");
 }
 
+/* One press and release with the modifiers held. */
+static void
+press_with(
+	uint32_t modifiers,
+	uint32_t key)
+{
+	test_server.modifiers = modifiers;
+	kwl_seat_key(&test_server, 12000U, key, 1U);
+	kwl_seat_key(&test_server, 12010U, key, 0U);
+	test_server.modifiers = 0U;
+}
+
+/*
+ * A character typed with Super held is a shortcut: the field of the login
+ * screen and of the lock screen does not get it.  The other modifiers type.
+ */
+static void
+case_super_types_nothing(void)
+{
+	static const char *const names[] = { "login", "lock" };
+	char what[96];
+	unsigned screen;
+
+	test_through = 1;
+	test_server.log_frames = 0U;
+	for (screen = 0U; screen < 2U; screen++) {
+		test_server.greeter = screen == 0U;
+		test_server.locked = screen == 1U;
+		greeter_lock_card = screen == 1U;
+		greeter_waiting = 0U;
+		greeter_starting = 0U;
+		greeter_password_length = 0U;
+		greeter_password[0] = '\0';
+
+		/* Super+L, Super+D and Super+Shift+L (0x40 Super, 0x01 Shift). */
+		press_with(0x40U, 38U);
+		press_with(0x40U, 32U);
+		press_with(0x41U, 38U);
+		snprintf(what, sizeof(what), "%s: Super and a letter types nothing", names[screen]);
+		check(greeter_password_length == 0U, what);
+
+		/* Super let go before the letter: its release types nothing either. */
+		test_server.modifiers = 0x40U;
+		kwl_seat_key(&test_server, 12100U, 38U, 1U);
+		test_server.modifiers = 0U;
+		kwl_seat_key(&test_server, 12110U, 38U, 0U);
+		snprintf(what, sizeof(what), "%s: a letter let go after Super types nothing", names[screen]);
+		check(greeter_password_length == 0U, what);
+
+		/* L alone, with Shift, and with AltGr (0x80) type as before. */
+		press_with(0U, 38U);
+		press_with(0x01U, 38U);
+		press_with(0x80U, 38U);
+		snprintf(what, sizeof(what), "%s: a letter alone, with Shift and with AltGr is typed", names[screen]);
+		check(greeter_password_length == 3U && strcmp(greeter_password, "lLl") == 0, what);
+	}
+
+	/* A lock screen before its card: Super+L brings no card; a letter alone does, and goes into its field. */
+	greeter_lock_card = 0U;
+	greeter_password_length = 0U;
+	greeter_password[0] = '\0';
+	press_with(0x40U, 38U);
+	check(greeter_lock_card == 0U, "lock before the card: Super+L brings no card");
+	check(greeter_password_length == 0U, "lock before the card: Super+L types nothing");
+	press_with(0U, 30U);
+	check(greeter_lock_card != 0U && strcmp(greeter_password, "a") == 0, "lock before the card: a letter brings it and is typed");
+
+	/* While the session starts, Super+L on the login screen still asks for the lock, once. */
+	test_server.locked = 0U;
+	test_server.greeter = 1U;
+	greeter_starting = 1U;
+	greeter_password_length = 0U;
+	greeter_password[0] = '\0';
+	test_lock_asks = 0U;
+	press_with(0x40U, 38U);
+	press_with(0x40U, 38U);
+	check(test_lock_asks == 1U, "starting: Super+L asks for the lock once");
+	check(greeter_password_length == 0U, "starting: Super+L types nothing");
+
+	/* Nothing on the screen. */
+	greeter_starting = 0U;
+	greeter_lock_card = 0U;
+	greeter_password[0] = '\0';
+	test_server.greeter = 0U;
+	test_through = 0;
+}
+
 int
 main(void)
 {
@@ -568,6 +667,7 @@ main(void)
 	case_events_counted();
 	case_frame_lines();
 	case_desktop(&input);
+	case_super_types_nothing();
 
 	fprintf(stderr, "input-secret host test: %u checks, %u failures\n", test_checks, test_failures);
 	return test_failures == 0U ? 0 : 1;
