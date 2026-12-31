@@ -15,6 +15,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* The longest text (UTF-8 bytes) rdp_client_clip_send takes. */
+#define RDP_CLIP_TEXT_MAX		(4U * 1024U * 1024U)
+
 /* Default TCP port for RDP connections. */
 #define RDP_DEFAULT_PORT		3389U
 
