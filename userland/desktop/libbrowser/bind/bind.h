@@ -737,6 +737,11 @@ struct bind_timeline_measure {
 #define BIND_REMOTE_CLOSED	0
 #define BIND_REMOTE_LENGTH	1
 
+/* What a window asks of the view's shared user activation (bind_remote_calls's activation). */
+#define BIND_REMOTE_ACTIVATION_GIVE	0
+#define BIND_REMOTE_ACTIVATION_USE	1
+#define BIND_REMOTE_ACTIVATION_READ	2
+
 /*
  * Web Locks: what a window asks of the registry of its views' locks
  * (bind_lock_calls) and what it hears of a request: granted, its lock
@@ -855,6 +860,13 @@ struct bind_remote_calls {
 	int (*locks)(void *context, const struct bind_lock_calls **calls, void **calls_context);
 	/* Tells the frame of another agent the iframe element shows the state of the full screen (an enum browser_fullscreen). */
 	void (*fullscreen)(void *context, struct dom_element *element, int state);
+	/*
+	 * The user's activation the agents of a view share.  GIVE: the window's user acted at now, which its top-level window
+	 * hears.  READ: *given is when a frame of another agent last gave one, *used when any window of the view last used one
+	 * up (0: never).  USE: takes the activation of the time *given for the whole view at now, and returns 1, or 0 when the
+	 * view used one up at that time or later (of windows that ask at once, one gets it).  GIVE and READ return 0.  NULL: none.
+	 */
+	int (*activation)(void *context, int op, uint64_t now, uint64_t *given, uint64_t *used);
 };
 
 /* What an element asks of a pointer's capture (bind_host.pointer_capture). */
@@ -1637,6 +1649,8 @@ struct bind_mouse {
 	double delta_x;
 	double delta_y;
 	int detail;
+	/* A mousedown whose press made the user's activation at its pointerdown already makes none of its own. */
+	int press_activated;
 };
 
 /*
@@ -2228,6 +2242,8 @@ struct bind_history_copy;
 void bind_window_set_history(struct bind_window *window, uint32_t before, uint32_t after);
 uint32_t bind_window_history_own(const struct bind_window *window);
 uint32_t bind_window_history_at(const struct bind_window *window);
+/* Tells a top-level window that its page is shown (shown nonzero), from when on it hears the activations of frames of other agents, or put away. */
+void bind_window_activation_hear(struct bind_window *window, int shown);
 /* A user's press or key reached a window's document (or a frame in it): the program's Back and Forward stop at each of its entries. */
 void bind_window_history_touch(struct bind_window *window);
 /* Whether one did. */

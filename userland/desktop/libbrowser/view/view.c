@@ -9811,6 +9811,9 @@ view_page_adopt(
 
 	/* A drag of the page shown before is not dropped into this one. */
 	view_drag_forget(view);
+
+	/* From now on what the person does is this page's. */
+	bind_window_activation_hear(page->window, 1);
 }
 
 /* Tells a page (NULL: none) whether the view is seen; a failure of its listeners is reported, as a script's. */
@@ -11454,6 +11457,9 @@ view_keep(
 	 * requests bring is held until then.  The fingers that are down are no longer its.
 	 */
 	page_frames_suspend(page);
+
+	/* Its iframes' frames have ended and give no more activation; a page put away hears none. */
+	bind_window_activation_hear(page->window, 0);
 	page_pdf_suspend(page);
 	page_pointer_put_away(page);
 	page->put_away = 1;
