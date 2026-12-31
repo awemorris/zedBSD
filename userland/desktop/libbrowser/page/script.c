@@ -2178,6 +2178,7 @@ page_start_scripts(
 	host.child_document_size = page_child_document_size;
 	host.child_containers_sync = page_child_containers_sync;
 	host.zero_refresh = page_zero_refresh;
+	host.media_font_unit = page_media_font_unit;
 	host.child_scroll_to = page_child_scroll_to;
 	host.child_motions = page_child_motions;
 	host.child_rendering = page_child_rendering;

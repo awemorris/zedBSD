@@ -689,6 +689,8 @@ struct cascade_zero {
  * styled and what the rules give it, the position of the matching, and what the cascade notes for the engine.
  */
 struct cascade_work {
+	/* How many computations of a style are under way, inside which a media query's font units are measured (else ratios). */
+	int computing;
 	/* The line height in pixels of the element being styled (the lh unit). */
 	float line_px;
 	/*
@@ -1143,6 +1145,8 @@ struct css_engine {
 	 */
 	css_zero_lookup zero_lookup;
 	void *zero_context;
+	/* The key of the initial font's measure for media queries (css_media_font_key), with any measure. */
+	struct css_zero_font media_font;
 	struct cascade_zero zeros[CASCADE_ZEROS];
 	unsigned zero_count;
 	unsigned zero_next;
@@ -1854,6 +1858,7 @@ static struct vm_string *cascade_language_declared(struct dom_element *element);
 static int cascade_language_matches(const struct vm_string *language, const struct vm_string *range);
 static int cascade_places_free(const struct css_selector *selectors, size_t count);
 static int cascade_pseudo_class(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
+static int cascade_vt_type_reserved(const uint16_t *word, size_t length);
 static int cascade_vt_type_matches(const struct css_engine *engine, const struct vm_string *list);
 static int cascade_any_matches(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
 static int cascade_has(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
@@ -1931,6 +1936,7 @@ static const struct css_style *cascade_style_before(struct css_engine *engine, c
 static void cascade_before_drop(struct css_engine *engine, const struct dom_element *element);
 static void cascade_before_drop_all(struct css_engine *engine);
 static void cascade_media_env(const struct css_engine *engine, struct css_media_env *env);
+static float cascade_media_measure(void *context, int measure, int root);
 static size_t cascade_style_home_in(size_t capacity, const struct dom_element *element);
 static size_t cascade_style_home(const struct css_engine *engine, const struct dom_element *element);
 static void cascade_style_drop(struct css_engine *engine, const struct dom_element *element);
@@ -2580,6 +2586,7 @@ css_engine_create(
 		return ENOMEM;
 	created->home = created;
 	created->heap = heap;
+	css_media_font_key(CSS_FONT_MEASURE_ZERO, &created->media_font);
 	created->restyle_whole = 1;
 	created->root_font_size = CASCADE_DEFAULT_FONT_SIZE;
 	created->base_zoom = 1.0f;
@@ -4702,10 +4709,39 @@ cascade_media_env(
 	env->rlh = 0.0f;
 	env->vertical = 0;
 	env->sizeless = 0;
-	env->measure = NULL;
-	env->measure_context = NULL;
+	/* The font units are measured by the initial font; the measure changes only the engine's table of measures. */
+	env->measure = cascade_media_measure;
+	env->measure_context = (void *)engine;
 	env->query_size = NULL;
 	env->style = NULL;
+}
+
+/*
+ * One ex, ch, cap or ic of a media query in CSS pixels, by the initial font at its initial size (the em and rem forms are
+ * the same there).  Negative, which leaves the ratio, where there is no font to ask or no style is being computed.
+ */
+static float
+cascade_media_measure(
+	void *context,
+	int measure,
+	int root)
+{
+	struct css_engine *engine;
+	struct css_zero_font key;
+
+	UNUSED_PARAMETER(root);
+
+	/* The font is asked for the element being styled, whose document it is measured in. */
+	engine = context;
+	if (engine->zero_lookup == NULL || engine->work.current == NULL || engine->work.computing == 0)
+		return -1.0f;
+
+	/* Measured before, or now. */
+	key = engine->media_font;
+	key.measure = measure;
+
+	/* Succeeded: the measure, negative where the font tells none. */
+	return cascade_measure(engine, &key, -1.0f);
 }
 
 /*
@@ -4935,6 +4971,19 @@ css_engine_font_measure(
 
 	/* Succeeded: the measure. */
 	return measured;
+}
+
+/* Makes the key of a measure of the initial font at its initial size, which media queries' font units are measured by. */
+void
+css_media_font_key(
+	int measure,
+	struct css_zero_font *key)
+{
+	struct css_style initial;
+
+	/* The families and the rest the initial values pick. */
+	css_initial_style(&initial);
+	cascade_zero_key(&initial, measure, CSS_MEDIA_EM_PIXELS, key);
 }
 
 /* One rex, rcap, rch or ric (measure) in CSS pixels, measured by the root element's font. */
@@ -8068,6 +8117,17 @@ css_engine_apply_text(
 	return error == ENOMEM ? error : 0;
 }
 
+/* Tells whether a word is not a type a selector can ask for: none, and the names of the user agent's own (-ua-...). */
+static int
+cascade_vt_type_reserved(
+	const uint16_t *word,
+	size_t length)
+{
+	if (css_units_equal_ascii(word, length, "none"))
+		return 1;
+	return length >= 4U && css_units_equal_ascii(word, 4U, "-ua-");
+}
+
 /* Tells whether a space-separated list of types has one the active view transition has. */
 static int
 cascade_vt_type_matches(
@@ -8088,7 +8148,7 @@ cascade_vt_type_matches(
 				word[used++] = vm_string_at(list, index);
 			continue;
 		}
-		if (used > 0) {
+		if (used > 0 && !cascade_vt_type_reserved(word, used)) {
 			for (at = 0; at < engine->vt_type_count; at++) {
 				if (vm_string_equal_units(engine->vt_types[at], word, used))
 					return 1;
@@ -8219,6 +8279,7 @@ cascade_compute_painted(
 	outer_pseudo = engine->work.pseudo_styled;
 	engine->work.pseudo_styled = pseudo;
 	outer_zero = engine->work.zero_style;
+	engine->work.computing++;
 	error = cascade_compute(engine, element, parent, style, pseudo);
 
 	/*
@@ -8273,6 +8334,7 @@ cascade_compute_painted(
 
 	/* The cascades above set it to their own styles, one of which was on the stack of this computation. */
 	engine->work.zero_style = outer_zero;
+	engine->work.computing--;
 	return error;
 }
 
@@ -32591,6 +32653,7 @@ cascade_animation_compose(
 	float most;
 	int nonnegative;
 	int index;
+	int channel;
 
 	/* A logical side is its physical one. */
 	group = cascade_margin_property(group, value->writing_mode, value->direction, value->writing_sideways);
@@ -32638,10 +32701,9 @@ cascade_animation_compose(
 		    cascade_color_resolved(value->outline_color, value));
 		return;
 	case CSS_PROP_ROTATE_X:
-		if ((under->transform_own & CSS_OWN_ROTATE) == 0 || (value->transform_own & CSS_OWN_ROTATE) == 0 ||
-		    memcmp(under->rotate_own, value->rotate_own, 3U * sizeof(float)) != 0)
-			return;
-		value->rotate_own[3] += under->rotate_own[3];
+		/* The motions' table composes it: angles about one axis add, rotations about two multiply. */
+		channel = css_motion_channel("rotate");
+		(void)cascade_motion_style_compose(engine, channel, 0, under, value);
 		return;
 	case CSS_PROP_CLIP_PATH:
 		/* A basic shape adds to one of the same kind; a reference does not add. */
@@ -33133,8 +33195,9 @@ cascade_animation_mix(
 	uint32_t paint_b;
 	int nonnegative;
 	int index;
-	int turns_a;
-	int turns_b;
+	int channel;
+	int smooth;
+	int error;
 
 	/* A logical side is its physical one. */
 	group = cascade_margin_property(group, style->writing_mode, style->direction, style->writing_sideways);
@@ -33292,24 +33355,13 @@ cascade_animation_mix(
 		memcpy(style->clip_edges, edges, sizeof(style->clip_edges));
 		return 1;
 	case CSS_PROP_ROTATE_X:
-		turns_a = (from->transform_own & CSS_OWN_ROTATE) != 0;
-		turns_b = (to->transform_own & CSS_OWN_ROTATE) != 0;
-		if (!turns_a && turns_b) {
-			memcpy(from->rotate_own, to->rotate_own, 3U * sizeof(float));
-			from->rotate_own[3] = 0.0f;
-		}
-		if (turns_a && !turns_b) {
-			memcpy(to->rotate_own, from->rotate_own, 3U * sizeof(float));
-			to->rotate_own[3] = 0.0f;
-		}
-		if (memcmp(from->rotate_own, to->rotate_own, 3U * sizeof(float)) != 0)
+		/* The motions' table mixes it (the caller holds the engine's lock). */
+		channel = css_motion_channel("rotate");
+		smooth = css_motion_style_mixable(channel, from, to);
+		if (!smooth)
 			return 0;
-		memcpy(style->rotate_own, from->rotate_own, 3U * sizeof(float));
-		style->rotate_own[3] = from->rotate_own[3] + (to->rotate_own[3] - from->rotate_own[3]) * share;
-		style->transform_own &= ~CSS_OWN_ROTATE;
-		if (turns_a || turns_b)
-			style->transform_own |= CSS_OWN_ROTATE;
-		return 1;
+		error = css_motion_style_mix(channel, from, to, share, intern, holder, style);
+		return error == 0;
 	case CSS_PROP_OFFSET_ROTATE:
 		/* Mixes angles when both values share auto vs fixed. */
 		if (from->offset_rotate_fixed != to->offset_rotate_fixed)

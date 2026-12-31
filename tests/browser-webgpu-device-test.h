@@ -15,6 +15,7 @@
 #define BROWSER_WEBGPU_DEVICE_TEST_H
 
 #include "browser-webgpu-null.h"
+#include "webgpu/buffer.h"
 #include "webgpu/device.h"
 #include "webgpu/format.h"
 #include "webgpu/session.h"
@@ -50,5 +51,6 @@ void test_forget_replies(struct test_fixture *fixture);
 
 /* The groups of checks. */
 void test_device_cases(void);
+void test_buffer_cases(void);
 
 #endif

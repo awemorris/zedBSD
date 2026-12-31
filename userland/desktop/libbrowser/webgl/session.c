@@ -13,6 +13,8 @@
 
 #include "webgl/internal.h"
 
+#include "gpu/session.h"
+
 #include <errno.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -20,14 +22,16 @@
 
 /*
  * The lock of the table of sessions.  It guards which places are taken and the
- * holds of each session, and is held over no call of EGL.
+ * holds of each session, and is held over no call of EGL; the only lock taken
+ * under it is the leaf lock of the process's GPU sessions (gpu/session.h).
  */
 static pthread_mutex_t sessions_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /*
- * The open sessions of the process.  A null place is free; a place is freed
- * only after its display was terminated, so that no two threads use the
- * display of one key at once.
+ * The open sessions of the process, each at the index of the place it has
+ * among the process's GPU sessions.  A null place has none of WebGL's; a place
+ * is freed only after its display was terminated, so that no two threads use
+ * the display of one key at once.
  */
 static struct webgl_session *sessions[WEBGL_SESSIONS];
 
@@ -154,7 +158,7 @@ webgl_session_current(
 	if (made != EGL_TRUE) {
 		error = eglGetError();
 		if (error == EGL_CONTEXT_LOST)
-			webgl_context_lose(context);
+			webgl_session_lose(session);
 		return EIO;
 	}
 
@@ -215,7 +219,7 @@ webgl_session_flush(
 	/* The swap of a pbuffer shows nothing: it submits and waits. */
 	swapped = eglSwapBuffers(session->display, session->surface);
 	if (swapped != EGL_TRUE) {
-		session->lost = 1;
+		webgl_session_lose(session);
 		return EIO;
 	}
 
@@ -224,13 +228,14 @@ webgl_session_flush(
 }
 
 /*
- * Marks the session of a context, and so all its contexts, lost.
+ * Marks a session, and so all its contexts, lost: its device takes nothing
+ * more.
  */
 void
-webgl_context_lose(
-	struct webgl_context *context)
+webgl_session_lose(
+	struct webgl_session *session)
 {
-	context->session->lost = 1;
+	session->lost = 1;
 }
 
 /* Returns the agent's open session of an origin, or NULL; called with the lock held. */
@@ -266,7 +271,7 @@ session_find(
 	return NULL;
 }
 
-/* Takes a free place and puts a new session there with one hold; called with the lock held.  0, EBUSY or ENOMEM. */
+/* Takes a GPU session's place and puts a new session there with one hold; called with the lock held.  0, EBUSY, EPERM, ENOTSUP or ENOMEM. */
 static int
 session_reserve(
 	struct gpu_share *share,
@@ -274,37 +279,38 @@ session_reserve(
 	const char *origin,
 	struct webgl_session **session)
 {
+	struct gpu_session_place place;
 	struct webgl_session *made;
-	unsigned slot;
+	int error;
 
-	/* The first free place. */
-	for (slot = 0U; slot < WEBGL_SESSIONS; slot++) {
-		if (sessions[slot] == NULL)
-			break;
-	}
-	if (slot == WEBGL_SESSIONS)
-		return EBUSY;
+	/* One of the process's GPU sessions, which also refuses a site whose work lost one. */
+	error = gpu_session_take(origin, &place);
+	if (error != 0)
+		return error;
 
 	/* The session with its own copy of the origin. */
 	made = calloc(1U, sizeof(*made));
-	if (made == NULL)
+	if (made == NULL) {
+		gpu_session_give(&place);
 		return ENOMEM;
+	}
 	made->origin = strdup(origin);
 	if (made->origin == NULL) {
 		free(made);
+		gpu_session_give(&place);
 		return ENOMEM;
 	}
 
 	/* What it is from the start. */
 	made->share = share;
 	made->agent = agent;
-	made->slot = slot;
+	made->slot = place.index;
 	made->holds = 1U;
 	made->display = EGL_NO_DISPLAY;
 	made->surface = EGL_NO_SURFACE;
 
 	/* Succeeded: the place is its own. */
-	sessions[slot] = made;
+	sessions[place.index] = made;
 	*session = made;
 	return 0;
 }
@@ -412,6 +418,7 @@ static void
 session_end(
 	struct webgl_session *session)
 {
+	struct gpu_session_place place;
 	EGLDisplay current;
 
 	/* The pbuffer is released from the thread before it goes, then the device with the display. */
@@ -431,6 +438,11 @@ session_end(
 
 	pthread_mutex_unlock(&sessions_lock);
 
+	/* Its GPU session goes back once the table no longer names it. */
+	place.index = session->slot;
+	gpu_session_give(&place);
+
+	/* The record and its copy of the origin. */
 	free(session->origin);
 	free(session);
 }

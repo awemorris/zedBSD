@@ -9765,6 +9765,7 @@ frame_view_transition_held(
 			return 0;
 		}
 		entry->on = 1;
+		entry->transition.framed = 1;
 		entry->transition.heap = page->heap;
 		error = layout_transition_measure(tree, &entry->transition, 1);
 		for (index = 0; error == 0 && index < entry->transition.count; index++) {

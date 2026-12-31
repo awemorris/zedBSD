@@ -3551,7 +3551,8 @@ struct css_media_env {
 	int vertical;
 	/*
 	 * Gives the CSS pixels of one font unit (measure, CSS_FONT_MEASURE_*; root: of the root's font) where there is a font to
-	 * ask, as for a container condition; NULL: the units are ratios of em and rem.  measure_context is handed to it.
+	 * ask, as for a container condition; NULL or negative: the units are ratios of em and rem.  measure_context is handed to
+	 * it.
 	 */
 	float (*measure)(void *context, int measure, int root);
 	void *measure_context;
@@ -3628,6 +3629,8 @@ void css_engine_set_zero_lookup(struct css_engine *engine, css_zero_lookup looku
  * has now).  Returns 1 when one changed and every kept style was forgotten, else 0.  No lane may be open.
  */
 int css_engine_zero_refresh(struct css_engine *engine, const struct dom_document *document, uint64_t serial);
+/* Makes the key of a measure (CSS_FONT_MEASURE_ZERO, _X, _CAP or _IDEOGRAPH) of the initial font at its initial size, which the font units of media queries are measured by. */
+void css_media_font_key(int measure, struct css_zero_font *key);
 /* One ch, ex, cap or ic (measure, CSS_FONT_MEASURE_*) in pixels for the style being computed at a font size. */
 float css_engine_font_measure(struct css_engine *engine, int measure, float font_size);
 /* One rex, rcap, rch or ric (measure, CSS_FONT_MEASURE_*) in CSS pixels, measured by the root element's font (no zoom). */
@@ -3972,6 +3975,8 @@ void css_motions_keep_moved(struct css_motions *motions, const struct dom_elemen
 int css_motion_style_mix(int channel, const struct css_style *a, const struct css_style *b, float t, struct css_intern *intern, struct css_calc_holder *holder, struct css_style *out);
 /* Whether a channel has the same value in two styles. */
 int css_motion_style_equal(int channel, const struct css_style *a, const struct css_style *b);
+/* Whether the values two styles have of a channel mix smoothly (they switch at the half otherwise). */
+int css_motion_style_mixable(int channel, const struct css_style *a, const struct css_style *b);
 int css_motion_style_compose(int channel, int accumulate, const struct css_style *under, struct css_intern *intern, struct css_calc_holder *holder, struct css_style *value);
 /* A timing function read once from its computed text; kept for the life of the program and shared by every engine. */
 struct css_timing;

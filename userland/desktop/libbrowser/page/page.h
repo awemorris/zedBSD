@@ -2062,13 +2062,12 @@ struct page {
 	uint32_t laid_out_transition;
 	/*
 	 * Advanced when only the time of the shown tree's animations, or a rectangle the tree follows, moved (only the boxes of
-	 * the tree change, and a layout may take the others from the last one), the count the last layout was made at, the
-	 * page's time the tree was shown at, and whether a script holds that time (it set it).
+	 * the tree change, and a layout may take the others from the last one), the count the last layout was made at,
+	 * and the page's time the tree was shown at.
 	 */
 	uint32_t transition_frame;
 	uint32_t laid_out_transition_frame;
 	double transition_shown;
-	int transition_held;
 	/* Whether a view transition is active and its types (for :active-view-transition; the style engines are told). */
 	int vt_active;
 	const struct vm_string *vt_types[8];
@@ -2226,6 +2225,8 @@ int page_lend_layout(struct page *page, struct layout_tree *tree, struct css_eng
 int page_lend_child_restyle(struct page *page, struct css_engine *engine, struct dom_document *document);
 /* Gives an engine the measure of the digit 0 and forgets its styles when a width it kept changed (1; else 0).  context is the page. */
 int page_zero_refresh(void *context, struct css_engine *engine, struct dom_document *document);
+/* Gives one font unit of a media query of a script's by the initial font, the page laid out first (context is the page; geometry.c). */
+float page_media_font_unit(void *context, int measure);
 void page_svg_references_mark(struct page *page, struct dom_document *document, uint32_t *seen, const struct layout_tree *tree);
 /* Adds the inline svg elements of a document whose pictures what ids name may draw otherwise now (images.c). */
 int page_images_svg_named(const struct page *page, const struct dom_document *document, struct wb_vector *elements);
@@ -3437,6 +3438,9 @@ int page_svg_clip_shape(void *context, const struct dom_element *element, const 
 /* Draws what of an area of a box the clipPath a url() names shows (layout_tree.clip_cover). */
 int page_svg_clip_cover(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom,
     const float area[4], int pixel_width, int pixel_height, uint32_t *pixels);
+/* The outline of the clipPath a url() names when it shows one path, polygon or polyline (layout_tree.clip_outline). */
+int page_svg_clip_outline(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom,
+    struct vec_lines *lines, int *evenodd, int *found);
 /* The program of a box's filter: url() (layout_filter_lookup; context is the struct page; page/svg-filter-read.c). */
 int page_svg_filter_lookup(void *context, const struct dom_element *element, const struct vm_string *url, const float box[4], const float view[2], float zoom, float scale_x, float scale_y, struct svg_filter_program **program);
 
