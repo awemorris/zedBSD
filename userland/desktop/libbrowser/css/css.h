@@ -1453,7 +1453,8 @@ enum css_transform_kind {
 /*
  * One function of a computed transform.  TRANSLATE keeps x and y in length (pixels, or a percentage of the border box that may
  * carry an offset) and z in number[0] (pixels); SCALE keeps x, y and z; ROTATE keeps the angle in degrees in number[0]; ROTATE3D
- * the axis x, y, z and the angle; SKEW the angles x and y; MATRIX a to f (e and f in pixels); PERSPECTIVE the distance in pixels
+ * the axis x, y, z and the angle; SKEW the angles x and y, and in number[2] the function it was written with (0 skew(),
+ * 1 skewX(), 2 skewY()); MATRIX a to f (e and f in pixels); PERSPECTIVE the distance in pixels
  * (zero for none; otherwise at least one pixel).  MATRIX keeps in depth the entries of a matrix3d that a matrix of the plane does
  * not have (m13, m14, m23, m24, m31, m32, m33, m34, m43, m44), each less the identity's, so a matrix of the plane has them zero.
  * Unused fields stay zero, so equal functions are equal bytes.
@@ -3367,6 +3368,20 @@ struct css_shape_room {
 	struct css_shape_command *commands;
 	char *path_data;
 };
+
+/* The mix and the sum of two lengths, a calculation among them kept as one (css/motion.c). */
+struct css_length css_motion_length_mix(const struct css_length *a, const struct css_length *b, float share, struct css_calc_holder *holder);
+struct css_length css_motion_length_add(const struct css_length *a, const struct css_length *b, struct css_calc_holder *holder);
+
+/* Two transform lists and two rotations between and on one another (css/transform-mix.c). */
+/* Mixes two transform lists at share into out (room for CSS_TRANSFORMS); returns how many functions it wrote. */
+int css_transform_list_mix(const struct css_transform_op *a, int a_count, const struct css_transform_op *b, int b_count, float share, struct css_calc_holder *holder, struct css_transform_op *out);
+/* Accumulates a transform list onto the one under it into out (room for CSS_TRANSFORMS); returns how many functions it wrote. */
+int css_transform_list_accumulate(const struct css_transform_op *under, int under_count, const struct css_transform_op *value, int value_count, struct css_calc_holder *holder, struct css_transform_op *out);
+/* Mixes two rotations (an axis and an angle in degrees) at share. */
+void css_rotation_mix(const float *a, const float *b, float share, float *out);
+/* Puts one rotation on another: the angles summed about one axis, the product of the two otherwise. */
+void css_rotation_add(const float *under, const float *value, float *out);
 
 /* Basic shapes between two others (css/shape-mix.c). */
 int css_shape_mixable(const struct css_shape *a, const struct css_shape *b, int add);

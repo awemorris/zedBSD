@@ -27489,6 +27489,9 @@ values_transform_function(
 		error = values_transform_angle(&parts[0], &op->number[index]);
 		if (error != 0)
 			return error;
+
+		/* skewX() and skewY() pair only with themselves when two lists mix, so which one it is is kept. */
+		op->number[2] = spec->id == VALUES_TFN_SKEWX ? 1.0f : 2.0f;
 		return 0;
 
 	case VALUES_TFN_MATRIX:
