@@ -19,6 +19,7 @@
 #include <stdint.h>
 
 struct media_opus;
+struct media_opus_packet;
 
 /* The most samples of one packet: 120 ms at 48 kHz. */
 #define MEDIA_OPUS_SAMPLES	5760U
@@ -41,5 +42,14 @@ void media_opus_reset(struct media_opus *opus);
  * EINVAL when nothing can be made of the packet.
  */
 int media_opus_decode(struct media_opus *opus, const unsigned char *data, size_t size, float *stereo, size_t *samples, uint32_t *range);
+
+/*
+ * Decodes the frames of a packet already split from data, as
+ * media_opus_decode does: stereo receives packet->samples_total frames.
+ */
+void media_opus_decode_split(struct media_opus *opus, const unsigned char *data, const struct media_opus_packet *packet, float *stereo, uint32_t *range);
+
+/* Fills in samples frames (at most MEDIA_OPUS_SAMPLES) of a packet that was lost or broken from the sound before it. */
+void media_opus_fill(struct media_opus *opus, float *stereo, size_t samples);
 
 #endif
