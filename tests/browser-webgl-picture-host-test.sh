@@ -161,7 +161,7 @@ for gc in usual moving; do
 		cd "$work" && timeout 600 "$browser" --render --gpu-first --settle-ms=3000 --output="picture-$gc.ppm" --width=200 --height=120 \
 			"http://127.0.0.1:$first/picture.html?other=$other" >"picture-$gc.out" 2>"picture-$gc.log"
 	)
-	judge "picture-$gc" $? image svg data canvas bitmap video none limits origin
+	judge "picture-$gc" $? image svg data canvas bitmap video none limits origin float
 done
 
 if [ "$failures" -ne 0 ]; then

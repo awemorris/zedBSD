@@ -133,12 +133,13 @@ mali_csf_load(
 		return error;
 
 	/* Says what was loaded. */
-	kern_logf("mali: firmware header %u.%u, version hash %08x, %u sections (%u protected skipped)\n",
-		  (unsigned)device->image.major,
-		  (unsigned)device->image.minor,
-		  (unsigned)device->image.version_hash,
-		  device->image.section_count,
-		  device->image.skipped);
+	kern_logf_debug(KERN_LOG_CLASS_MALI,
+			"mali: firmware header %u.%u, version hash %08x, %u sections (%u protected skipped)\n",
+			(unsigned)device->image.major,
+			(unsigned)device->image.minor,
+			(unsigned)device->image.version_hash,
+			device->image.section_count,
+			device->image.skipped);
 
 	/* Succeeded: the firmware is in place. */
 	return 0;
@@ -186,15 +187,16 @@ mali_csf_start(
 
 	/* Says what the firmware offers. */
 	version = interfaces->version;
-	kern_logf("mali: firmware interface v%u.%u.%u, features %08x, %u groups of %u streams (%u work registers), suspend %u bytes\n",
-		  (unsigned)(version >> MALI_IFACE_MAJOR_SHIFT),
-		  (unsigned)((version >> MALI_IFACE_MINOR_SHIFT) & MALI_IFACE_BYTE_MASK),
-		  (unsigned)(version & MALI_IFACE_PATCH_MASK),
-		  (unsigned)interfaces->features,
-		  (unsigned)interfaces->group_count,
-		  (unsigned)interfaces->groups[0].stream_count,
-		  (unsigned)((interfaces->groups[0].streams[0].features & MALI_CS_FEATURES_REGISTERS_MASK) + 1U),
-		  (unsigned)interfaces->groups[0].suspend_bytes);
+	kern_logf_debug(KERN_LOG_CLASS_MALI,
+			"mali: firmware interface v%u.%u.%u, features %08x, %u groups of %u streams (%u work registers), suspend %u bytes\n",
+			(unsigned)(version >> MALI_IFACE_MAJOR_SHIFT),
+			(unsigned)((version >> MALI_IFACE_MINOR_SHIFT) & MALI_IFACE_BYTE_MASK),
+			(unsigned)(version & MALI_IFACE_PATCH_MASK),
+			(unsigned)interfaces->features,
+			(unsigned)interfaces->group_count,
+			(unsigned)interfaces->groups[0].stream_count,
+			(unsigned)((interfaces->groups[0].streams[0].features & MALI_CS_FEATURES_REGISTERS_MASK) + 1U),
+			(unsigned)interfaces->groups[0].suspend_bytes);
 
 	/* The cores, the timers and the acknowledgements the host wants. */
 	configure_global(device);
@@ -366,10 +368,19 @@ mali_csf_report_status(
 	if (device->firmware_running)
 		halt = mali_iface_read32(device->interfaces.output, MALI_GLB_OUTPUT_HALT_STATUS);
 
-	kern_logf("mali: MCU %s (was %s), halt status %08x\n",
-		  mcu_status_name(status),
-		  mcu_status_name(device->mcu_status),
-		  (unsigned)halt);
+	/* A firmware that runs again is routine; any other change is a failure. */
+	if (status == MALI_MCU_STATUS_ENABLED) {
+		kern_logf_debug(KERN_LOG_CLASS_MALI,
+				"mali: MCU %s (was %s), halt status %08x\n",
+				mcu_status_name(status),
+				mcu_status_name(device->mcu_status),
+				(unsigned)halt);
+	} else {
+		kern_logf("mali: MCU %s (was %s), halt status %08x\n",
+			  mcu_status_name(status),
+			  mcu_status_name(device->mcu_status),
+			  (unsigned)halt);
+	}
 	device->mcu_status = status;
 }
 
@@ -567,20 +578,22 @@ report_start_failure(
 
 	/* The GPU's own fault, and the microcontroller's space's fault. */
 	base = MALI_AS_BASE + MALI_MCU_ADDRESS_SPACE * MALI_AS_STRIDE;
-	kern_logf("mali: GPU raw %08x status %08x fault %08x at %016llx; MMU raw %08x, space 0 fault %08x at %016llx\n",
-		  (unsigned)mali_read32(device, MALI_GPU_INT_BASE + MALI_INT_RAWSTAT),
-		  (unsigned)mali_read32(device, MALI_REG_STATUS),
-		  (unsigned)mali_read32(device, MALI_REG_FAULT_STATUS),
-		  (unsigned long long)mali_read64(device, MALI_REG_FAULT_ADDRESS),
-		  (unsigned)mali_read32(device, MALI_MMU_INT_BASE + MALI_INT_RAWSTAT),
-		  (unsigned)mali_read32(device, base + MALI_AS_FAULT_STATUS),
-		  (unsigned long long)mali_read64(device, base + MALI_AS_FAULT_ADDRESS));
+	kern_logf_debug(KERN_LOG_CLASS_MALI,
+			"mali: GPU raw %08x status %08x fault %08x at %016llx; MMU raw %08x, space 0 fault %08x at %016llx\n",
+			(unsigned)mali_read32(device, MALI_GPU_INT_BASE + MALI_INT_RAWSTAT),
+			(unsigned)mali_read32(device, MALI_REG_STATUS),
+			(unsigned)mali_read32(device, MALI_REG_FAULT_STATUS),
+			(unsigned long long)mali_read64(device, MALI_REG_FAULT_ADDRESS),
+			(unsigned)mali_read32(device, MALI_MMU_INT_BASE + MALI_INT_RAWSTAT),
+			(unsigned)mali_read32(device, base + MALI_AS_FAULT_STATUS),
+			(unsigned long long)mali_read64(device, base + MALI_AS_FAULT_ADDRESS));
 
 	/* The cores' power, which the firmware turns on itself. */
-	kern_logf("mali: power: shader ready %llx, tiler ready %llx, L2 ready %llx\n",
-		  (unsigned long long)mali_read64(device, MALI_REG_SHADER_READY),
-		  (unsigned long long)mali_read64(device, MALI_REG_TILER_READY),
-		  (unsigned long long)mali_read64(device, MALI_REG_L2_READY));
+	kern_logf_debug(KERN_LOG_CLASS_MALI,
+			"mali: power: shader ready %llx, tiler ready %llx, L2 ready %llx\n",
+			(unsigned long long)mali_read64(device, MALI_REG_SHADER_READY),
+			(unsigned long long)mali_read64(device, MALI_REG_TILER_READY),
+			(unsigned long long)mali_read64(device, MALI_REG_L2_READY));
 }
 
 /* Names one microcontroller status. */

@@ -98,9 +98,10 @@ struct i915_ppgtt;
 #define I915_MAX_RESOURCE_BYTES		(1024U * 1024U * 1024U)
 
 /*
- * The size of the one memory heap the executor reports.  The GPU shares the
- * system's memory and no total is enforced: it is a budget for applications
- * that size their caches by it, at least as large as one allocation.
+ * The least size of the one memory heap the executor reports: half of the
+ * system's memory when that is more.  The GPU shares the system's memory
+ * and no total is enforced: it is a budget for applications that size their
+ * caches by it, at least as large as one allocation.
  */
 #define I915_VK_HEAP_BYTES		(1024ULL * 1024ULL * 1024ULL)
 

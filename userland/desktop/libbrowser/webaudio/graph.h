@@ -101,6 +101,7 @@ void webaudio_graph_each(struct webaudio_graph *graph, void (*visit)(struct weba
  */
 const struct webaudio_runner *webaudio_graph_runner(struct webaudio_graph *graph);
 void webaudio_graph_keep_runner(struct webaudio_graph *graph, const struct webaudio_runner *runner);
+int webaudio_graph_runner_gone(const struct webaudio_graph *graph);
 void webaudio_graph_worklet_ran(struct webaudio_graph *graph);
 
 /* Makes a node, held by the caller until webaudio_node_release. */

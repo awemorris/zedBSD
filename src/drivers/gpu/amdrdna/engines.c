@@ -147,7 +147,7 @@ amdrdna_a5_engines(
 	int error;
 
 	/* Says the stage starts. */
-	amdrdna_mark("A5 begin");
+	amdrdna_note("A5 begin");
 	engines = &device->engines;
 
 	/* The scheduler's queue runs the queues unless the boot says amdrdna.kiq=0. */
@@ -181,7 +181,7 @@ amdrdna_a5_engines(
 		arrangement = "direct";
 
 	/* Marks the result. */
-	amdrdna_mark("A5 ok %s gfx compute=%u sdma0 fences=%u irq=gfx:%llu compute:%llu copy:%llu copied=%uB dispatch=%u vmfault=%u cu=%u rb=0x%x tcc_off=0x%x",
+	amdrdna_note("A5 ok %s gfx compute=%u sdma0 fences=%u irq=gfx:%llu compute:%llu copy:%llu copied=%uB dispatch=%u vmfault=%u cu=%u rb=0x%x tcc_off=0x%x",
 	    arrangement,
 	    engines->compute_count,
 	    (unsigned)engines->fences,
@@ -223,7 +223,7 @@ amdrdna_engines_stop(
 	amdrdna_sdma_stop(device);
 
 	/* Marks the stop, for the log of the reboot. */
-	amdrdna_mark("shutdown: A5 undone, queues detached, engines halted");
+	amdrdna_note("shutdown: A5 undone, queues detached, engines halted");
 }
 
 /*
@@ -790,7 +790,7 @@ engines_fences(
 	kern_usleep_range(ENGINES_INTERRUPT_MS * 1000U, ENGINES_INTERRUPT_MS * 1000U + 1000U);
 
 	/* Marks what arrived. */
-	amdrdna_mark("A5 fences %u, interrupts gfx=%llu compute=%llu/%llu/%llu/%llu sdma0=%llu errors=%llu",
+	amdrdna_note("A5 fences %u, interrupts gfx=%llu compute=%llu/%llu/%llu/%llu sdma0=%llu errors=%llu",
 	    (unsigned)engines->fences,
 	    (unsigned long long)engines_ring_interrupts(&engines->graphics),
 	    (unsigned long long)engines_ring_interrupts(&engines->compute[0]),
@@ -913,7 +913,7 @@ engines_copy(
 
 	/* Records and marks the result. */
 	engines->copied_bytes = 2U * ENGINES_COPY_BYTES;
-	amdrdna_mark("A5 copy ok: sdma0 system->vram %uB, gfx vram->system %uB", ENGINES_COPY_BYTES, ENGINES_COPY_BYTES);
+	amdrdna_note("A5 copy ok: sdma0 system->vram %uB, gfx vram->system %uB", ENGINES_COPY_BYTES, ENGINES_COPY_BYTES);
 
 	/* Succeeded: both copies match. */
 	return 0;
@@ -1016,7 +1016,7 @@ engines_dispatch(
 
 	/* Records and marks the result. */
 	engines->dispatch_words += output_words;
-	amdrdna_mark("A5 dispatch ok on %s from %s: %ux%ux%u groups of %ux%ux%u, %u words", ring->name, path,
+	amdrdna_note("A5 dispatch ok on %s from %s: %ux%ux%u groups of %ux%ux%u, %u words", ring->name, path,
 	    groups[0], groups[1], groups[2],
 	    program.local_size[0], program.local_size[1], program.local_size[2],
 	    (unsigned)output_words);
@@ -1077,7 +1077,8 @@ engines_fault(
 
 	/* Records and marks the result. */
 	engines->faults_seen = (uint32_t)(after - before);
-	amdrdna_mark("A5 vm fault check: write to 0x%llx from %s, faults reported %u",
+	amdrdna_mark_if(engines->faults_seen == 0U,
+	    "A5 vm fault check: write to 0x%llx from %s, faults reported %u",
 	    (unsigned long long)address,
 	    ring->name,
 	    (unsigned)engines->faults_seen);

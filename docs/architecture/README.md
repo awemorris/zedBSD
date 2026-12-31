@@ -70,6 +70,9 @@ the target design; the implementation follows ([rules](../style.md)).
 - [The browser's JavaScript JIT](browser-jit.md): How a function of the browser
   engine comes to run as machine code, the contract between that code and the
   interpreter, the files, and the rules a change to the compiler must keep.
+- [The browser's IndexedDB storage](browser-indexeddb.md): What the storage
+  layer keeps through failures and power cuts, its records and the order they
+  are written in, what it does with a record it cannot read, and its tests.
 - [The browser's WebAssembly](browser-wasm.md): What the engine runs, how a
   module goes from bytes to a call, what scripts see of it, the streaming forms,
   the Content Security Policy and the limits.

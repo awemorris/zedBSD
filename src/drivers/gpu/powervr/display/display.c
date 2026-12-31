@@ -627,11 +627,12 @@ drv_powervr_display_attach(
 
 	display->ready = 1;
 	if (POWERVR_DEBUG)
-		kern_logf("powervr: display %ux%u on the boot framebuffer, scanout %d (vblank start %d)\n",
-			  display->screen.width,
-			  display->screen.height,
-			  display->scanout,
-			  error);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: display %ux%u on the boot framebuffer, scanout %d (vblank start %d)\n",
+				display->screen.width,
+				display->screen.height,
+				display->scanout,
+				error);
 
 	/* Succeeded: the screen is a display node. */
 	return 0;
@@ -1117,11 +1118,12 @@ output_claim(
 	mutex_unlock(&display->mutex);
 
 	if (POWERVR_DEBUG)
-		kern_logf("powervr: display lease %llu claimed; the text console is suspended, zero copy %d (scanout %d, asked %d)\n",
-			  (unsigned long long)request->lease,
-			  display->zero_copy,
-			  display->scanout,
-			  zero_copy_requested());
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: display lease %llu claimed; the text console is suspended, zero copy %d (scanout %d, asked %d)\n",
+				(unsigned long long)request->lease,
+				display->zero_copy,
+				display->scanout,
+				zero_copy_requested());
 
 	/* Succeeded: the session holds the screen. */
 	return 0;
@@ -1273,9 +1275,11 @@ output_present(
 		if (POWERVR_DEBUG && direct != display->logged_route) {
 			display->logged_route = direct;
 			if (direct) {
-				kern_logf("powervr: display lease %llu: frames scanned directly\n", (unsigned long long)display->lease);
+				kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+						"powervr: display lease %llu: frames scanned directly\n", (unsigned long long)display->lease);
 			} else {
-				kern_logf("powervr: display lease %llu: frames copied (%s)\n", (unsigned long long)display->lease, display->copy_reason);
+				kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+						"powervr: display lease %llu: frames copied (%s)\n", (unsigned long long)display->lease, display->copy_reason);
 			}
 		}
 
@@ -1990,22 +1994,25 @@ end_lease(
 	/* Writes what the flips did, for a test to check. */
 	if (display->scanout) {
 		if (POWERVR_DEBUG)
-			kern_logf("powervr: display flips %llu, mismatches %u, lost %d\n",
-				  (unsigned long long)display->flip.recorded,
-				  display->flip.mismatches,
-				  display->flip.lost);
+			kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+					"powervr: display flips %llu, mismatches %u, lost %d\n",
+					(unsigned long long)display->flip.recorded,
+					display->flip.mismatches,
+					display->flip.lost);
 		drv_powervr_dc_vblank_report();
 	}
 
 	if (POWERVR_DEBUG)
-		kern_logf("powervr: display lease %llu released after %llu frame(s); the screen goes back to the text console\n",
-			  (unsigned long long)display->lease,
-			  (unsigned long long)display->sequence);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: display lease %llu released after %llu frame(s); the screen goes back to the text console\n",
+				(unsigned long long)display->lease,
+				(unsigned long long)display->sequence);
 
 	/* The lease's cursor goes with it; its image is kept for the next. */
 	if (POWERVR_DEBUG)
-		kern_logf("powervr: display lease %llu: cursor plane sets %llu moves %llu\n",
-			  (unsigned long long)display->lease, (unsigned long long)display->cursor_sets, (unsigned long long)display->cursor_moves);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: display lease %llu: cursor plane sets %llu moves %llu\n",
+				(unsigned long long)display->lease, (unsigned long long)display->cursor_sets, (unsigned long long)display->cursor_moves);
 	display->cursor_sets = 0;
 	display->cursor_moves = 0;
 	cursor_off(display);
@@ -2449,15 +2456,16 @@ flip_report(
 		return;
 
 	/* The counts, then cleared for the next. */
-	kern_logf("powervr: display flips: %u, early %u, taken after 1/2/3/4+ blanks %u/%u/%u/%u, "
-		  "committed 0-4/4-8/8-12/12-14/14+ ms after a blank %u/%u/%u/%u/%u, "
-		  "before the commit %llu/%llu us, commit to taken %llu/%llu us (average/longest), period %llu us\n",
-		  presents, display->report_early,
-		  display->report_waited[0], display->report_waited[1], display->report_waited[2], display->report_waited[3],
-		  display->report_phases[0], display->report_phases[1], display->report_phases[2], display->report_phases[3], display->report_phases[4],
-		  (unsigned long long)(display->report_queue_us / presents), (unsigned long long)display->report_queue_most_us,
-		  (unsigned long long)(display->report_take_us / presents), (unsigned long long)display->report_take_most_us,
-		  (unsigned long long)display->report_period_us);
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: display flips: %u, early %u, taken after 1/2/3/4+ blanks %u/%u/%u/%u, "
+			"committed 0-4/4-8/8-12/12-14/14+ ms after a blank %u/%u/%u/%u/%u, "
+			"before the commit %llu/%llu us, commit to taken %llu/%llu us (average/longest), period %llu us\n",
+			presents, display->report_early,
+			display->report_waited[0], display->report_waited[1], display->report_waited[2], display->report_waited[3],
+			display->report_phases[0], display->report_phases[1], display->report_phases[2], display->report_phases[3], display->report_phases[4],
+			(unsigned long long)(display->report_queue_us / presents), (unsigned long long)display->report_queue_most_us,
+			(unsigned long long)(display->report_take_us / presents), (unsigned long long)display->report_take_most_us,
+			(unsigned long long)display->report_period_us);
 	display->report_presents = 0U;
 	display->report_early = 0U;
 	kern_memset(display->report_waited, 0, sizeof(display->report_waited));
@@ -2597,10 +2605,11 @@ overlay_written_locked(
 	if (display->staged[1].overlay.shown) {
 		display->overlay_writes++;
 	} else if (display->overlay_hw.shown && POWERVR_DEBUG) {
-		kern_logf("powervr: display overlay hidden: %llu state(s) recorded, %llu replaced before written, %llu written\n",
-			  (unsigned long long)display->overlay_records,
-			  (unsigned long long)display->overlay_replaced,
-			  (unsigned long long)display->overlay_writes);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: display overlay hidden: %llu state(s) recorded, %llu replaced before written, %llu written\n",
+				(unsigned long long)display->overlay_records,
+				(unsigned long long)display->overlay_replaced,
+				(unsigned long long)display->overlay_writes);
 		display->overlay_records = 0U;
 		display->overlay_replaced = 0U;
 		display->overlay_writes = 0U;
@@ -3618,7 +3627,8 @@ display_scanout_start(
 	if (error == 0 || error == EALREADY)
 		display->scanout = 1;
 	if (POWERVR_DEBUG)
-		kern_logf("powervr: display scanout %d (late vblank start %d)\n", display->scanout, error);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: display scanout %d (late vblank start %d)\n", display->scanout, error);
 	drv_powervr_dc_vblank_report();
 }
 

@@ -122,8 +122,8 @@ var formats = [
 
 // Uploads a source and compares, with texImage2D and then with texSubImage2D into an empty level.
 function upload(source, colour, flip, premultiply, format, type) {
-  var f = gl[format], t = gl[type];
-  var within = t === gl.UNSIGNED_BYTE ? 1 : 9;
+  var f = gl[format], t = type === 'HALF_FLOAT_OES' ? 0x8D61 : gl[type];
+  var within = t === gl.UNSIGNED_BYTE || t === gl.FLOAT || t === 0x8D61 ? 1 : 9;
   unpack(flip, premultiply);
   texture();
   gl.texImage2D(gl.TEXTURE_2D, 0, f, f, t, source);
@@ -148,6 +148,21 @@ function matrix(name, source, colour) {
       formats.forEach(function (form) {
         check(name + ' ' + form[0] + ' flip ' + flip + ' premultiply ' + premultiply, function () {
           return upload(source, colour, flip, premultiply, form[1], form[2]);
+        });
+      });
+    });
+  });
+}
+
+// Checks one source with the five formats of floats and of half floats and every setting of the two unpack parameters.
+function floating(name, source, colour) {
+  [false, true].forEach(function (flip) {
+    [false, true].forEach(function (premultiply) {
+      ['RGBA', 'RGB', 'ALPHA', 'LUMINANCE', 'LUMINANCE_ALPHA'].forEach(function (format) {
+        ['FLOAT', 'HALF_FLOAT_OES'].forEach(function (type) {
+          check(name + ' ' + format + ' ' + type + ' flip ' + flip + ' premultiply ' + premultiply, function () {
+            return upload(source, colour, flip, premultiply, format, type);
+          });
         });
       });
     });
@@ -494,6 +509,38 @@ async function run() {
   check('cors image', function () { return once(allowed, pixel, false, false); });
   var denied = await load(other + 'other.png', 'anonymous');
   check('refused cors image', function () { return empty(denied); });
+
+  group = 'float';
+  unpack(false, false);
+  check('floats before the extension', function () {
+    texture();
+    gl.getError();
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.FLOAT, png);
+    var error = gl.getError();
+    return error === gl.INVALID_ENUM || 'error ' + error;
+  });
+  gl.getExtension('OES_texture_float');
+  gl.getExtension('OES_texture_half_float');
+  floating('png', png, pixel);
+  floating('imagedata', data, pixel);
+  floating('canvas', drawn, opaque);
+  check('a premultiplied bitmap as floats', function () {
+    unpack(false, false);
+    texture();
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.FLOAT, multiplied);
+    var error = gl.getError();
+    if (error !== 0) return 'error ' + error;
+    return compare(read(), function (x, y) { return expected(pixel(x, y), gl.RGBA, gl.FLOAT, true); }, 1);
+  });
+  check('a video frame as floats', function () {
+    unpack(false, false);
+    texture();
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.FLOAT, video);
+    var error = gl.getError();
+    if (error !== 0) return 'error ' + error;
+    var out = read();
+    return (out[0] > 180 && out[1] < 70 && out[2] < 70) || 'read ' + out[0] + ',' + out[1] + ',' + out[2];
+  });
 
   console.log('WEBGL DONE');
 }

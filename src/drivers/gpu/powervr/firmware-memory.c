@@ -169,8 +169,9 @@ powervr_heap_describe(
 		note = &heap->live[index];
 		if (note->size == 0U || heap_offset < note->heap_offset || heap_offset - note->heap_offset >= note->size)
 			continue;
-		kern_logf("powervr: heap: offset 0x%x is in a live block at 0x%x of 0x%x bytes made by %p\n",
-			  (unsigned)heap_offset, (unsigned)note->heap_offset, (unsigned)note->size, (void *)note->caller);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: heap: offset 0x%x is in a live block at 0x%x of 0x%x bytes made by %p\n",
+				(unsigned)heap_offset, (unsigned)note->heap_offset, (unsigned)note->size, (void *)note->caller);
 		found = 1;
 	}
 
@@ -179,16 +180,18 @@ powervr_heap_describe(
 		note = &heap->freed[(heap->freed_next + POWERVR_HEAP_FREED_NOTES - 1U - index) % POWERVR_HEAP_FREED_NOTES];
 		if (note->size == 0U || heap_offset < note->heap_offset || heap_offset - note->heap_offset >= note->size)
 			continue;
-		kern_logf("powervr: heap: offset 0x%x was in a block at 0x%x of 0x%x bytes made by %p, freed %llu ticks ago\n",
-			  (unsigned)heap_offset, (unsigned)note->heap_offset, (unsigned)note->size, (void *)note->caller,
-			  (unsigned long long)(clock_ticks() - note->tick));
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: heap: offset 0x%x was in a block at 0x%x of 0x%x bytes made by %p, freed %llu ticks ago\n",
+				(unsigned)heap_offset, (unsigned)note->heap_offset, (unsigned)note->size, (void *)note->caller,
+				(unsigned long long)(clock_ticks() - note->tick));
 		found = 1;
 	}
 
 	/* Neither: a page the notes do not know. */
 	if (!found)
-		kern_logf("powervr: heap: offset 0x%x is in no noted block (live or among the last %u freed)\n",
-			  (unsigned)heap_offset, (unsigned)POWERVR_HEAP_FREED_NOTES);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: heap: offset 0x%x is in no noted block (live or among the last %u freed)\n",
+				(unsigned)heap_offset, (unsigned)POWERVR_HEAP_FREED_NOTES);
 }
 
 /*

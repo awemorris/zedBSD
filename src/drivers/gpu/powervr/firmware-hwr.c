@@ -126,8 +126,9 @@ powervr_hwr_dump(
 
 	/* The buffer's counters, and each data master's counts. */
 	info = &core->firmware.hwr_info;
-	kern_logf("powervr: hwr: counter %u write index %u\n",
-		  (unsigned)powervr_object_get32(info, HWR_COUNTER), (unsigned)powervr_object_get32(info, HWR_WRITE_INDEX));
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: hwr: counter %u write index %u\n",
+			(unsigned)powervr_object_get32(info, HWR_COUNTER), (unsigned)powervr_object_get32(info, HWR_WRITE_INDEX));
 
 	/* A release image says only that: the reset's own notice names the context, its reason and its data master. */
 	if (!POWERVR_DEBUG)
@@ -136,9 +137,10 @@ powervr_hwr_dump(
 		if (powervr_object_get32(info, HWR_LOCKED_UP + dm * 4U) == 0 && powervr_object_get32(info, HWR_OVERRAN + dm * 4U) == 0 &&
 		    powervr_object_get32(info, HWR_RECOVERED + dm * 4U) == 0 && powervr_object_get32(info, HWR_FALSE_DETECT + dm * 4U) == 0)
 			continue;
-		kern_logf("powervr: hwr: dm %u locked up %u overran %u recovered %u false %u\n", (unsigned)dm,
-			  (unsigned)powervr_object_get32(info, HWR_LOCKED_UP + dm * 4U), (unsigned)powervr_object_get32(info, HWR_OVERRAN + dm * 4U),
-			  (unsigned)powervr_object_get32(info, HWR_RECOVERED + dm * 4U), (unsigned)powervr_object_get32(info, HWR_FALSE_DETECT + dm * 4U));
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: hwr: dm %u locked up %u overran %u recovered %u false %u\n", (unsigned)dm,
+				(unsigned)powervr_object_get32(info, HWR_LOCKED_UP + dm * 4U), (unsigned)powervr_object_get32(info, HWR_OVERRAN + dm * 4U),
+				(unsigned)powervr_object_get32(info, HWR_RECOVERED + dm * 4U), (unsigned)powervr_object_get32(info, HWR_FALSE_DETECT + dm * 4U));
 	}
 
 	/* Each record the firmware filled. */
@@ -146,17 +148,19 @@ powervr_hwr_dump(
 		base = record * HWR_RECORD_BYTES;
 		if (powervr_object_get32(info, base + 60U) == 0)
 			continue;
-		kern_logf("powervr: hwr: record %u: number %u dm %u type %u flags 0x%x event 0x%x frame %u hwrt 0x%x core %u\n",
-			  (unsigned)record, (unsigned)powervr_object_get32(info, base + 60U), (unsigned)powervr_object_get32(info, base + 76U),
-			  (unsigned)powervr_object_get32(info, base + 72U), (unsigned)powervr_object_get32(info, base + 68U),
-			  (unsigned)powervr_object_get32(info, base + 64U), (unsigned)powervr_object_get32(info, base + 48U),
-			  (unsigned)powervr_object_get32(info, base + 56U), (unsigned)powervr_object_get32(info, base + 80U));
-		kern_logf("powervr: hwr: record %u: data %llx %llx %llx %llx; kick %llx reset %llx..%llx free list %llx timer %llx\n",
-			  (unsigned)record, (unsigned long long)get64(info, base), (unsigned long long)get64(info, base + 8U),
-			  (unsigned long long)get64(info, base + 16U), (unsigned long long)get64(info, base + 24U),
-			  (unsigned long long)get64(info, base + 88U), (unsigned long long)get64(info, base + 96U),
-			  (unsigned long long)get64(info, base + 104U), (unsigned long long)get64(info, base + 112U),
-			  (unsigned long long)get64(info, base + 32U));
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: hwr: record %u: number %u dm %u type %u flags 0x%x event 0x%x frame %u hwrt 0x%x core %u\n",
+				(unsigned)record, (unsigned)powervr_object_get32(info, base + 60U), (unsigned)powervr_object_get32(info, base + 76U),
+				(unsigned)powervr_object_get32(info, base + 72U), (unsigned)powervr_object_get32(info, base + 68U),
+				(unsigned)powervr_object_get32(info, base + 64U), (unsigned)powervr_object_get32(info, base + 48U),
+				(unsigned)powervr_object_get32(info, base + 56U), (unsigned)powervr_object_get32(info, base + 80U));
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: hwr: record %u: data %llx %llx %llx %llx; kick %llx reset %llx..%llx free list %llx timer %llx\n",
+				(unsigned)record, (unsigned long long)get64(info, base), (unsigned long long)get64(info, base + 8U),
+				(unsigned long long)get64(info, base + 16U), (unsigned long long)get64(info, base + 24U),
+				(unsigned long long)get64(info, base + 88U), (unsigned long long)get64(info, base + 96U),
+				(unsigned long long)get64(info, base + 104U), (unsigned long long)get64(info, base + 112U),
+				(unsigned long long)get64(info, base + 32U));
 		catalogue = 0;
 		type = powervr_object_get32(info, base + 72U);
 		if (type >= HWR_TYPE_BIF0 && type <= HWR_TYPE_TEXAS_BIF0) {
@@ -179,14 +183,16 @@ powervr_hwr_dump(
 	trace = &core->firmware.trace_buffer;
 	pointer = powervr_object_get32(&core->firmware.trace_control, TRACE_POINTER) % POWERVR_TRACE_WORDS;
 	first = (pointer + POWERVR_TRACE_WORDS - TRACE_TAIL_WORDS) % POWERVR_TRACE_WORDS;
-	kern_logf("powervr: hwr: trace pointer %u, %u words from %u\n", (unsigned)pointer, (unsigned)TRACE_TAIL_WORDS, (unsigned)first);
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: hwr: trace pointer %u, %u words from %u\n", (unsigned)pointer, (unsigned)TRACE_TAIL_WORDS, (unsigned)first);
 	for (done = 0; done < TRACE_TAIL_WORDS; done += 8U) {
 		for (index = 0; index < 8U; index++)
 			words[index] = powervr_object_get32(trace, ((first + done + index) % POWERVR_TRACE_WORDS) * 4U);
-		kern_logf("powervr: dump: trace %5u: %08x %08x %08x %08x %08x %08x %08x %08x\n",
-			  (unsigned)((first + done) % POWERVR_TRACE_WORDS),
-			  (unsigned)words[0], (unsigned)words[1], (unsigned)words[2], (unsigned)words[3],
-			  (unsigned)words[4], (unsigned)words[5], (unsigned)words[6], (unsigned)words[7]);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: dump: trace %5u: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+				(unsigned)((first + done) % POWERVR_TRACE_WORDS),
+				(unsigned)words[0], (unsigned)words[1], (unsigned)words[2], (unsigned)words[3],
+				(unsigned)words[4], (unsigned)words[5], (unsigned)words[6], (unsigned)words[7]);
 	}
 
 	/* The reset context's firmware record, raw, eight words a line. */
@@ -195,17 +201,19 @@ powervr_hwr_dump(
 	count = context_record->size / 4U;
 	if (count > RECORD_WORDS_MAX)
 		count = RECORD_WORDS_MAX;
-	kern_logf("powervr: hwr: context record at 0x%x, %u bytes\n",
-		  (unsigned)powervr_object_address(context_record, 0), (unsigned)context_record->size);
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: hwr: context record at 0x%x, %u bytes\n",
+			(unsigned)powervr_object_address(context_record, 0), (unsigned)context_record->size);
 	for (done = 0; done < count; done += 8U) {
 		for (index = 0; index < 8U; index++) {
 			words[index] = 0;
 			if (done + index < count)
 				words[index] = powervr_object_get32(context_record, (done + index) * 4U);
 		}
-		kern_logf("powervr: hwr: record +%03x: %08x %08x %08x %08x %08x %08x %08x %08x\n", (unsigned)(done * 4U),
-			  (unsigned)words[0], (unsigned)words[1], (unsigned)words[2], (unsigned)words[3],
-			  (unsigned)words[4], (unsigned)words[5], (unsigned)words[6], (unsigned)words[7]);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: hwr: record +%03x: %08x %08x %08x %08x %08x %08x %08x %08x\n", (unsigned)(done * 4U),
+				(unsigned)words[0], (unsigned)words[1], (unsigned)words[2], (unsigned)words[3],
+				(unsigned)words[4], (unsigned)words[5], (unsigned)words[6], (unsigned)words[7]);
 	}
 }
 
@@ -245,10 +253,11 @@ bif_decode(
 		base_name = pm_catalogue_names[base - HWR_PM_CATALOGUE_FIRST];
 
 	/* The fault, decoded. */
-	kern_logf("powervr: hwr: record %u: bif fault at 0x%llx, %s by tag %u (%s) side band %u; mmu fault %u read only %u pm/meta read only %u level %s page size %u catalogue base %u (%s); page catalogue 0x%llx\n",
-		  (unsigned)record, (unsigned long long)(request & 0xfffffffff0ULL), ((request >> 52) & 1U) != 0 ? "read" : "write",
-		  (unsigned)tag, name, (unsigned)((request >> 46) & 0x3fU),
-		  (unsigned)(status & 1U), (unsigned)((status >> 4) & 1U), (unsigned)((status >> 2) & 1U),
-		  level_names[(status >> 5) & 3U], (unsigned)((status >> 8) & 7U), (unsigned)base, base_name,
-		  (unsigned long long)catalogue);
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: hwr: record %u: bif fault at 0x%llx, %s by tag %u (%s) side band %u; mmu fault %u read only %u pm/meta read only %u level %s page size %u catalogue base %u (%s); page catalogue 0x%llx\n",
+			(unsigned)record, (unsigned long long)(request & 0xfffffffff0ULL), ((request >> 52) & 1U) != 0 ? "read" : "write",
+			(unsigned)tag, name, (unsigned)((request >> 46) & 0x3fU),
+			(unsigned)(status & 1U), (unsigned)((status >> 4) & 1U), (unsigned)((status >> 2) & 1U),
+			level_names[(status >> 5) & 3U], (unsigned)((status >> 8) & 7U), (unsigned)base, base_name,
+			(unsigned long long)catalogue);
 }

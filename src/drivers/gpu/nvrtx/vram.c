@@ -227,7 +227,7 @@ nvrtx_memory_start(
 	memory = &gpu->memory_state;
 
 	/* Finds the last usable region; the fixed arenas take its top. */
-	nvrtx_stage_mark("vram-window begin");
+	nvrtx_stage_note("vram-window begin");
 	error = nvrtx_mmu_vram_region(gpu->static_info, &base, &top, &region);
 	if (error != 0) {
 		nvrtx_stage_mark("vram-window fail: no usable VRAM region (%d)", error);
@@ -254,7 +254,7 @@ nvrtx_memory_start(
 	mutex_unlock(&memory->lock);
 
 	/* Shows where the allocator lies. */
-	nvrtx_stage_mark("vram-window vram: region %u, heap %llx..%llx (%llu MiB)",
+	nvrtx_stage_note("vram-window vram: region %u, heap %llx..%llx (%llu MiB)",
 	    (unsigned)region,
 	    (unsigned long long)base,
 	    (unsigned long long)heap_top,
@@ -689,7 +689,7 @@ nvrtx_console_check(
 	console->kept = 1;
 
 	/* Succeeded: the boot keeps the console. */
-	nvrtx_stage_mark("layout console %ux%u pitch %u kept: %llu KiB at the VRAM's start",
+	nvrtx_stage_note("layout console %ux%u pitch %u kept: %llu KiB at the VRAM's start",
 	    (unsigned)console->width,
 	    (unsigned)console->height,
 	    (unsigned)console->pitch,
@@ -738,7 +738,7 @@ nvrtx_console_restore(
 	/* Says what the window was put back to; the resource manager's mapping of the console is gone. */
 	restored = nvrtx_rd32(gpu, VRAM_REG_BAR1_BLOCK);
 	console->mapped = 0;
-	nvrtx_stage_mark("unload console: bar1 mode %08x again (was %08x, status %08x)",
+	nvrtx_stage_note("unload console: bar1 mode %08x again (was %08x, status %08x)",
 	    (unsigned)restored,
 	    (unsigned)block,
 	    (unsigned)status);
@@ -802,10 +802,10 @@ vram_bar1_tables(
 	if (error != 0)
 		return error;
 
-	nvrtx_stage_mark("vram-window bar1: root %llx entry %llx",
+	nvrtx_stage_note("vram-window bar1: root %llx entry %llx",
 	    (unsigned long long)memory->bar1_root,
 	    (unsigned long long)memory->bar1_root_entry);
-	nvrtx_stage_mark("vram-window bar1: window %llu MiB, tables at %llx",
+	nvrtx_stage_note("vram-window bar1: window %llu MiB, tables at %llx",
 	    (unsigned long long)(memory->bar1_window >> 20),
 	    (unsigned long long)tables);
 
@@ -939,7 +939,7 @@ vram_console_map(
 
 	/* Succeeded: the console's writes reach its VRAM again. */
 	console->mapped = 1;
-	nvrtx_stage_mark("vram-window console: bar1 0..%llx on the VRAM's start again", (unsigned long long)console->size);
+	nvrtx_stage_note("vram-window console: bar1 0..%llx on the VRAM's start again", (unsigned long long)console->size);
 	return 0;
 }
 
@@ -1047,7 +1047,7 @@ vram_bar1_test(
 		nvrtx_stage_mark("vram-window retry: the window reads back after %s", how);
 
 	/* Succeeded: the window reaches the VRAM both ways. */
-	nvrtx_stage_mark("vram-window ok: bar1 %llu MiB at %llx, read back both ways",
+	nvrtx_stage_note("vram-window ok: bar1 %llu MiB at %llx, read back both ways",
 	    (unsigned long long)(gpu->memory_state.bar1_window >> 20),
 	    (unsigned long long)gpu->memory_state.bar1_bus);
 	return 0;
