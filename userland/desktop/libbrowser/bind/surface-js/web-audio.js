@@ -4,8 +4,9 @@
 
 (function (host) {
   // Web Audio: BaseAudioContext, OfflineAudioContext, AudioContext, AudioNode and its nodes, AudioParam, AudioListener,
-  // AudioBuffer and PeriodicWave over the engine's graph, which the natives of bind/web-audio.c reach.  What a page sees is this
-  // group's object; its values are in a record in a WeakMap, which the page never sees, and the record holds the handle
+  // AudioBuffer and PeriodicWave over the engine's graph, which the natives of bind/web-audio.c reach.  What a page
+  // sees is this group's object; its values are in a record in a WeakMap, which the page never sees, and the record
+  // holds the handle
   // of the engine's context, node, buffer or wave.  A node's record holds its context's record and its parameters'
   // objects, whose records hold the node's back, and a context's holds its destination and the sources that were
   // started: a node the page lets go goes with its wrapper, as far as nothing in the graph keeps it, but a started
@@ -19,8 +20,8 @@
   // decodeAudioData takes the ArrayBuffer's bytes and has them decoded on a parse thread (webaudio/decode.h); the
   // engine's news (__decoded) becomes a task that makes the AudioBuffer and settles the promise and the callbacks.
   // The nodes that shape sound (delay, channel splitter and merger, stereo panner, biquad filter, wave shaper,
-  // analyser, convolver, dynamics compressor and panner) are made with host.nodeMake, an IIR filter with host.iirMake, which
-  // takes its coefficients as doubles.  A node whose channel settings are held has them in its record's limits; a
+  // analyser, convolver, dynamics compressor and panner) are made with host.nodeMake, an IIR filter with host.iirMake,
+  // which takes its coefficients as doubles.  A node whose channel settings are held has them in its record's limits; a
   // node's options are checked before its node is made.
   // A context's listener is the graph's, made a page's object when it is first read; its record is like a node's where
   // its parameters need it.  A panner's settings are kept in its record and given to the engine all at once
@@ -1486,7 +1487,7 @@
     if (pan !== undefined) host.paramWrite(node.handle, 0, pan);
   }
 
-  // The settings of a new panner, and those of a node or of options, which the engine and the checks take.
+  // The settings of a new panner, in the form the checks and the engine take them.
   function pannerSettings() {
     return {
       __proto__: null,

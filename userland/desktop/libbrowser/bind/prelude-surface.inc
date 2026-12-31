@@ -6110,8 +6110,9 @@ static const struct prelude_piece prelude_group_url_pattern[] = {
 static const char prelude_group_web_audio_0[] =
 	"(function (host) {\n"
 	"  // Web Audio: BaseAudioContext, OfflineAudioContext, AudioContext, AudioNode and its nodes, AudioParam, AudioListener,\n"
-	"  // AudioBuffer and PeriodicWave over the engine's graph, which the natives of bind/web-audio.c reach.  What a page sees is this\n"
-	"  // group's object; its values are in a record in a WeakMap, which the page never sees, and the record holds the handle\n"
+	"  // AudioBuffer and PeriodicWave over the engine's graph, which the natives of bind/web-audio.c reach.  What a page\n"
+	"  // sees is this group's object; its values are in a record in a WeakMap, which the page never sees, and the record\n"
+	"  // holds the handle\n"
 	"  // of the engine's context, node, buffer or wave.  A node's record holds its context's record and its parameters'\n"
 	"  // objects, whose records hold the node's back, and a context's holds its destination and the sources that were\n"
 	"  // started: a node the page lets go goes with its wrapper, as far as nothing in the graph keeps it, but a started\n"
@@ -6125,8 +6126,8 @@ static const char prelude_group_web_audio_0[] =
 	"  // decodeAudioData takes the ArrayBuffer's bytes and has them decoded on a parse thread (webaudio/decode.h); the\n"
 	"  // engine's news (__decoded) becomes a task that makes the AudioBuffer and settles the promise and the callbacks.\n"
 	"  // The nodes that shape sound (delay, channel splitter and merger, stereo panner, biquad filter, wave shaper,\n"
-	"  // analyser, convolver, dynamics compressor and panner) are made with host.nodeMake, an IIR filter with host.iirMake, which\n"
-	"  // takes its coefficients as doubles.  A node whose channel settings are held has them in its record's limits; a\n"
+	"  // analyser, convolver, dynamics compressor and panner) are made with host.nodeMake, an IIR filter with host.iirMake,\n"
+	"  // which takes its coefficients as doubles.  A node whose channel settings are held has them in its record's limits; a\n"
 	"  // node's options are checked before its node is made.\n"
 	"  // A context's listener is the graph's, made a page's object when it is first read; its record is like a node's where\n"
 	"  // its parameters need it.  A panner's settings are kept in its record and given to the engine all at once\n"
@@ -7596,7 +7597,7 @@ static const char prelude_group_web_audio_4[] =
 	"    if (pan !== undefined) host.paramWrite(node.handle, 0, pan);\n"
 	"  }\n"
 	"\n"
-	"  // The settings of a new panner, and those of a node or of options, which the engine and the checks take.\n"
+	"  // The settings of a new panner, in the form the checks and the engine take them.\n"
 	"  function pannerSettings() {\n"
 	"    return {\n"
 	"      __proto__: null,\n"
@@ -7880,9 +7881,9 @@ static const char prelude_group_web_audio_4[] =
 	"  // The four readings of an analyser: the spectrum or the latest sound, as floats or as bytes.\n"
 	"  function analyse(receiver, given, method, array, spectrum, bytes) {\n"
 	"    var told = `Failed to execute '${method}' on 'AnalyserNode': `;\n"
-	"    var node = needType(receiver, 'analyser');\n";
+	"    var node = needType(receiver, 'analyser');\n"
+	"    needArguments(given, 1, told);\n";
 static const char prelude_group_web_audio_5[] =
-	"    needArguments(given, 1, told);\n"
 	"    if (!bytes && host.floatsLength(array) < 0) throw new TypeError(`${told}parameter 1 is not of type 'Float32Array'.`);\n"
 	"    host.analyserRead(node.handle, array, spectrum, bytes);\n"
 	"  }\n"
