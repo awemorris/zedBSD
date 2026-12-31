@@ -6,27 +6,31 @@
  */
 
 /*
- * sudo --passkey: the caller is known by the account's PIN or by a security
+ * sudo's PIN and security key: with --passkey, and always for an account
+ * without a password, the caller is known by the account's PIN or by a security
  * key registered for the account, checked by /usr/sbin/passkey
  * (docs/architecture/security.md, "sudo").  The PIN and the keys are those of
- * this machine, and a session over SSH asks them too.  Whatever keeps one from being used
- * says why in one line and leaves the next way: the key after the PIN, the
- * password after both.
+ * this machine, and a session over SSH asks them too.  Whatever keeps one from
+ * being used says why in one line and leaves the next way: the key after the
+ * PIN, the password after both, when the account has one.
  *
  * The order: the caller must be a person's account and passkey there; the
  * controlling terminal must be sudo's to read; "enrolled" says whether there
  * is a PIN, a key, and whether the account asks for the key's PIN.  The PIN is
  * read first, three tries, and checked by "auth NAME pin PIN"; an empty one
- * goes on to the key.  For the key, its own PIN is read when the account asks
- * for it and "auth-fido2 NAME sudo PIN" asks the key, which always takes a
- * touch and no card left lying on a reader.
+ * goes on to the key, and without a next way counts as a wrong one.  For the
+ * key, its own PIN is read when the account asks for it and "auth-fido2 NAME
+ * sudo PIN" asks the key, which always takes a touch and no card left lying on
+ * a reader.  With -S, which only an account without a password can have here,
+ * no terminal is needed: one line of standard input is the PIN, checked once,
+ * and no key is asked.
  *
  * passkey is run with nothing of the caller's: its own session, root in every
  * ID, "/", standard descriptors alone, default signals and an empty
  * environment.  It must be empty: with the real and effective IDs the same
  * the kernel sees no set-user-ID program, so LD_* would reach the run-time
- * linker.  While the key is waited for, Enter gives it up for the password,
- * and a signal that ends sudo ends passkey first.
+ * linker.  While the key is waited for, Enter gives it up, and a signal that
+ * ends sudo ends passkey first.
  */
 
 #include "userland/base/passkey/passkey.h"
@@ -83,6 +87,9 @@
 #define PASSKEY_PIN_MOST		63U
 #define PASSKEY_PIN_LEAST		4U
 
+/* What is said when passkey does not tell what is registered. */
+#define PASSKEY_NOT_ENROLLED		"the PIN and the security key could not be used"
+
 /* How many wrong tries of the account's PIN before the next way. */
 #define PASSKEY_PIN_TRIES		3
 
@@ -102,7 +109,7 @@
 
 /* How one run of passkey ended. */
 #define PASSKEY_RUN_ANSWERED		0	/* its answer is read to its end (maybe no answer at all) */
-#define PASSKEY_RUN_ENTER		1	/* Enter: the password instead */
+#define PASSKEY_RUN_ENTER		1	/* Enter: the key is given up */
 #define PASSKEY_RUN_NONE		2	/* it could not be run, or ran out of time */
 #define PASSKEY_RUN_SIGNAL		3	/* a signal ends sudo */
 
@@ -131,13 +138,14 @@ static struct passkey_answer passkey_answer;
 
 static int passkey_pin_needed(int key_pin);
 static int passkey_terminal(void);
-static int passkey_fall_back(const char *reason);
+static void passkey_terminal_close(int terminal);
+static int passkey_fall_back(const struct passkey_who *who, const char *reason);
 static void passkey_log(struct sudo_record *record, const char *word);
 static int passkey_by_pin(const struct passkey_who *who, struct sudo_record *record, int has_key);
 static int passkey_by_key(const struct passkey_who *who, struct sudo_record *record, int terminal, int key_pin, char *request);
 static int passkey_pin(const struct passkey_who *who, struct sudo_record *record, char *pin, size_t size, int *outcome);
-static int passkey_ask(const char *prompt, struct sudo_record *record, char *secret, size_t size);
-static int passkey_run(char *request, size_t length, int milliseconds, int terminal, struct passkey_answer *answer);
+static int passkey_ask(const char *prompt, int flags, struct sudo_record *record, char *secret, size_t size);
+static int passkey_run(char *request, size_t length, int milliseconds, int terminal, int password, struct passkey_answer *answer);
 static void passkey_child(int input, int output);
 static int passkey_end(pid_t child, int end_now, uint64_t deadline);
 static void passkey_kill(pid_t child, int number);
@@ -159,7 +167,8 @@ passkey_authenticate(
 	char shown[PASSKEY_NAME_ROOM];
 	char word[PASSKEY_WORD_ROOM];
 	char reason[PASSKEY_NAME_ROOM + 64U];
-	const char *said;
+	const char *unavailable;
+	const char *missing;
 	int terminal;
 	int outcome;
 	int length;
@@ -170,56 +179,64 @@ passkey_authenticate(
 	int executable;
 	int good;
 
+	/* What is said where passkey cannot be used at all. */
+	unavailable = "--passkey is not available here";
+	if (!who->password)
+		unavailable = "passkey is not available here";
+
 	/* A person's account, and the program that checks keys. */
 	if (who->uid < PASSKEY_UID_FIRST) {
-		outcome = passkey_fall_back("--passkey is not available here");
+		outcome = passkey_fall_back(who, unavailable);
 		return outcome;
 	}
 	executable = access(SUDO_PASSKEY_PROGRAM, X_OK);
 	if (executable != 0) {
-		outcome = passkey_fall_back("--passkey is not available here");
+		outcome = passkey_fall_back(who, unavailable);
 		return outcome;
 	}
 
-	/* The terminal the PIN and the touch are asked at, sudo's to read. */
-	terminal = passkey_terminal();
-	if (terminal < 0) {
-		outcome = passkey_fall_back("a terminal is required for --passkey");
-		return outcome;
+	/* The terminal the PIN and the touch are asked at, sudo's to read; -S asks at none. */
+	terminal = -1;
+	if (!who->from_stdin) {
+		terminal = passkey_terminal();
+		if (terminal < 0) {
+			missing = "a terminal is required for --passkey";
+			if (!who->password)
+				missing = "a terminal is required to read the PIN; use -S to read it from standard input";
+			outcome = passkey_fall_back(who, missing);
+			return outcome;
+		}
 	}
 
 	/* Whether the account has a PIN or a key, and whether it asks for the key's PIN. */
 	outcome = PASSKEY_USE_PASSWORD;
 	length = snprintf(request, sizeof(request), "enrolled\n%s\n", who->name);
 	if (length < 0 || (size_t)length >= sizeof(request)) {
-		(void)close(terminal);
-		outcome = passkey_fall_back("the security key could not be used");
+		passkey_terminal_close(terminal);
+		outcome = passkey_fall_back(who, PASSKEY_NOT_ENROLLED);
 		return outcome;
 	}
-	run = passkey_run(request, (size_t)length, SUDO_PASSKEY_ENROLLED_MS, -1, &passkey_answer);
+	run = passkey_run(request, (size_t)length, SUDO_PASSKEY_ENROLLED_MS, -1, who->password, &passkey_answer);
 	if (run == PASSKEY_RUN_SIGNAL) {
-		(void)close(terminal);
+		passkey_terminal_close(terminal);
 		return PASSKEY_GIVEN_UP;
 	}
 
 	/* No answer, or a refusal: the log has passkey's word. */
 	if (run != PASSKEY_RUN_ANSWERED || passkey_answer.result != PASSKEY_ANSWER_OK || passkey_answer.status != 0) {
-		said = "the security key could not be used";
 		if (run == PASSKEY_RUN_ANSWERED && passkey_answer.result == PASSKEY_ANSWER_FAIL) {
 			good = passkey_reply_word(passkey_answer.line, word, sizeof(word));
-			if (good) {
+			if (good)
 				passkey_log(record, word);
-				said = passkey_reply_reason(word);
-			} else {
+			else
 				passkey_log(record, "unknown");
-			}
 		} else if (run == PASSKEY_RUN_ANSWERED) {
 			passkey_log(record, "bad answer");
 		} else {
 			passkey_log(record, "no answer");
 		}
-		(void)close(terminal);
-		outcome = passkey_fall_back(said);
+		passkey_terminal_close(terminal);
+		outcome = passkey_fall_back(who, PASSKEY_NOT_ENROLLED);
 		return outcome;
 	}
 
@@ -230,11 +247,22 @@ passkey_authenticate(
 	key_pin = 0;
 	has_pin = passkey_reply_pin(passkey_answer.line, who->uid);
 	has_key = passkey_reply_enrolled(passkey_answer.line, who->uid, &key_pin);
+
+	/* -S has only a PIN to give; a key is not asked without a terminal. */
+	if (who->from_stdin && !has_pin) {
+		(void)text_escape(who->name, shown, sizeof(shown));
+		(void)snprintf(reason, sizeof(reason), "no PIN is set up for %s", shown);
+		passkey_terminal_close(terminal);
+		outcome = passkey_fall_back(who, reason);
+		return outcome;
+	}
+
+	/* Nothing to sign in with. */
 	if (!has_pin && !has_key) {
 		(void)text_escape(who->name, shown, sizeof(shown));
 		(void)snprintf(reason, sizeof(reason), "no PIN or security key is set up for %s", shown);
-		(void)close(terminal);
-		outcome = passkey_fall_back(reason);
+		passkey_terminal_close(terminal);
+		outcome = passkey_fall_back(who, reason);
 		return outcome;
 	}
 
@@ -243,19 +271,20 @@ passkey_authenticate(
 	if (has_pin)
 		outcome = passkey_by_pin(who, record, has_key);
 
-	/* The PIN left the next way, and there is a key to ask. */
-	if (outcome == PASSKEY_USE_PASSWORD && has_key)
+	/* The PIN left the next way, and there is a key to ask at the terminal. */
+	if (outcome == PASSKEY_USE_PASSWORD && has_key && !who->from_stdin)
 		outcome = passkey_by_key(who, record, terminal, key_pin, request);
-	(void)close(terminal);
+	passkey_terminal_close(terminal);
 
 	/* Succeeded: what the PIN or the key came to. */
 	return outcome;
 }
 
 /*
- * Asks for the account's PIN, three tries.  Returns PASSKEY_SIGNED_PIN,
- * PASSKEY_GIVEN_UP, or PASSKEY_USE_PASSWORD for the next way: the key when
- * there is one (has_key), else the password.
+ * Asks for the account's PIN, three tries, or one line of standard input with
+ * -S.  Returns PASSKEY_SIGNED_PIN, PASSKEY_GIVEN_UP, or PASSKEY_USE_PASSWORD
+ * for the next way: the key when there is one (has_key), else the password
+ * when the account has one.
  */
 static int
 passkey_by_pin(
@@ -271,27 +300,49 @@ passkey_by_pin(
 	const char *next;
 	int length;
 	int attempt;
+	int tries;
+	int flags;
 	int asked;
 	int run;
 	int differs;
 	int good;
 
+	/* Where an empty one goes: the key, else the password, else nowhere (-S asks neither). */
+	next = NULL;
+	if (!who->from_stdin) {
+		if (has_key)
+			next = "the security key";
+		else if (who->password)
+			next = "the password";
+	}
+
 	/* The prompt names whose PIN is asked, and where an empty one goes. */
-	next = "the password";
-	if (has_key)
-		next = "the security key";
 	(void)text_escape(who->name, shown, sizeof(shown));
-	(void)snprintf(prompt, sizeof(prompt), "[sudo] PIN for %s (empty for %s): ", shown, next);
+	if (next != NULL)
+		(void)snprintf(prompt, sizeof(prompt), "[sudo] PIN for %s (empty for %s): ", shown, next);
+	else
+		(void)snprintf(prompt, sizeof(prompt), "[sudo] PIN for %s: ", shown);
 
-	/* Three tries. */
-	for (attempt = 0; attempt < PASSKEY_PIN_TRIES; attempt++) {
-		asked = passkey_ask(prompt, record, pin, sizeof(pin));
-		if (asked != PASSKEY_ASK_TYPED) {
+	/* Three tries at the terminal, one line of standard input with -S. */
+	tries = PASSKEY_PIN_TRIES;
+	flags = RPP_ECHO_OFF | RPP_REQUIRE_TTY;
+	if (who->from_stdin) {
+		tries = 1;
+		flags = RPP_ECHO_OFF | RPP_STDIN;
+	}
+
+	/* Each try. */
+	for (attempt = 0; attempt < tries; attempt++) {
+		/* A prompt given up ends sudo. */
+		asked = passkey_ask(prompt, flags, record, pin, sizeof(pin));
+		if (asked == PASSKEY_ASK_GIVEN_UP) {
 			explicit_bzero(pin, sizeof(pin));
+			return PASSKEY_GIVEN_UP;
+		}
 
-			/* Given up ends sudo; empty goes on to the next way. */
-			if (asked == PASSKEY_ASK_GIVEN_UP)
-				return PASSKEY_GIVEN_UP;
+		/* An empty one goes on to the next way; with none it is no PIN. */
+		if (asked == PASSKEY_ASK_EMPTY && next != NULL) {
+			explicit_bzero(pin, sizeof(pin));
 			return PASSKEY_USE_PASSWORD;
 		}
 
@@ -312,7 +363,7 @@ passkey_by_pin(
 		}
 
 		/* passkey checks it, the request wiped once written. */
-		run = passkey_run(request, (size_t)length, SUDO_PASSKEY_ENROLLED_MS, -1, &passkey_answer);
+		run = passkey_run(request, (size_t)length, SUDO_PASSKEY_ENROLLED_MS, -1, who->password, &passkey_answer);
 		if (run == PASSKEY_RUN_SIGNAL)
 			return PASSKEY_GIVEN_UP;
 
@@ -357,11 +408,11 @@ passkey_by_pin(
 		break;
 	}
 
-	/* The tries are used up, or the PIN cannot be used. */
-	if (attempt == PASSKEY_PIN_TRIES)
-		fprintf(stderr, "sudo: three wrong PINs\n");
-	else
+	/* The PIN cannot be used, or the tries are used up (-S's one has said why already). */
+	if (attempt < tries)
 		fprintf(stderr, "sudo: the PIN could not be used\n");
+	else if (!who->from_stdin)
+		fprintf(stderr, "sudo: three wrong PINs\n");
 
 	/* Succeeded in saying why: the next way. */
 	return PASSKEY_USE_PASSWORD;
@@ -406,21 +457,21 @@ passkey_by_key(
 	explicit_bzero(pin, sizeof(pin));
 	if (length < 0 || (size_t)length >= PASSKEY_REQUEST_ROOM) {
 		explicit_bzero(request, PASSKEY_REQUEST_ROOM);
-		outcome = passkey_fall_back("the security key could not be used");
+		outcome = passkey_fall_back(who, "the security key could not be used");
 		return outcome;
 	}
-	run = passkey_run(request, (size_t)length, SUDO_PASSKEY_KEY_MS, terminal, &passkey_answer);
+	run = passkey_run(request, (size_t)length, SUDO_PASSKEY_KEY_MS, terminal, who->password, &passkey_answer);
 	if (run == PASSKEY_RUN_SIGNAL)
 		return PASSKEY_GIVEN_UP;
 
-	/* Enter: the password, with nothing more said. */
+	/* Enter: the key is given up, with nothing more said. */
 	if (run == PASSKEY_RUN_ENTER)
 		return PASSKEY_USE_PASSWORD;
 
 	/* No answer in time. */
 	if (run != PASSKEY_RUN_ANSWERED) {
 		passkey_log(record, "no answer");
-		outcome = passkey_fall_back("the security key could not be used");
+		outcome = passkey_fall_back(who, "the security key could not be used");
 		return outcome;
 	}
 
@@ -434,20 +485,20 @@ passkey_by_key(
 	/* A refusal says why; anything else is no answer. */
 	if (passkey_answer.result != PASSKEY_ANSWER_FAIL) {
 		passkey_log(record, "bad answer");
-		outcome = passkey_fall_back("the security key could not be used");
+		outcome = passkey_fall_back(who, "the security key could not be used");
 		return outcome;
 	}
 	good = passkey_reply_word(passkey_answer.line, word, sizeof(word));
 	if (!good) {
 		passkey_log(record, "unknown");
-		outcome = passkey_fall_back("the security key could not be used");
+		outcome = passkey_fall_back(who, "the security key could not be used");
 		return outcome;
 	}
 	passkey_log(record, word);
 	said = passkey_reply_reason(word);
-	outcome = passkey_fall_back(said);
+	outcome = passkey_fall_back(who, said);
 
-	/* Succeeded in saying why: the password is next. */
+	/* Succeeded in saying why: the next way, when there is one. */
 	return outcome;
 }
 
@@ -491,13 +542,29 @@ passkey_terminal(void)
 	return descriptor;
 }
 
-/* Says why the key is not used and that the password is next. */
+/* Closes the terminal when there is one (-S opens none). */
+static void
+passkey_terminal_close(
+	int terminal)
+{
+	/* Nothing was opened for standard input's PIN. */
+	if (terminal >= 0)
+		(void)close(terminal);
+}
+
+/* Says why the PIN or the key is not used, and that the password is next when the account has one. */
 static int
 passkey_fall_back(
+	const struct passkey_who *who,
 	const char *reason)
 {
-	/* One line; the password's prompt follows. */
-	fprintf(stderr, "sudo: %s; using the password\n", reason);
+	/* One line; the password's prompt follows, when there is one. */
+	if (who->password)
+		fprintf(stderr, "sudo: %s; using the password\n", reason);
+	else
+		fprintf(stderr, "sudo: %s\n", reason);
+
+	/* Succeeded in saying why: the next way. */
 	return PASSKEY_USE_PASSWORD;
 }
 
@@ -518,8 +585,8 @@ passkey_log(
 
 /*
  * Asks for the key's PIN at the terminal.  Returns 1 with it in pin, or 0 with
- * *outcome: the password when it is empty or cannot be a PIN, given up when
- * the prompt was.
+ * *outcome: the next way when it is empty or cannot be a PIN, given up when the
+ * prompt was.
  */
 static int
 passkey_pin(
@@ -539,14 +606,17 @@ passkey_pin(
 
 	/* The prompt names whose key is asked for. */
 	(void)text_escape(who->name, shown, sizeof(shown));
-	(void)snprintf(prompt, sizeof(prompt), "[sudo] PIN of the security key for %s (empty for the password): ", shown);
-	asked = passkey_ask(prompt, record, pin, size);
+	if (who->password)
+		(void)snprintf(prompt, sizeof(prompt), "[sudo] PIN of the security key for %s (empty for the password): ", shown);
+	else
+		(void)snprintf(prompt, sizeof(prompt), "[sudo] PIN of the security key for %s: ", shown);
+	asked = passkey_ask(prompt, RPP_ECHO_OFF | RPP_REQUIRE_TTY, record, pin, size);
 	if (asked == PASSKEY_ASK_GIVEN_UP) {
 		*outcome = PASSKEY_GIVEN_UP;
 		return 0;
 	}
 
-	/* An empty one asks for the password. */
+	/* An empty one goes on to the next way. */
 	if (asked == PASSKEY_ASK_EMPTY) {
 		*outcome = PASSKEY_USE_PASSWORD;
 		return 0;
@@ -565,7 +635,7 @@ passkey_pin(
 
 	/* Such a PIN is not the key's to try. */
 	if (bad) {
-		*outcome = passkey_fall_back("the security key could not be used");
+		*outcome = passkey_fall_back(who, "the security key could not be used");
 		return 0;
 	}
 
@@ -574,12 +644,14 @@ passkey_pin(
 }
 
 /*
- * Reads a secret at the terminal, echo off.  Returns PASSKEY_ASK_*; a prompt
+ * Reads a secret with readpassphrase's flags: at the terminal, echo off, or
+ * with -S from one line of standard input.  Returns PASSKEY_ASK_*; a prompt
  * given up ends sudo, as the password's does, and is written to the log.
  */
 static int
 passkey_ask(
 	const char *prompt,
+	int flags,
 	struct sudo_record *record,
 	char *secret,
 	size_t size)
@@ -587,7 +659,7 @@ passkey_ask(
 	const char *answer;
 
 	/* The read, the signals that end sudo ending it alone. */
-	answer = authenticate_ask(prompt, secret, size, RPP_ECHO_OFF | RPP_REQUIRE_TTY);
+	answer = authenticate_ask(prompt, secret, size, flags);
 	if (answer == NULL) {
 		record->refused = "no password given";
 		record_write(record);
@@ -606,7 +678,8 @@ passkey_ask(
 /*
  * Runs passkey with request (wiped as soon as it is written) and reads its
  * answer, for at most milliseconds.  With a terminal (not -1) the key is
- * waited for: a touch asked for is said there, and Enter gives the key up.
+ * waited for: a touch asked for is said there, and Enter gives the key up,
+ * for the password when the account has one (password).
  * Returns PASSKEY_RUN_*; the answer and passkey's status are in *answer.
  */
 static int
@@ -615,11 +688,16 @@ passkey_run(
 	size_t length,
 	int milliseconds,
 	int terminal,
+	int password,
 	struct passkey_answer *answer)
 {
 	static const char touch_text[] =
-		"sudo: touch the security key, or lift it for a second and hold it to the NFC reader\n"
+		"sudo: touch the security key, or lift it for a second and hold it to the NFC reader\n";
+	static const char enter_password_text[] =
 		"sudo: press Enter for the password (a USB key plugged in now is seen only by the next sudo)\n";
+	static const char enter_give_up_text[] =
+		"sudo: press Enter to give up (a USB key plugged in now is seen only by the next sudo)\n";
+	const char *enter_text;
 	struct sigaction saved[PASSKEY_SIGNALS];
 	struct sigaction stop;
 	struct sigaction broken;
@@ -649,6 +727,11 @@ passkey_run(
 	int error;
 	short gone;
 	size_t index;
+
+	/* What Enter does while the key is waited for. */
+	enter_text = enter_password_text;
+	if (!password)
+		enter_text = enter_give_up_text;
 
 	/* Nothing read yet. */
 	answer->length = 0U;
@@ -757,6 +840,7 @@ passkey_run(
 				noted = 1;
 				watching = passkey_watch(terminal, &original);
 				(void)write(terminal, touch_text, sizeof(touch_text) - 1U);
+				(void)write(terminal, enter_text, strlen(enter_text));
 			}
 
 			/* The answer is whole, or never will be one. */

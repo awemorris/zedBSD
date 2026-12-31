@@ -72,7 +72,7 @@
 #define PASSKEY_ANSWER_FAIL		2	/* its last line is "fail ..." */
 #define PASSKEY_ANSWER_BAD		3	/* no answer of passkey's */
 
-/* What --passkey came to (passkey_authenticate). */
+/* What passkey_authenticate came to. */
 #define PASSKEY_SIGNED			0	/* the security key signed the caller in */
 #define PASSKEY_USE_PASSWORD		1	/* not signed in: the password is next, when the account has one */
 #define PASSKEY_GIVEN_UP		2	/* a PIN's prompt was given up: nothing runs */
