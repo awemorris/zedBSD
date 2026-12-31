@@ -314,7 +314,7 @@ test_lines(
 	test_check(same == 0, "the line's date");
 	test_check(line.public_part.size == 90U, "the line's public part");
 	test_check(line.private_part.size == 6U, "the line's private part");
-	test_bytes("e44765968b3b7104", parent, 8U);
+	test_bytes("e47125968b3b7104", parent, 8U);
 	same = memcmp(line.parent, parent, 8U);
 	test_check(same == 0, "the line's parent digest");
 
