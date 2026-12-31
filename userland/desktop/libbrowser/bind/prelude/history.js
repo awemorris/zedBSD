@@ -459,6 +459,8 @@
         noteHistory(true);
       } else {
         entry.key = entries[current].key;
+        // The steps of the joint session history name the entry by its handle, which stays with its place.
+        entry.h = entries[current].h;
         if (entries[current].nhe) listAdd(disposed, entries[current].nhe);
         entries[current] = entry;
       }
@@ -680,7 +682,8 @@
         if (o.type !== 'reload' && o.type !== 'traverse') leaveForDocument(o);
         return;
       }
-      if (ongoingEvent) abortOngoing();
+      // What is told of the abort may start another navigation, which this one ends as well.
+      while (ongoingEvent) abortOngoing();
       if (o.type === 'traverse') {
         t = MAP_GET(upcomingTraverse, o.entry.key) || null;
         if (t) MAP_DELETE(upcomingTraverse, o.entry.key);
@@ -694,7 +697,8 @@
       controller = new AbortController();
       event = new NavigateEvent('navigate', {
         __proto__: null,
-        cancelable: o.type !== 'traverse' || o.sameDocument,
+        // The traversal of a frame is one of the whole page, which the page's own window alone may cancel.
+        cancelable: o.type !== 'traverse' || (o.sameDocument && !framed),
         navigationType: o.type,
         destination: new NavigationDestination(KEY, { url: o.url, entry: listed,
           navState: listed || o.type !== 'traverse' ? o.navState : null, sameDocument: o.sameDocument }),
