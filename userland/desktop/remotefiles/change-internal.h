@@ -6,9 +6,9 @@
  */
 
 /*
- * What change.c, change-send.c and change-units.c share: a change, the changes
- * of one mount, and the functions one of them calls in another.  Only those
- * three files include this.
+ * What change.c, change-send.c, change-file.c and change-units.c share: a
+ * change, the changes of one mount, and the functions one of them calls in
+ * another.  Only those four files include this.
  *
  * One lock, changes->lock, guards the list of the changes and their flags; it
  * is the last lock taken, and nothing of the disk, the backend or a callback
@@ -186,10 +186,21 @@ void rf_change_move_waiters(struct rf_change *from, struct rf_change *to);
 void *rf_change_sender_main(void *argument);
 int rf_change_disk(struct rf_changes *changes, struct rf_change *change, struct change_waiter **answers);
 int rf_change_put_away(struct rf_changes *changes, struct rf_change *change, struct change_waiter **answers);
+int rf_change_more_urgent(struct rf_changes *changes, struct rf_change *change);
+
+/* change-file.c: the server's file of a change: its handle, and the version that is the change's own. */
 int rf_change_enter(struct rf_changes *changes, struct rf_change *change, struct rf_turn *turn, int writing);
 void rf_change_leave_call(struct rf_changes *changes, struct rf_change *change, struct rf_turn *turn, int error);
 int rf_change_mark_sending(struct rf_changes *changes, struct rf_change *change);
-int rf_change_more_urgent(struct rf_changes *changes, struct rf_change *change);
+unsigned rf_change_can(struct rf_changes *changes);
+int rf_change_open_file(struct rf_changes *changes, struct rf_change *change);
+int rf_change_resize_file(struct rf_changes *changes, struct rf_change *change, uint64_t size);
+int rf_change_look_name(struct rf_changes *changes, struct rf_change *change, struct rf_info *info);
+int rf_change_same(struct rf_changes *changes, const struct rf_change *change, const struct rf_version *now);
+int rf_change_checked(struct rf_changes *changes, const struct rf_change *change, const struct rf_info *info, uint64_t size);
+void rf_change_take_close(struct rf_changes *changes, struct rf_change *change, const struct rf_info *info);
+int rf_change_save_record(struct rf_changes *changes, struct rf_change *change);
+void rf_change_drop_file(struct rf_changes *changes, struct rf_change *change, int keep);
 
 /* change-units.c: the hashes of the units, and the sending of those that differ. */
 void rf_change_hash_base(struct rf_changes *changes, struct rf_change *change);

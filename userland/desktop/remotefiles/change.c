@@ -13,12 +13,13 @@
  * threads (change-send.c) take one change at a time, make what was released
  * durable (CLOSED), compare the server's file with the version the change
  * knows, and write the units of 64 KiB whose hash differs from what the
- * server is known to have (change-units.c).  A change ends only when the
- * server has it, and a record says so before the bytes leave the directory;
- * every failure leaves the bytes and the record, and the change waits to be
- * tried again or stays blocked.  After a failure of the disk here that may
- * have lost bytes, the change is never sent again: it stays blocked until the
- * file is saved again from empty.
+ * server is known to have (change-units.c), through the handle and the
+ * version of change-file.c.  A change ends only when the server has it, and a
+ * record says so before the bytes leave the directory; every failure leaves
+ * the bytes and the record, and the change waits to be tried again or stays
+ * blocked.  After a failure of the disk here that may have lost bytes, the
+ * change is never sent again: it stays blocked until the file is saved again
+ * from empty.
  */
 
 #include "userland/desktop/remotefiles/change-internal.h"

@@ -39,6 +39,7 @@ REMOTEFILESD_SOURCES := \
 	$(REMOTEFILESD_DIR)/edit.c \
 	$(REMOTEFILESD_DIR)/change.c \
 	$(REMOTEFILESD_DIR)/change-send.c \
+	$(REMOTEFILESD_DIR)/change-file.c \
 	$(REMOTEFILESD_DIR)/change-units.c \
 	$(REMOTEFILESD_DIR)/backends.c \
 	$(REMOTEFILESD_DIR)/sftp.c \
