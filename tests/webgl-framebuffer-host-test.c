@@ -2205,6 +2205,10 @@ test_draw_buffers(
 	check(status_of(context) == GL_FRAMEBUFFER_COMPLETE, "colour 1 alone is complete");
 	webgl_read_pixels(context, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, bytes, sizeof(bytes), GL_UNSIGNED_BYTE);
 	expect(context, GL_INVALID_OPERATION, "nothing to read without colour 0");
+	webgl_bind_texture(context, GL_TEXTURE_2D, first);
+	webgl_copy_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, 1, 1, 0);
+	expect(context, GL_INVALID_OPERATION, "nothing to copy without colour 0");
+	webgl_bind_texture(context, GL_TEXTURE_2D, NULL);
 	paint(context, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f);
 	expect(context, GL_NO_ERROR, "a draw with colour 1 alone attached");
 	right = texture_is(context, second, 0U, 255U, 0U);
