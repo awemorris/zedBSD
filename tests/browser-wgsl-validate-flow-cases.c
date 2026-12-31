@@ -442,10 +442,10 @@ check_entries(void)
 	static const char source[] =
 		"@compute @workgroup_size(8, 4u) fn c() {} fn helper() {} @fragment fn f() {} "
 		"@workgroup_size(1) @compute fn d() {} @vertex fn v() -> @builtin(position) vec4f { return vec4f(); } "
-		"@vertex @fragment fn g() {}";
+		"@fragment fn g() {}";
 	static const char *const names[] = { "c()", "f()", "d()", "v()", "g()" };
 	static const uint32_t shaders[] = {
-		WGSL_SHADER_COMPUTE, WGSL_SHADER_FRAGMENT, WGSL_SHADER_COMPUTE, WGSL_SHADER_VERTEX, WGSL_SHADER_VERTEX
+		WGSL_SHADER_COMPUTE, WGSL_SHADER_FRAGMENT, WGSL_SHADER_COMPUTE, WGSL_SHADER_VERTEX, WGSL_SHADER_FRAGMENT
 	};
 	struct wgsl_module *module;
 	struct wgsl_checked *checked;

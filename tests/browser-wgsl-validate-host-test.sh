@@ -1,7 +1,9 @@
 #!/bin/sh
-# Checks the validation of WGSL modules (libbrowser/wgsl/validate.c, flow.c)
-# linked with the reader and the check, under ASan and UBSan: the behaviour
-# analysis and where break, continue and return may stand, the entry points,
+# Checks the validation of WGSL modules (libbrowser/wgsl/validate.c, flow.c,
+# attribute.c, attribute-io.c, uses.c, shader-stage.c) linked with the reader
+# and the check, under ASan and UBSan: the behaviour analysis and where break,
+# continue and return may stand, the entry points, the attributes and diagnostic
+# controls, what each stage may use, what an entry point uses and its bindings,
 # large sources on a 1 MiB stack, the failure of each allocation and sources
 # whose tokens are moved about.
 # --fuzz SECONDS runs libFuzzer for that long instead.
@@ -26,11 +28,11 @@ includes="-I. -I$directory -Itests"
 cflags="-std=c11 -D_DEFAULT_SOURCE -DVM_HEAP_NEW=1 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -pthread"
 
 # The validation and the array it grows are compiled with the test's allocator, so that each allocation can be made to fail.
-wrapped="wgsl/validate.c wgsl/flow.c base/vector.c"
+wrapped="wgsl/validate.c wgsl/flow.c wgsl/attribute.c wgsl/attribute-io.c wgsl/uses.c wgsl/shader-stage.c base/vector.c"
 plain="wgsl/lexer.c wgsl/number.c wgsl/template.c wgsl/tree.c wgsl/parse.c wgsl/parse-expression.c wgsl/parse-statement.c wgsl/names.c wgsl/symbols.c wgsl/predeclared.c wgsl/type.c wgsl/layout.c wgsl/declare.c wgsl/type-name.c wgsl/constant.c wgsl/expression.c wgsl/operator.c wgsl/call.c wgsl/construct.c wgsl/access.c wgsl/statement.c wgsl/value.c wgsl/scalar.c wgsl/half.c wgsl/builtin.c wgsl/builtin-texture.c wgsl/evaluate.c wgsl/evaluate-math.c wgsl/evaluate-pack.c base/buffer.c base/utf.c vm/number.c js/unicode-props-table.c"
 
 # The cases of each group of rules.
-cases="tests/browser-wgsl-validate-flow-cases.c"
+cases="tests/browser-wgsl-validate-flow-cases.c tests/browser-wgsl-validate-attribute-cases.c tests/browser-wgsl-validate-uses-cases.c"
 
 # The libFuzzer run: everything compiled for coverage, from a few modules and a dictionary.
 if [ -n "$fuzz" ]; then
@@ -44,9 +46,11 @@ if [ -n "$fuzz" ]; then
 	printf 'var<private> c: bool; @fragment fn f() { while c { if c { discard; } else if !c { return; } else { break; } } }' >"$work/corpus/c"
 	printf 'diagnostic(off, derivative_uniformity); @diagnostic(warning, foo.bar) fn f() {} @compute @workgroup_size(8, 4) fn g() {}' >"$work/corpus/d"
 	printf 'var<private> c: bool; var<private> x: i32; fn g() { loop { let s = 1; if c { break; } continuing { x += s; loop { if c { continue; } break; } } } }' >"$work/corpus/e"
+	printf '@group(0) @binding(0) var<uniform> u: vec4f; @id(3) override o: i32; struct S { @location(0) @interpolate(flat, either) a: u32 } @vertex fn v(@builtin(vertex_index) i: u32) -> @builtin(position) @invariant vec4f { return u; }' >"$work/corpus/f"
 	: >"$work/dict"
 	for word in 'loop {' 'continuing {' 'break;' 'continue;' 'return;' 'discard;' 'break if c;' 'if c {' 'else {' 'switch 1 {' 'case 1:' default 'for (;;) {' 'while c {' \
 		'let s = 1;' 'x += s;' 'var<private> c: bool;' '@vertex' '@fragment' '@compute' '@workgroup_size(1)' '@diagnostic(off, a)' 'diagnostic(info, derivative_uniformity);' \
+		'@group(0)' '@binding(0)' '@id(1)' '@location(0)' '@builtin(position)' '@interpolate(flat, first)' '@invariant' '@must_use' '-1' '4u' \
 		'-> i32' 'fn f() {' '{' '}' '(' ')' ';' ':' ',' '.' '='; do
 		printf '"%s"\n' "$word" >>"$work/dict"
 	done
