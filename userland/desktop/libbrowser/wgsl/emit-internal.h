@@ -25,6 +25,7 @@
 
 #include "base/base.h"
 #include "wgsl/emit.h"
+#include "wgsl/value.h"
 
 /* The texts of the refusals that more than one file gives. */
 #define WGSL_EMIT_LATER		"this part of the shading language is not translated yet"
@@ -91,12 +92,19 @@ struct wgsl_frame {
 	struct wgsl_target *target;	/* the loop or switch that was open at the call */
 };
 
+/* The values an entry point's overrides make (override.c). */
+struct wgsl_overridden {
+	struct wgsl_values values;	/* the values made here: the module's are not changed */
+	uint32_t *numbers;		/* by node: its value's number in values, or 0 */
+};
+
 /* The state of one translation, from wgsl_emit until it returns. */
 struct wgsl_emitter {
 	const struct wgsl_emit_request *request;
 	const struct wgsl_validated *validated;
 	const struct wgsl_checked *checked;
 	const struct wgsl_module *tree;
+	struct wgsl_overridden overridden;	/* worked out before the translation */
 	struct glsl_arena arena;
 	struct glsl_module module;
 	int status;			/* what wgsl_emit returns when the emitter gives up */
@@ -160,6 +168,10 @@ struct wgsl_emitter {
 	uint64_t shared;
 };
 
+/* The values of the overrides (override.c): 0, EINVAL or ENOTSUP with a static text in *why, or ENOMEM. */
+int wgsl_override_evaluate(const struct wgsl_emit_request *request, struct wgsl_overridden *overridden, const char **why);
+void wgsl_overridden_release(struct wgsl_overridden *overridden);
+
 /* The instructions and the blocks (emit.c). */
 PORTABLE_NORETURN void wgsl_emit_refuse(struct wgsl_emitter *emitter, int status, const char *why);
 void wgsl_emit_count(struct wgsl_emitter *emitter);
@@ -182,6 +194,7 @@ uint32_t wgsl_emit_int(struct wgsl_emitter *emitter, int32_t value);
 uint32_t wgsl_emit_float(struct wgsl_emitter *emitter, float value);
 uint32_t wgsl_emit_bool(struct wgsl_emitter *emitter, int value);
 uint32_t wgsl_emit_constant(struct wgsl_emitter *emitter, uint32_t number, uint32_t type);
+uint32_t wgsl_emit_override_constant(struct wgsl_emitter *emitter, uint32_t number);
 uint32_t wgsl_emit_zero(struct wgsl_emitter *emitter, uint32_t type);
 uint32_t wgsl_emit_splat(struct wgsl_emitter *emitter, uint32_t id, uint32_t type);
 uint32_t wgsl_emit_pointer_type(struct wgsl_emitter *emitter, uint32_t storage, uint32_t type_id);

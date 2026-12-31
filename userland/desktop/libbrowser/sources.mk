@@ -204,6 +204,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wgsl/emit-stage.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-expression.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-operator.c \
+	$(LIBBROWSER_DIR)/wgsl/override.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-builtin.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-pack.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-convert.c \
