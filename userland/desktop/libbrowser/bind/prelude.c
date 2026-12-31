@@ -2159,9 +2159,9 @@ prelude_initial_blank(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* A top-level window has its page's resource; a frame without a loaded resource is blank. */
+	/* A top-level window has its page's resource; a frame without a loaded resource is blank, unless a navigation to about:blank left another document. */
 	window = bind_window_of(realm);
-	blank = (window->parent_global != NULL || window->frame != NULL) && window->document->resource_url == NULL;
+	blank = (window->parent_global != NULL || window->frame != NULL) && window->document->resource_url == NULL && !window->document->blank_navigated;
 	*result = vm_value_boolean(blank);
 	return 0;
 }
