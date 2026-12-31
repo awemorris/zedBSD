@@ -15,10 +15,18 @@
  *					its sides, its length and its start
  *   opus-player-host-test extra DIR	the header's gain, refused headers, a
  *					seek and the error-correcting streams
+ *   opus-player-host-test surround DIR	the streams of 3 to 8 channels mixed to
+ *					two, hand-made packets of two streams,
+ *					broken packets and refused headers
  *
  * NAMES are CHANNELS-BITRATE-APPLICATION.CONTAINER, of 2 s tones of 1 kHz
  * (left) and 3 kHz (right) starting at 0.1 s.  The seek is tried on sweeps
  * (sweep.ogg, .webm and .mp4), which do not repeat.
+ *
+ * The surround files hold 2 s of a tone of 400 + 300 i Hz on channel i:
+ * surround-C.webm (C from 3 to 8, one mono stream a channel, mapping family
+ * 255, so that the channels keep their order) and coupled-6.webm, .ogg and
+ * .mp4 (5.1, mapping family 1, two stereo streams).
  */
 
 #include "userland/desktop/libmedia/media.h"
@@ -48,6 +56,60 @@
 /* The most the corrected streams may differ more than the plain ones, in dB, and the least packets carrying correction. */
 #define TEST_WORSE		3.0
 #define TEST_CARRIERS		50UL
+
+/* The samples from which and over which the surround tones are measured. */
+#define TEST_SURROUND_FROM	9600U
+#define TEST_SURROUND_COUNT	48000U
+
+/* The amplitude of the surround tones in 16 bits: half of full scale. */
+#define TEST_SURROUND_PEAK	16384.0
+
+/* The damaged packets sent in a row. */
+#define TEST_DAMAGED		2000U
+
+/* The packet of the joined stream that is broken. */
+#define TEST_BROKEN		50U
+
+/*
+ * The gains into the two sides of each channel of 3 to 8 channels, as
+ * 1 (left and right), 0.707 (centre, back and side) and 0.5 (back centre),
+ * the LFE left out, divided by the larger sum of a side.
+ */
+static const double test_surround_gains[6][8][2] = {
+	{{0.5858, 0.0}, {0.4142, 0.4142}, {0.0, 0.5858}},
+	{{0.5858, 0.0}, {0.0, 0.5858}, {0.4142, 0.0}, {0.0, 0.4142}},
+	{{0.4142, 0.0}, {0.2929, 0.2929}, {0.0, 0.4142}, {0.2929, 0.0}, {0.0, 0.2929}},
+	{{0.4142, 0.0}, {0.2929, 0.2929}, {0.0, 0.4142}, {0.2929, 0.0}, {0.0, 0.2929}, {0.0, 0.0}},
+	{{0.3431, 0.0}, {0.2426, 0.2426}, {0.0, 0.3431}, {0.2426, 0.0}, {0.0, 0.2426}, {0.1716, 0.1716}, {0.0, 0.0}},
+	{{0.3204, 0.0}, {0.2265, 0.2265}, {0.0, 0.3204}, {0.2265, 0.0}, {0.0, 0.2265}, {0.2265, 0.0}, {0.0, 0.2265}, {0.0, 0.0}}
+};
+
+/*
+ * The gains of coupled-6 by frequency: ffmpeg's input order is left, right,
+ * centre, LFE, back left, back right.
+ */
+static const double test_coupled_gains[6][2] = {
+	{0.4142, 0.0}, {0.0, 0.4142}, {0.2929, 0.2929}, {0.0, 0.0}, {0.2929, 0.0}, {0.0, 0.2929}
+};
+
+/* One way of pointing the three channels of a joined stream, and the sides it then gives. */
+struct test_mapping {
+	const char *name;
+	unsigned char values[3];
+	double gains[2][3];
+};
+
+/*
+ * The mappings of a stream of one stereo stream A (values 0 and 1) and one
+ * mono stream B (2): each side as gains of A's left, A's right and B.
+ */
+static const struct test_mapping test_mappings[5] = {
+	{"0 2 1", {0, 2, 1}, {{0.58578644, 0.0, 0.41421356}, {0.0, 0.58578644, 0.41421356}}},
+	{"1 2 0", {1, 2, 0}, {{0.0, 0.58578644, 0.41421356}, {0.58578644, 0.0, 0.41421356}}},
+	{"0 255 1", {0, 255, 1}, {{0.58578644, 0.0, 0.0}, {0.0, 0.58578644, 0.0}}},
+	{"0 0 1", {0, 0, 1}, {{1.0, 0.0, 0.0}, {0.41421356, 0.58578644, 0.0}}},
+	{"255 255 255", {255, 255, 255}, {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}}}
+};
 
 /* One packet of a file, copied out of the reader. */
 struct test_packet {
@@ -93,6 +155,19 @@ static unsigned long carriers(const struct test_stream *stream);
 static double voice_distance(const char *directory, const char *name, unsigned channels);
 static void extra_correction(const char *directory);
 static void voice_make(const char *directory);
+static double tone_amplitude(const struct test_sound *sound, unsigned channel, double frequency);
+static void surround_tones(const struct test_sound *sound, const double (*gains)[2], unsigned channels, const char *name);
+static void surround_file(const char *directory, unsigned channels);
+static void surround_coupled(const char *directory, const char *name);
+static void surround_join(const struct test_stream *first, const struct test_stream *second, const unsigned char values[3], struct test_stream *joined);
+static size_t surround_prefix(const unsigned char *packet);
+static void surround_compare(const struct test_sound *mixed, const struct test_sound *first, const struct test_sound *second, const double (*gains)[3], const char *name);
+static void surround_mix(const char *directory);
+static void surround_broken(const char *directory);
+static void surround_random(const char *directory);
+static void surround_refused(const char *directory);
+static void surround_mono(const char *directory);
+static void surround_test(const char *directory);
 
 int
 main(
@@ -101,10 +176,11 @@ main(
 {
 	int index;
 	int compared;
+	int surround;
 
 	/* Refuses a run without a command and a directory. */
 	if (argc < 3) {
-		fprintf(stderr, "usage: opus-player-host-test voice|play|extra DIR [NAMES...]\n");
+		fprintf(stderr, "usage: opus-player-host-test voice|play|extra|surround DIR [NAMES...]\n");
 		return 2;
 	}
 
@@ -115,11 +191,14 @@ main(
 		return 0;
 	}
 
-	/* Plays the files, or checks the extra ones. */
+	/* Plays the files, checks the surround ones, or checks the extra ones. */
 	compared = strcmp(argv[1], "play");
+	surround = strcmp(argv[1], "surround");
 	if (compared == 0) {
 		for (index = 3; index < argc; index++)
 			play_file(argv[2], argv[index]);
+	} else if (surround == 0) {
+		surround_test(argv[2]);
 	} else {
 		extra_gain(argv[2], "2-96-audio.ogg");
 		extra_gain(argv[2], "1-32-audio.webm");
@@ -1033,4 +1112,698 @@ voice_make(
 
 	/* Done with it. */
 	fclose(output);
+}
+
+/* Gives the amplitude of one frequency on a channel over the measured second. */
+static double
+tone_amplitude(
+	const struct test_sound *sound,
+	unsigned channel,
+	double frequency)
+{
+	double real;
+	double imaginary;
+	double sample;
+	double angle;
+	double amplitude;
+	size_t index;
+
+	/* Correlates the samples with a sine and a cosine at the frequency. */
+	real = 0.0;
+	imaginary = 0.0;
+	for (index = 0U; index < TEST_SURROUND_COUNT && TEST_SURROUND_FROM + index < sound->frames; index++) {
+		sample = sound->samples[2U * (TEST_SURROUND_FROM + index) + channel];
+		angle = 2.0 * TEST_PI * frequency * (double)index / 48000.0;
+		real += sample * cos(angle);
+		imaginary += sample * sin(angle);
+	}
+
+	/* The amplitude of a sine that gives that correlation. */
+	amplitude = 2.0 * sqrt(real * real + imaginary * imaginary) / (double)TEST_SURROUND_COUNT;
+
+	/* Succeeded: the amplitude. */
+	return amplitude;
+}
+
+/*
+ * Checks a sound of the surround tones: the tone of each channel at its gain
+ * on each side, within 5 percent, or under 1 percent where the gain is none;
+ * and the start and the length.
+ */
+static void
+surround_tones(
+	const struct test_sound *sound,
+	const double (*gains)[2],
+	unsigned channels,
+	const char *name)
+{
+	double expected;
+	double got;
+	long difference;
+	unsigned channel;
+	unsigned side;
+	int held;
+
+	/* The start is at 0 and the length is the file's, within 20 ms. */
+	check(sound->first_us >= -2000 && sound->first_us <= 2000, "starts at 0", name);
+	difference = (long)sound->frames - 96000L;
+	check(difference >= -960L && difference <= 960L, "length", name);
+
+	/* Each channel's tone on each side. */
+	for (channel = 0U; channel < channels; channel++) {
+		for (side = 0U; side < 2U; side++) {
+			got = tone_amplitude(sound, side, 400.0 + 300.0 * (double)channel);
+			expected = TEST_SURROUND_PEAK * gains[channel][side];
+
+			/* A tone that is to be heard, or one that is not. */
+			held = 0;
+			if (gains[channel][side] == 0.0) {
+				if (got <= 0.01 * TEST_SURROUND_PEAK)
+					held = 1;
+			} else if (got >= 0.95 * expected && got <= 1.05 * expected) {
+				held = 1;
+			}
+
+			/* Counts and tells a wrong one. */
+			check(held, "a channel's tone on its side", name);
+			if (!held)
+				printf("  %s: channel %u side %u amplitude %.1f, expected %.1f\n", name, channel, side, got, expected);
+		}
+	}
+}
+
+/*
+ * A file of one mono stream a channel, whose header is changed to mapping
+ * family 1, so that each stream's tone is at its channel's place.
+ */
+static void
+surround_file(
+	const char *directory,
+	unsigned channels)
+{
+	static struct test_stream stream;
+	struct test_sound sound;
+	struct media_track track;
+	struct media_decoder *decoder;
+	unsigned char head[64];
+	char path[1024];
+	char name[64];
+	int status;
+
+	/* Reads the file and its header. */
+	snprintf(name, sizeof(name), "surround-%u.webm", channels);
+	snprintf(path, sizeof(path), "%s/%s", directory, name);
+	status = stream_read(path, &stream);
+	check(status == 0 && stream.track.private_size >= 21U + channels, "file read", name);
+	if (status != 0 || stream.track.private_size < 21U + channels)
+		return;
+
+	/* As written, of mapping family 255, it is refused. */
+	check(stream.private_data[18] == 255U, "mapping family 255", name);
+	if (channels == 6U) {
+		status = media_decoder_open(&stream.track, &decoder);
+		check(status == MEDIA_PROBLEM_FORMAT, "family 255 refused", name);
+		if (status == 0)
+			media_decoder_close(decoder);
+	}
+
+	/* As family 1, the channels are placed. */
+	memcpy(head, stream.private_data, stream.track.private_size);
+	head[18] = 1U;
+	track = stream.track;
+	track.private_data = head;
+	status = sound_decode(&stream, &track, &sound);
+	check(status == 0, "decoder opens", name);
+	stream_free(&stream);
+	if (status != 0)
+		return;
+
+	/* Each channel's tone at its gain. */
+	surround_tones(&sound, test_surround_gains[channels - 3U], channels, name);
+	free(sound.samples);
+}
+
+/* A 5.1 file of two stereo and two mono streams, as it is written. */
+static void
+surround_coupled(
+	const char *directory,
+	const char *name)
+{
+	static struct test_stream stream;
+	struct test_sound sound;
+	char path[1024];
+	int status;
+
+	/* Reads the file. */
+	snprintf(path, sizeof(path), "%s/%s", directory, name);
+	status = stream_read(path, &stream);
+	check(status == 0, "file read", name);
+	if (status != 0)
+		return;
+
+	/* Plays it as it is. */
+	status = sound_decode(&stream, &stream.track, &sound);
+	check(status == 0, "decoder opens", name);
+	stream_free(&stream);
+	if (status != 0)
+		return;
+
+	/* Each channel's tone at its gain. */
+	surround_tones(&sound, test_coupled_gains, 6U, name);
+	free(sound.samples);
+}
+
+/*
+ * Gives the bytes of a joined packet's first stream before the second: the
+ * first byte, the written length and the frame.
+ */
+static size_t
+surround_prefix(
+	const unsigned char *packet)
+{
+	size_t length;
+	size_t prefix;
+
+	/* A length below 252 takes one byte, else two. */
+	length = packet[1];
+	prefix = 2U;
+	if (packet[1] >= 252U) {
+		length += 4U * (size_t)packet[2];
+		prefix = 3U;
+	}
+
+	/* Succeeded: the first stream ends after its frame. */
+	return prefix + length;
+}
+
+/*
+ * Makes a stream of one stereo stream (first) and one mono stream (second),
+ * both of one frame a packet: each packet is the first's first byte, the
+ * length of its frame, its frame and then the second's packet.  The header is
+ * the first's, made into three channels of mapping family 1.
+ */
+static void
+surround_join(
+	const struct test_stream *first,
+	const struct test_stream *second,
+	const unsigned char values[3],
+	struct test_stream *joined)
+{
+	const struct test_packet *one;
+	const struct test_packet *other;
+	struct test_packet *kept;
+	size_t length;
+	size_t prefix;
+	size_t index;
+	unsigned low;
+
+	/* The first stream's track, times and header. */
+	joined->track = first->track;
+	memcpy(joined->private_data, first->private_data, 19U);
+	joined->private_data[9] = 3U;
+	joined->private_data[18] = 1U;
+	joined->private_data[19] = 2U;
+	joined->private_data[20] = 1U;
+	memcpy(joined->private_data + 21U, values, 3U);
+	joined->track.private_data = joined->private_data;
+	joined->track.private_size = 24U;
+
+	/* Each packet of the two, side by side. */
+	joined->count = 0U;
+	for (index = 0U; index < first->count && index < second->count; index++) {
+		one = &first->packets[index];
+		other = &second->packets[index];
+
+		/* Both are one frame after their first byte. */
+		check((one->data[0] & 3U) == 0U && (other->data[0] & 3U) == 0U, "packets of one frame", "joined");
+		kept = &joined->packets[index];
+		kept->data = malloc(one->size + other->size + 2U);
+		if (kept->data == NULL)
+			exit(2);
+
+		/* The first byte, then the frame's length in one or two bytes. */
+		length = one->size - 1U;
+		kept->data[0] = one->data[0];
+		if (length < 252U) {
+			kept->data[1] = (unsigned char)length;
+			prefix = 2U;
+		} else {
+			low = 252U + (unsigned)((length - 252U) & 3U);
+			kept->data[1] = (unsigned char)low;
+			kept->data[2] = (unsigned char)((length - low) / 4U);
+			prefix = 3U;
+		}
+
+		/* The first's frame and the second's packet. */
+		memcpy(kept->data + prefix, one->data + 1U, length);
+		memcpy(kept->data + prefix + length, other->data, other->size);
+		kept->size = prefix + length + other->size;
+		kept->pts_us = one->pts_us;
+		joined->count++;
+	}
+}
+
+/* Compares a mixed sound with the sum of its two streams' sounds decoded alone. */
+static void
+surround_compare(
+	const struct test_sound *mixed,
+	const struct test_sound *first,
+	const struct test_sound *second,
+	const double (*gains)[3],
+	const char *name)
+{
+	double expected;
+	double difference;
+	double most;
+	size_t index;
+	unsigned side;
+
+	/* The same length. */
+	check(mixed->frames == first->frames && second->frames == first->frames, "the same length", name);
+	if (mixed->frames != first->frames || second->frames != first->frames)
+		return;
+
+	/* The largest difference of a sample; the second's two sides are the same. */
+	most = 0.0;
+	for (index = 0U; index < mixed->frames; index++) {
+		for (side = 0U; side < 2U; side++) {
+			expected = gains[side][0] * (double)first->samples[2U * index];
+			expected += gains[side][1] * (double)first->samples[2U * index + 1U];
+			expected += gains[side][2] * (double)second->samples[2U * index];
+			difference = fabs((double)mixed->samples[2U * index + side] - expected);
+			if (difference > most)
+				most = difference;
+		}
+	}
+
+	/* The rounding to 16 bits only. */
+	check(most <= 2.0, "the streams' sounds mixed", name);
+	if (!(most <= 2.0))
+		printf("  %s: differs by %.1f\n", name, most);
+}
+
+/* Each way of mapping a stereo and a mono stream to three channels. */
+static void
+surround_mix(
+	const char *directory)
+{
+	static struct test_stream stereo;
+	static struct test_stream mono;
+	static struct test_stream joined;
+	struct test_sound first;
+	struct test_sound second;
+	struct test_sound mixed;
+	char path[1024];
+	size_t which;
+	int status;
+
+	/* The stereo stream and the mono one. */
+	snprintf(path, sizeof(path), "%s/2-96-audio.ogg", directory);
+	status = stream_read(path, &stereo);
+	check(status == 0, "file read", "joined");
+	if (status != 0)
+		return;
+
+	/* The mono one, of as many packets. */
+	snprintf(path, sizeof(path), "%s/1-32-audio.ogg", directory);
+	status = stream_read(path, &mono);
+	check(status == 0 && mono.count == stereo.count, "file read", "joined");
+	if (status != 0)
+		return;
+
+	/* Each alone, to compare with. */
+	status = sound_decode(&stereo, &stereo.track, &first);
+	check(status == 0, "decoder opens", "joined");
+	status = sound_decode(&mono, &mono.track, &second);
+	check(status == 0, "decoder opens", "joined");
+
+	/* Each mapping of the two. */
+	for (which = 0U; which < 5U; which++) {
+		surround_join(&stereo, &mono, test_mappings[which].values, &joined);
+		status = sound_decode(&joined, &joined.track, &mixed);
+		check(status == 0, "decoder opens", test_mappings[which].name);
+		if (status == 0) {
+			surround_compare(&mixed, &first, &second, test_mappings[which].gains, test_mappings[which].name);
+			free(mixed.samples);
+		}
+
+		/* Done with the joined packets. */
+		stream_free(&joined);
+	}
+
+	/* Done with the streams. */
+	free(first.samples);
+	free(second.samples);
+	stream_free(&stereo);
+	stream_free(&mono);
+}
+
+/*
+ * One broken packet of the joined stream: the sound keeps its length and is
+ * itself again soon after; a break in a stream that no channel takes changes
+ * nothing.
+ */
+static void
+surround_broken(
+	const char *directory)
+{
+	static struct test_stream stereo;
+	static struct test_stream mono;
+	static struct test_stream joined;
+	static const double frequencies[3] = { 1000.0, 3000.0, 1000.0 };
+	static const unsigned sides[3] = { 0U, 1U, 1U };
+	static const char *names[3] = {
+		"a first length past the end", "no second stream", "a second stream of another length"
+	};
+	struct test_sound whole;
+	struct test_sound part;
+	struct test_packet *packet;
+	char path[1024];
+	double whole_level;
+	double part_level;
+	size_t end;
+	size_t index;
+	unsigned which;
+	unsigned tone;
+	unsigned mapping;
+	int status;
+	int same;
+
+	/* The two streams. */
+	snprintf(path, sizeof(path), "%s/2-96-audio.ogg", directory);
+	status = stream_read(path, &stereo);
+	check(status == 0, "file read", "broken");
+	if (status != 0)
+		return;
+
+	/* The mono one. */
+	snprintf(path, sizeof(path), "%s/1-32-audio.ogg", directory);
+	status = stream_read(path, &mono);
+	check(status == 0 && mono.count > TEST_BROKEN, "file read", "broken");
+	if (status != 0)
+		return;
+
+	/* Each way of breaking a packet, with every channel used. */
+	for (which = 0U; which < 3U; which++) {
+		surround_join(&stereo, &mono, test_mappings[0].values, &joined);
+		status = sound_decode(&joined, &joined.track, &whole);
+		check(status == 0, "decoder opens", names[which]);
+
+		/* Spoils the packet: its length, or what follows the first stream. */
+		packet = &joined.packets[TEST_BROKEN];
+		end = surround_prefix(packet->data);
+		if (which == 0U) {
+			packet->data[1] = 255U;
+			packet->data[2] = 255U;
+		} else if (which == 1U) {
+			packet->size = end;
+		} else {
+			/* Two empty frames: 40 ms where the first stream has 20 ms. */
+			packet->data[end] = (unsigned char)(mono.packets[TEST_BROKEN].data[0] | 1U);
+			packet->size = end + 1U;
+		}
+
+		/* The same length, and the tones again 0.4 s later. */
+		status = sound_decode(&joined, &joined.track, &part);
+		check(status == 0 && part.frames == whole.frames, "the same length", names[which]);
+		for (tone = 0U; tone < 3U; tone++) {
+			whole_level = tone_share(&whole, sides[tone], frequencies[tone], 67200U, 24000U) *
+			    tone_level(&whole, sides[tone], 67200U, 24000U) * tone_level(&whole, sides[tone], 67200U, 24000U);
+			part_level = tone_share(&part, sides[tone], frequencies[tone], 67200U, 24000U) *
+			    tone_level(&part, sides[tone], 67200U, 24000U) * tone_level(&part, sides[tone], 67200U, 24000U);
+			check(sqrt(part_level) >= 0.95 * sqrt(whole_level) && sqrt(part_level) <= 1.05 * sqrt(whole_level),
+			    "the tone after the break", names[which]);
+		}
+
+		/* Done with this break. */
+		free(whole.samples);
+		free(part.samples);
+		stream_free(&joined);
+	}
+
+	/* The second stream is missing where no channel takes it. */
+	mapping = 2U;
+	surround_join(&stereo, &mono, test_mappings[mapping].values, &joined);
+	status = sound_decode(&joined, &joined.track, &whole);
+	check(status == 0, "decoder opens", "an unused stream missing");
+	packet = &joined.packets[TEST_BROKEN];
+	packet->size = surround_prefix(packet->data);
+	status = sound_decode(&joined, &joined.track, &part);
+	check(status == 0, "decoder opens", "an unused stream missing");
+
+	/* Not one sample differs. */
+	same = 0;
+	if (part.frames == whole.frames) {
+		same = 1;
+		for (index = 0U; index < 2U * whole.frames; index++) {
+			if (part.samples[index] != whole.samples[index])
+				same = 0;
+		}
+	}
+
+	/* The sound as it was. */
+	check(same, "not one sample differs", "an unused stream missing");
+	free(whole.samples);
+	free(part.samples);
+	stream_free(&joined);
+	stream_free(&stereo);
+	stream_free(&mono);
+}
+
+/*
+ * Damaged copies of the 5.1 packets, one after another, each in a buffer of
+ * its size: the decoder takes every one.  The sanitizers watch the reads.
+ */
+static void
+surround_random(
+	const char *directory)
+{
+	static struct test_stream stream;
+	struct media_decoder *decoder;
+	struct media_packet packet;
+	struct test_sound sound;
+	const struct test_packet *source;
+	unsigned char *copy;
+	char path[1024];
+	uint32_t seed;
+	unsigned changes;
+	unsigned change;
+	size_t at;
+	unsigned which;
+	int status;
+	int taken;
+
+	/* Reads the file. */
+	snprintf(path, sizeof(path), "%s/coupled-6.webm", directory);
+	status = stream_read(path, &stream);
+	check(status == 0 && stream.count != 0U, "file read", "random");
+	if (status != 0 || stream.count == 0U)
+		return;
+
+	/* One decoder for all of them. */
+	status = media_decoder_open(&stream.track, &decoder);
+	check(status == 0, "decoder opens", "random");
+	if (status != 0) {
+		stream_free(&stream);
+		return;
+	}
+
+	/* The same damage in every run. */
+	seed = 12345U;
+	taken = 1;
+	memset(&sound, 0, sizeof(sound));
+	for (which = 0U; which < TEST_DAMAGED; which++) {
+		source = &stream.packets[which % stream.count];
+		copy = malloc(source->size);
+		if (copy == NULL)
+			exit(2);
+
+		/* One to four bytes of the copy are changed. */
+		memcpy(copy, source->data, source->size);
+		seed = seed * 1103515245U + 12345U;
+		changes = 1U + (seed >> 16) % 4U;
+		for (change = 0U; change < changes; change++) {
+			seed = seed * 1103515245U + 12345U;
+			at = (seed >> 8) % source->size;
+			seed = seed * 1103515245U + 12345U;
+			copy[at] = (unsigned char)(seed >> 16);
+		}
+
+		/* Sends it and takes its sound. */
+		memset(&packet, 0, sizeof(packet));
+		packet.data = copy;
+		packet.size = source->size;
+		packet.pts_us = (int64_t)which * 20000;
+		packet.keyframe = 1;
+		status = media_decoder_send(decoder, &packet);
+		if (status != 0)
+			taken = 0;
+
+		/* Its sound is let go. */
+		sound_take(decoder, &sound);
+		sound.frames = 0U;
+		free(copy);
+	}
+
+	/* Every packet is taken. */
+	check(taken, "packets taken", "random");
+	media_decoder_close(decoder);
+	free(sound.samples);
+	stream_free(&stream);
+}
+
+/* Broken and unserved channel mappings are refused; bytes after the header are not read. */
+static void
+surround_refused(
+	const char *directory)
+{
+	static struct test_stream stream;
+	struct media_track track;
+	struct media_decoder *decoder;
+	unsigned char head[64];
+	char path[1024];
+	unsigned which;
+	size_t size;
+	int expected;
+	int status;
+
+	/* Reads the 5.1 file and its header: 4 streams, 2 of them stereo. */
+	snprintf(path, sizeof(path), "%s/coupled-6.webm", directory);
+	status = stream_read(path, &stream);
+	check(status == 0 && stream.track.private_size == 27U, "file read", "refused");
+	if (status != 0 || stream.track.private_size != 27U)
+		return;
+
+	/* Each way of spoiling the header, and one that only adds bytes. */
+	for (which = 0U; which < 8U; which++) {
+		memset(head, 0, sizeof(head));
+		memcpy(head, stream.private_data, 27U);
+		size = 27U;
+		expected = MEDIA_PROBLEM_FORMAT;
+
+		/* No stream; more stereo streams than streams; more than 255 sides. */
+		if (which == 0U)
+			head[19] = 0U;
+		if (which == 1U)
+			head[20] = (unsigned char)(head[19] + 1U);
+		if (which == 2U) {
+			head[19] = 200U;
+			head[20] = 100U;
+		}
+
+		/* A value past the streams' sides; a table cut short. */
+		if (which == 3U)
+			head[21] = (unsigned char)(head[19] + head[20]);
+		if (which == 4U)
+			size = 26U;
+
+		/* Nine channels, their values all 0; mapping family 2. */
+		if (which == 5U) {
+			head[9] = 9U;
+			memset(head + 27, 0, 3U);
+			size = 30U;
+		}
+		if (which == 6U)
+			head[18] = 2U;
+
+		/* Three bytes after the table are not read. */
+		if (which == 7U) {
+			size = 30U;
+			expected = 0;
+		}
+
+		/* The decoder's answer. */
+		track = stream.track;
+		track.private_data = head;
+		track.private_size = size;
+		status = media_decoder_open(&track, &decoder);
+		check(status == expected, "header's answer", "refused");
+		if (status != expected)
+			printf("  refused: way %u answered %d\n", which, status);
+
+		/* A decoder that opened is let go. */
+		if (status == 0)
+			media_decoder_close(decoder);
+	}
+
+	/* Done with the file. */
+	stream_free(&stream);
+}
+
+/* A mono stream's header with stereo packets gives the mean of the two sides on both. */
+static void
+surround_mono(
+	const char *directory)
+{
+	static struct test_stream stream;
+	struct test_sound plain;
+	struct test_sound mean;
+	struct media_track track;
+	unsigned char head[64];
+	char path[1024];
+	double expected;
+	double difference;
+	double most;
+	size_t index;
+	unsigned side;
+	int status;
+
+	/* Reads the stereo file. */
+	snprintf(path, sizeof(path), "%s/2-96-audio.ogg", directory);
+	status = stream_read(path, &stream);
+	check(status == 0 && stream.track.private_size >= 19U, "file read", "mono");
+	if (status != 0 || stream.track.private_size < 19U)
+		return;
+
+	/* As it is, and with a header of one channel. */
+	status = sound_decode(&stream, &stream.track, &plain);
+	check(status == 0, "decoder opens", "mono");
+	memcpy(head, stream.private_data, stream.track.private_size);
+	head[9] = 1U;
+	track = stream.track;
+	track.private_data = head;
+	status = sound_decode(&stream, &track, &mean);
+	check(status == 0 && mean.frames == plain.frames, "decoder opens", "mono");
+
+	/* Both sides are the mean, within the rounding. */
+	most = 0.0;
+	for (index = 0U; index < mean.frames && index < plain.frames; index++) {
+		expected = 0.5 * ((double)plain.samples[2U * index] + (double)plain.samples[2U * index + 1U]);
+		for (side = 0U; side < 2U; side++) {
+			difference = fabs((double)mean.samples[2U * index + side] - expected);
+			if (difference > most)
+				most = difference;
+		}
+	}
+
+	/* Done with both. */
+	check(most <= 2.0, "the mean on both sides", "mono");
+	free(plain.samples);
+	free(mean.samples);
+	stream_free(&stream);
+}
+
+/* Every check of the streams of more channels than two. */
+static void
+surround_test(
+	const char *directory)
+{
+	unsigned channels;
+
+	/* Each count of channels at its places. */
+	for (channels = 3U; channels <= 8U; channels++)
+		surround_file(directory, channels);
+
+	/* 5.1 as ffmpeg writes it, in the three containers. */
+	surround_coupled(directory, "coupled-6.webm");
+	surround_coupled(directory, "coupled-6.ogg");
+	surround_coupled(directory, "coupled-6.mp4");
+
+	/* Hand-made packets, a seek, broken and damaged packets, and headers. */
+	surround_mix(directory);
+	extra_seek(directory, "coupled-6.ogg");
+	surround_broken(directory);
+	surround_random(directory);
+	surround_refused(directory);
+	surround_mono(directory);
 }

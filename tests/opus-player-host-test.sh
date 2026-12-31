@@ -1,8 +1,8 @@
 #!/bin/sh
 # Builds and runs tests/opus-player-host-test.c: libmedia playing Opus files that
 # ffmpeg's libopus makes (tones in Ogg, WebM and MP4; a voice-like sound with
-# and without its error correction), through the reader and the decoder, under
-# ASan and UBSan.
+# and without its error correction; 3 to 8 channels mixed to two), through the
+# reader and the decoder, under ASan and UBSan.
 #
 #   sh tests/opus-player-host-test.sh [OUTDIR]
 #
@@ -94,6 +94,27 @@ for container in ogg webm mp4; do
 	    -c:a libopus -b:a 96k "$work/sweep.$container" || exit 2
 done
 
+# Surround sound: channel i is a tone of 400 + 300 i Hz.  surround-C.webm keeps the channels in their order, one
+# mono stream each (mapping family 255); coupled-6 is 5.1 with its two stereo streams (mapping family 1).
+tones() {
+	tones_signal=
+	tones_channel=0
+	while [ "$tones_channel" -lt "$1" ]; do
+		tones_signal="${tones_signal:+$tones_signal|}0.5*sin(2*PI*$((400 + 300 * tones_channel))*t)"
+		tones_channel=$((tones_channel + 1))
+	done
+	printf %s "$tones_signal"
+}
+for pair in 3:3.0 4:quad 5:5.0 6:5.1 7:6.1 8:7.1; do
+	count=${pair%%:*}
+	ffmpeg -v error -y -f lavfi -i "aevalsrc='$(tones "$count")':s=48000:d=2:c=${pair#*:}" \
+	    -c:a libopus -mapping_family 255 -b:a $((64 * count))k "$work/surround-$count.webm" || exit 2
+done
+for container in ogg webm mp4; do
+	ffmpeg -v error -y -f lavfi -i "aevalsrc='$(tones 6)':s=48000:d=2:c=5.1" \
+	    -c:a libopus -mapping_family 1 -b:a 384k "$work/coupled-6.$container" || exit 2
+done
+
 # The voice-like sound, with and without error correction.
 for channels in 1 2; do
 	rate=20k
@@ -110,6 +131,7 @@ done
 status=0
 timeout 600 "$OUT/$name" play "$work" $files || status=1
 timeout 900 "$OUT/$name" extra "$work" || status=1
+timeout 900 "$OUT/$name" surround "$work" || status=1
 if [ "$status" -ne 0 ]; then
 	echo "$name: FAIL"
 	exit 1

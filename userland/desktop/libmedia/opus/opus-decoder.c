@@ -6,8 +6,9 @@
  */
 
 /*
- * The built-in decoder of Opus (RFC 6716), for the streams of one or two
- * channels that Ogg, Matroska, WebM and MP4 carry (RFC 7845).  A packet is
+ * The built-in decoder of Opus (RFC 6716), for what Ogg, Matroska, WebM and
+ * MP4 carry (RFC 7845): one stream of one or two channels, or several streams
+ * of up to 8 channels, which are mixed to two (opus-streams.c).  A packet is
  * decoded at once, to 48 kHz stereo, and handed to the common converter
  * (audio/sound.c) in pieces.  The stream's header gain is applied; its
  * pre-skip is not: the reader already takes it off the times, and the
@@ -19,6 +20,7 @@
 #include "userland/desktop/libmedia/media-private.h"
 #include "userland/desktop/libmedia/audio/sound.h"
 #include "opus-frame.h"
+#include "opus-streams.h"
 #include <errno.h>
 #include <math.h>
 #include <stdlib.h>
@@ -51,14 +53,14 @@ static const float opus_silence[OPUS_DECODER_PIECE * 2U];
 #define UNUSED_PARAMETER(name)	((void)(name))
 
 /*
- * The decoder: the Opus decoder, the last packet's sound and how much of it
+ * The decoder: the Opus streams' decoders, the last packet's sound and how much of it
  * the converter has (stereo[given..pending)), the header's gain, the time of
  * the first packet since the start or a seek and the samples given since,
  * the samples of a gap still to be given as silence before the packet's sound,
  * the converter, and the state of the stream.
  */
 struct opus_decoder {
-	struct media_opus *opus;
+	struct media_opus_streams *streams;
 	float stereo[MEDIA_OPUS_SAMPLES * 2U];
 	size_t pending;
 	size_t given;
@@ -151,7 +153,7 @@ opus_open(
 	if (track->codec != MEDIA_CODEC_OPUS)
 		return MEDIA_PROBLEM_FORMAT;
 
-	/* One or two channels, and the gain to apply. */
+	/* The header's version and the gain to apply. */
 	error = opus_head_gain(track, &gain);
 	if (error != 0)
 		return error;
@@ -161,11 +163,11 @@ opus_open(
 	if (decoder == NULL)
 		return ENOMEM;
 
-	/* Keeps the gain and makes the converter, then the Opus decoder. */
+	/* Keeps the gain and makes the converter, then the streams' decoders. */
 	decoder->gain = gain;
 	error = media_pcm_init(&decoder->sound, OPUS_DECODER_RATE, track->end_us);
 	if (error == 0)
-		error = media_opus_create(&decoder->opus);
+		error = media_opus_streams_create(&decoder->streams, track->private_data, track->private_size);
 
 	/* A decoder that could not be made whole is let go. */
 	if (error != 0) {
@@ -179,8 +181,8 @@ opus_open(
 }
 
 /*
- * Reads the track's OpusHead, when it has one: version 0 to 15, mapping
- * family 0 and one or two channels, and the output gain in Q7.8 dB.
+ * Reads the track's OpusHead, when it has one: version 0 to 15 and the output
+ * gain in Q7.8 dB.  The channel mapping is the streams' decoders' to read.
  *
  * Procedure referenced: RFC 7845 section 5.1
  */
@@ -207,12 +209,6 @@ opus_head_gain(
 	/* The header starts with its magic, and the version's high part is 0. */
 	compared = memcmp(head, "OpusHead", 8U);
 	if (compared != 0 || (head[8] >> 4) != 0U)
-		return MEDIA_PROBLEM_FORMAT;
-
-	/* The channel mapping for mono and stereo only. */
-	if (head[18] != 0U ||
-	    head[9] == 0U ||
-	    head[9] > 2U)
 		return MEDIA_PROBLEM_FORMAT;
 
 	/* The signed gain, in 1/256 dB. */
@@ -276,7 +272,7 @@ opus_send(
 		return EAGAIN;
 
 	/* The packet's sound, with the header's gain. */
-	error = media_opus_decode(decoder->opus, packet->data, packet->size, decoder->stereo, &samples, NULL);
+	error = media_opus_streams_decode(decoder->streams, packet->data, packet->size, decoder->stereo, &samples);
 	if (error != 0)
 		return 0;
 
@@ -411,7 +407,7 @@ opus_flush(
 	decoder->emitted = 0;
 	decoder->silence = 0;
 	decoder->timed = 0;
-	media_opus_reset(decoder->opus);
+	media_opus_streams_reset(decoder->streams);
 	media_pcm_reset(&decoder->sound);
 	decoder->draining = 0;
 	decoder->failed = 0;
@@ -424,10 +420,10 @@ opus_close(
 {
 	struct opus_decoder *decoder;
 
-	/* The converter, the Opus decoder and the state. */
+	/* The converter, the streams' decoders and the state. */
 	decoder = state;
 	media_pcm_close(&decoder->sound);
-	media_opus_free(decoder->opus);
+	media_opus_streams_free(decoder->streams);
 	free(decoder);
 }
 
