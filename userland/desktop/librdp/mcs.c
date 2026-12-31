@@ -48,9 +48,10 @@ static int ber_read_len(struct rdp_reader *r, size_t *out_len);
 static int ber_read_tlv(struct rdp_reader *r, uint8_t tag, const uint8_t **val, size_t *val_len);
 static int per_append_len(struct rdp_buf *buf, size_t len);
 static int per_read_len(struct rdp_reader *r, size_t *out_len);
-static int append_cs_core(struct rdp_buf *buf, uint32_t width, uint32_t height, int want_drdynvc, uint32_t selected_protocol, uint32_t keyboard_layout);
+static int append_cs_core(struct rdp_buf *buf, uint32_t width, uint32_t height, uint32_t channels, uint32_t selected_protocol, uint32_t keyboard_layout);
 static int append_cs_security(struct rdp_buf *buf);
-static int append_cs_net(struct rdp_buf *buf, int want_drdynvc);
+static int append_cs_net(struct rdp_buf *buf, uint32_t channels);
+static int append_channel_def(struct rdp_buf *buf, const uint8_t *name, uint32_t options);
 static int parse_user_data_blocks(const uint8_t *data, size_t len, struct rdp_mcs_connect_info *info);
 
 /*
@@ -61,7 +62,7 @@ rdp_mcs_encode_connect_initial(
 	struct rdp_buf *out,
 	uint32_t width,
 	uint32_t height,
-	int want_drdynvc,
+	uint32_t channels,
 	uint32_t selected_protocol,
 	uint32_t keyboard_layout)
 {
@@ -78,13 +79,13 @@ rdp_mcs_encode_connect_initial(
 	rdp_buf_init(&body);
 
 	/* Builds the client GCC User Data blocks (Core, Security, Net). */
-	error = append_cs_core(&udata, width, height, want_drdynvc, selected_protocol, keyboard_layout);
+	error = append_cs_core(&udata, width, height, channels, selected_protocol, keyboard_layout);
 	if (error != RDP_OK)
 		goto fail;
 	error = append_cs_security(&udata);
 	if (error != RDP_OK)
 		goto fail;
-	error = append_cs_net(&udata, want_drdynvc);
+	error = append_cs_net(&udata, channels);
 	if (error != RDP_OK)
 		goto fail;
 
@@ -1140,7 +1141,7 @@ append_cs_core(
 	struct rdp_buf *buf,
 	uint32_t width,
 	uint32_t height,
-	int want_drdynvc,
+	uint32_t channels,
 	uint32_t selected_protocol,
 	uint32_t keyboard_layout)
 {
@@ -1152,7 +1153,7 @@ append_cs_core(
 	int error;
 	rdp_mcs_keyboard(keyboard_layout, &layout, &type, &subtype);
 	early_caps = RNS_UD_CS_SUPPORT_ERRINFO | RNS_UD_CS_WANT_32BPP;
-	if (want_drdynvc != 0)
+	if ((channels & RDP_VC_DRDYNVC) != 0U)
 		early_caps |= RNS_UD_CS_SUPPORT_DYNVC_GFX;
 	memset(cname, 0, sizeof(cname));
 	cname[0] = 'z';
@@ -1251,31 +1252,82 @@ append_cs_security(
 	return rdp_buf_append_u32_le(buf, 0U);
 }
 
-/* Appends the Client Network Data (TS_UD_CS_NET) block requesting drdynvc. */
+/* Appends the Client Network Data (TS_UD_CS_NET) block naming the static channels asked for. */
 static int
 append_cs_net(
 	struct rdp_buf *buf,
-	int want_drdynvc)
+	uint32_t channels)
 {
 	static const uint8_t drdynvc_name[8] = {
 		'd', 'r', 'd', 'y', 'n', 'v', 'c', '\0'
 	};
+	static const uint8_t cliprdr_name[8] = {
+		'c', 'l', 'i', 'p', 'r', 'd', 'r', '\0'
+	};
+	uint32_t count;
 	int error;
-	if (want_drdynvc == 0)
+
+	/* Counts the channels asked for. */
+	count = 0U;
+	if ((channels & RDP_VC_DRDYNVC) != 0U)
+		count++;
+	if ((channels & RDP_VC_CLIPRDR) != 0U)
+		count++;
+
+	/* A client that asks for none sends no block. */
+	if (count == 0U)
 		return RDP_OK;
+
+	/* Writes the block's header and the number of channel definitions. */
 	error = rdp_buf_append_u16_le(buf, UDATA_CS_NET);
 	if (error != RDP_OK)
 		return error;
-	error = rdp_buf_append_u16_le(buf, 20U);
+	error = rdp_buf_append_u16_le(buf, (uint16_t)(8U + count * 12U));
 	if (error != RDP_OK)
 		return error;
-	error = rdp_buf_append_u32_le(buf, 1U);
+	error = rdp_buf_append_u32_le(buf, count);
 	if (error != RDP_OK)
 		return error;
-	error = rdp_buf_append(buf, drdynvc_name, sizeof(drdynvc_name));
+
+	/* Names drdynvc first, so the server's first ID is always its own. */
+	if ((channels & RDP_VC_DRDYNVC) != 0U) {
+		error = append_channel_def(buf, drdynvc_name, 0xC0800000U);
+		if (error != RDP_OK)
+			return error;
+	}
+
+	/* Names the clipboard channel. */
+	if ((channels & RDP_VC_CLIPRDR) != 0U) {
+		error = append_channel_def(buf, cliprdr_name, 0xC0A00000U);
+		if (error != RDP_OK)
+			return error;
+	}
+
+	/* Succeeded: the channels are named. */
+	return RDP_OK;
+}
+
+/* Appends one channel definition: the name and the options. */
+static int
+append_channel_def(
+	struct rdp_buf *buf,
+	const uint8_t *name,
+	uint32_t options)
+{
+	int error;
+
+	/* Writes the eight bytes of the name. */
+	error = rdp_buf_append(buf, name, 8U);
 	if (error != RDP_OK)
 		return error;
-	return rdp_buf_append_u32_le(buf, 0xC0800000U);
+
+	/* Writes the channel's options. */
+	error = rdp_buf_append_u32_le(buf, options);
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded. */
+	return RDP_OK;
 }
 
 /* Parses GCC User Data blocks for width, height, and drdynvc channel ID. */
@@ -1365,11 +1417,20 @@ parse_user_data_blocks(
 			if (error != RDP_OK)
 				return error;
 			info->io_channel = io_ch;
-			if (sc_count > 0U && rdp_reader_rem(&br) >= 2U) {
+
+			/* Keeps the first IDs in order; a server may name fewer than were asked. */
+			info->static_count = 0U;
+			for (i = 0U; i < sc_count && i < RDP_STATIC_CHANNELS && rdp_reader_rem(&br) >= 2U; i++) {
 				error = rdp_read_u16_le(&br, &ch_id);
 				if (error != RDP_OK)
 					return error;
-				info->drdynvc_channel = ch_id;
+				info->static_ids[i] = ch_id;
+				info->static_count = i + 1U;
+			}
+
+			/* The first channel asked for is drdynvc. */
+			if (info->static_count > 0U) {
+				info->drdynvc_channel = info->static_ids[0];
 				info->has_drdynvc = 1;
 			}
 		}
