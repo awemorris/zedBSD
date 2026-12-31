@@ -54,6 +54,8 @@ transition_end(
 		return;
 	layout_transition_release(&page->transition);
 	page->transition_on = 0;
+	if (page->transition_broken)
+		bind_window_view_transition_break(page->window, 0);
 	page->transition_broken = 0;
 	page->transition_generation++;
 }
@@ -382,7 +384,7 @@ page_view_transition_follow(
 		box = layout_transition_box(&page->transition, page->layout.root, entry->name, 0);
 		if (box != NULL && box->fragmented && !page->transition_broken && page->window != NULL) {
 			page->transition_broken = 1;
-			bind_window_view_transition_break(page->window);
+			bind_window_view_transition_break(page->window, 1);
 		}
 		if (box == NULL || box->fragmented || !layout_transition_view_rect(&page->layout, box, &rect))
 			continue;

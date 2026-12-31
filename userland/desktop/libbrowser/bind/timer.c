@@ -1364,13 +1364,19 @@ bind_window_reveal_arm(
 	window->reveal_due = 1;
 }
 
-/* A shown view transition cannot go on: the next rendering update has the script side skip it. */
+/*
+ * Nonzero broken: a shown view transition cannot go on, and the next rendering
+ * update has the script side skip it.  0: the transition has ended, so that
+ * what was due for it does not skip the one after it.
+ */
 void
 bind_window_view_transition_break(
-	struct bind_window *window)
+	struct bind_window *window,
+	int broken)
 {
-	window->transition_break_due = 1;
-	(void)bind_rendering_request(window);
+	window->transition_break_due = broken;
+	if (broken)
+		(void)bind_rendering_request(window);
 }
 
 /*
