@@ -67,6 +67,8 @@ history_store_append(
 	error = library_folder_make(folder);
 	if (error != 0)
 		return error;
+
+	/* Holds off other programs while the file is written. */
 	error = library_lock(folder, &lock);
 	if (error != 0)
 		return error;
@@ -97,8 +99,12 @@ history_store_append(
 	old = 0;
 	if (now_ms - head.pruned_ms >= HISTORY_STORE_PRUNE_MS)
 		old = 1;
+
+	/* Prunes a file not pruned for a while, or one grown large. */
 	if (old || grown > HISTORY_STORE_LARGE)
 		(void)history_store_prune(folder, now_ms);
+
+	/* Lets other programs in. */
 	library_unlock(lock);
 
 	/* Succeeded: the lines are in the history. */
@@ -123,6 +129,8 @@ history_store_load(
 	error = library_lock(folder, &lock);
 	if (error == ENOENT)
 		return 0;
+
+	/* A lock that cannot be taken ends the load. */
 	if (error != 0)
 		return error;
 
@@ -132,7 +140,12 @@ history_store_load(
 	if (error == ENOENT)
 		return 0;
 
-	return error;
+	/* Reports why the history could not be read. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -152,6 +165,8 @@ history_store_erase(
 	error = library_lock(folder, &lock);
 	if (error == ENOENT)
 		return 0;
+
+	/* A lock that cannot be taken ends the erasing. */
 	if (error != 0)
 		return error;
 
@@ -159,7 +174,12 @@ history_store_erase(
 	error = history_store_erase_locked(folder, erase, removed);
 	library_unlock(lock);
 
-	return error;
+	/* Reports why the visits could not be erased. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -192,6 +212,8 @@ history_store_head(
 	path = malloc(room);
 	if (path == NULL)
 		return ENOMEM;
+
+	/* Opens the history file. */
 	snprintf(path, room, "%s/%s", folder, HISTORY_FILE);
 	file = fopen(path, "rb");
 	error = errno;
@@ -199,6 +221,8 @@ history_store_head(
 	if (file == NULL) {
 		if (error == ENOENT)
 			return 0;
+
+		/* Another failure is reported. */
 		return error;
 	}
 
@@ -210,12 +234,16 @@ history_store_head(
 	fclose(file);
 	if (status != 0 || size < 0)
 		return error;
+
+	/* The file's size. */
 	head->size = size;
 
 	/* The header, when there is one. */
 	error = history_read_header(start, got, &generation, &head->pruned_ms, &used);
 	if (error != 0)
 		return error;
+
+	/* A header was read. */
 	if (used != 0U)
 		head->present = 1;
 
@@ -254,15 +282,24 @@ history_store_start(
 	bytes = malloc(header_length + length);
 	if (bytes == NULL)
 		return ENOMEM;
+
+	/* The header and the lines go together. */
 	memcpy(bytes, header, header_length);
 	memcpy(bytes + header_length, lines, length);
 	if (size == 0)
 		error = library_file_append(folder, HISTORY_FILE, bytes, header_length + length);
 	else
 		error = library_file_replace(folder, HISTORY_FILE, bytes, header_length + length);
+
+	/* The joined bytes are written and no longer needed. */
 	free(bytes);
 
-	return error;
+	/* Reports why the lines could not be written. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /* Reads the whole file into a list, and gives the length of its header and of the whole. */
@@ -288,6 +325,8 @@ history_store_read(
 	error = history_read_header(data, length, &generation, &pruned, header);
 	if (error == 0)
 		error = history_parse(list, data, length);
+
+	/* The file's bytes are read into the list. */
 	free(data);
 	if (error != 0) {
 		history_release(list);
@@ -314,10 +353,17 @@ history_store_write(
 	error = history_text(list, &text, &length);
 	if (error != 0)
 		return error;
+
+	/* Puts the new file in the old one's place. */
 	error = library_file_replace(folder, HISTORY_FILE, text, length);
 	free(text);
 
-	return error;
+	/* Reports why the file could not be written. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /* Takes out what is too old or too many and writes the file anew, under the lock. */
@@ -343,7 +389,12 @@ history_store_prune(
 	error = history_store_write(folder, &list);
 	history_release(&list);
 
-	return error;
+	/* Reports why the history could not be written. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /* Takes the matching visits out of the file, under the lock. */
@@ -365,6 +416,8 @@ history_store_erase_locked(
 	error = history_store_read(folder, &list, &header, &size);
 	if (error == ENOENT)
 		return 0;
+
+	/* A file that cannot be read is left as it is. */
 	if (error != 0)
 		return error;
 
@@ -385,6 +438,8 @@ history_store_erase_locked(
 		history_release(&list);
 		return 0;
 	}
+
+	/* Writes what stays. */
 	error = history_store_write(folder, &list);
 	history_release(&list);
 	if (error != 0)

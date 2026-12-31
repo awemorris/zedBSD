@@ -244,6 +244,8 @@ wav_seek(
 	frame = state->frames;
 	if (whole <= state->frames / rate)
 		frame = whole * rate + rest * rate / 1000000U;
+
+	/* Never past the end. */
 	if (frame > state->frames)
 		frame = state->frames;
 

@@ -478,6 +478,11 @@ static void script_node_removed(void *context, struct dom_node *node);
 static int script_style_changed(void *context, struct dom_element *element, int prior_removed);
 static int script_link_changed(void *context, struct dom_element *element);
 static int script_render_blocked(void *context);
+static void script_parser_unblock(void *context);
+static int script_parser_resume(void *context);
+static int script_parser_waits_for(struct page *page, struct dom_element *script, const struct vm_string *src, int *waits);
+static int script_block_parser(struct page *page, struct dom_element *script, const struct vm_string *src);
+static int script_parser_pending(const struct page *page);
 static void script_blocking_changed(void *context, struct dom_element *element);
 static int script_links_before_meta(void *context, struct dom_document *document, struct dom_element *meta);
 static int script_checkpoint(void *context);
@@ -2149,6 +2154,8 @@ page_start_scripts(
 	host.rendering = page_rendering;
 	host.yield = page_yield;
 	host.frame_count = page_frame_count;
+	host.parser_unblock = script_parser_unblock;
+	host.parser_resume = script_parser_resume;
 	host.render_blocked = script_render_blocked;
 	host.blocking_changed = script_blocking_changed;
 	host.frame_tally = page->frame_tally;
@@ -2248,6 +2255,8 @@ page_start_scripts(
 	host.import_module = page_import_module;
 	host.textarea_wrapped_value = page_textarea_wrapped_value;
 	host.view_transition_pseudo_name = page_view_transition_pseudo_name;
+	host.view_transition_keyframes = page_view_transition_keyframes;
+	host.view_transition_rules = page_view_transition_rules_shown;
 	host.link_sheet = page_sheets_link;
 	host.link_sheet_state = page_sheets_link_state;
 	host.import_sheet_state = page_sheets_import_state;
@@ -5567,6 +5576,7 @@ page_run_script_element(
 	int trusted;
 	int script_rooted;
 	int src_rooted;
+	int waits;
 	int error;
 
 	/* The blank iframes before the script tell their load first. */
@@ -5612,7 +5622,7 @@ page_run_script_element(
 	/* Modules wait until parsing ends; classic scripts keep parser order. */
 	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 	if (module) {
-		page_render_block_script(page, script);
+		page_render_block_script(page, script, 0);
 		return page_module_enqueue(page, NULL, script);
 	}
 
@@ -5674,7 +5684,7 @@ page_run_script_element(
 	if (src != NULL) {
 		/* A deferred or async one marked blocking=render holds the rendering back until it ran. */
 		if (defer != NULL || async != NULL)
-			page_render_block_script(page, script);
+			page_render_block_script(page, script, 0);
 
 		/* A parser-inserted external classic script with defer (and not async) waits until parsing ends. */
 		if (defer != NULL && async == NULL) {
@@ -5685,6 +5695,15 @@ page_run_script_element(
 		/* A parser-inserted external classic script with async is fetched while the parse goes on and runs after it. */
 		if (async != NULL) {
 			error = script_prepare_external(page, page->window, script, src, PAGE_SCRIPT_ASYNC, NULL);
+			goto cleanup;
+		}
+
+		/* One whose bytes are not here yet makes the parser wait, so that timers and frames go on meanwhile. */
+		error = script_parser_waits_for(page, script, src, &waits);
+		if (error != 0)
+			goto cleanup;
+		if (waits) {
+			error = script_block_parser(page, script, src);
 			goto cleanup;
 		}
 
@@ -5820,6 +5839,158 @@ script_link_changed(
 		return error;
 
 	/* Succeeded: the link's request decision was updated. */
+	return 0;
+}
+
+/* Lets the page's own parser go on to the script it waited for, which runs next. */
+static void
+script_parser_unblock(
+	void *context)
+{
+	struct page *page;
+	int blocked;
+
+	/* Only a parse under way that waits. */
+	page = context;
+	if (page->parser == NULL)
+		return;
+	blocked = html_parser_blocked(page->parser);
+	if (blocked)
+		html_parser_unblock(page->parser);
+}
+
+/* Parses on in the page's own document after the script its parser waited for. */
+static int
+script_parser_resume(
+	void *context)
+{
+	struct page *page;
+	int running;
+	int error;
+
+	/* A parse that was aborted or given up takes nothing more. */
+	page = context;
+	if (page->parser == NULL || page->parse_aborted)
+		return 0;
+
+	/* As a feed: the parse is under way while it reads. */
+	running = page->parse_running;
+	page->parse_running = 1;
+	error = html_parser_resume(page->parser);
+	page->parse_running = running;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: it read what came, or waits for the next script. */
+	return 0;
+}
+
+/*
+ * Tells whether the page's own parser is to wait for a parser-blocking
+ * script rather than fetch it at once: a web one that was not fetched ahead.
+ * One read at once (a file, a data: or blob: URL, one fetched ahead) runs
+ * where the parser is, as before.
+ */
+static int
+script_parser_waits_for(
+	struct page *page,
+	struct dom_element *script,
+	const struct vm_string *src,
+	int *waits)
+{
+	struct page_prefetched *ahead;
+	struct wb_buffer href;
+	struct wb_buffer location;
+	int running;
+	int remote;
+	int blank;
+	int cors;
+	int error;
+
+	/* Only in a script hook of the page's own parser, with a loader that can fetch while the page goes on. */
+	*waits = 0;
+	if (page->parser == NULL || page->loader == NULL)
+		return 0;
+	running = html_parser_running_script(page->parser);
+	if (!running)
+		return 0;
+
+	/* The location; one that names nothing fails where the parser is. */
+	wb_buffer_init(&href);
+	wb_buffer_init(&location);
+	error = vm_string_to_utf8(src, &href);
+	blank = 0;
+	if (error == 0)
+		blank = page_url_blank(wb_buffer_string(&href));
+	if (error == 0 && !blank)
+		error = page_resolve_href(page, wb_buffer_string(&href), &location);
+
+	/* A web one not fetched ahead. */
+	if (error == 0 && !blank) {
+		remote = net_loader_takes(wb_buffer_string(&location));
+		if (remote) {
+			cors = page_cors_mode(script);
+			ahead = script_prefetched_find(page, wb_buffer_string(&location), cors);
+			if (ahead == NULL || ahead->pending)
+				*waits = 1;
+		}
+	}
+
+	/* A location that cannot be resolved fails as the script run at once reports it. */
+	wb_buffer_release(&href);
+	wb_buffer_release(&location);
+	if (error == ENOMEM)
+		return error;
+	return 0;
+}
+
+/* Fetches a parser-blocking script of the page's own parser, which waits for it. */
+static int
+script_block_parser(
+	struct page *page,
+	struct dom_element *script,
+	const struct vm_string *src)
+{
+	struct page_script *made;
+	int error;
+
+	/* The entry fetches it and runs it where the parser stopped. */
+	made = NULL;
+	error = script_prepare_external(page, page->window, script, src, PAGE_SCRIPT_BLOCKING, &made);
+	if (error != 0)
+		return error;
+
+	/* One that needs no fetch (refused, or preloaded) runs in a task of its own, as nothing else would run it. */
+	if (made != NULL && made->ready) {
+		made->ready = 0;
+		made->queued = 1;
+		page->scripts_queued++;
+	}
+
+	/* The parser waits, holding the rendering as a script in its head does. */
+	html_parser_block(page->parser);
+	page_render_block_script(page, script, 1);
+
+	/* Succeeded: it waits. */
+	return 0;
+}
+
+/* Tells whether a script the page's own parser waits for is still to run. */
+static int
+script_parser_pending(
+	const struct page *page)
+{
+	const struct page_script *entry;
+	size_t index;
+
+	/* The parser waits for one entry of its document. */
+	for (index = 0; index < page->scripts.count; index++) {
+		entry = *(struct page_script *const *)wb_vector_at(&page->scripts, index);
+		if (!entry->done && entry->blocks_parser && entry->document == page->document)
+			return 1;
+	}
+
+	/* None: it was given up. */
 	return 0;
 }
 
@@ -5969,6 +6140,8 @@ script_document_write(
 	size_t length)
 {
 	struct page *page;
+	int blocked;
+	int running;
 	int error;
 
 	/* A script whose ignore-destructive-writes counter is active ignores document.write. */
@@ -5981,6 +6154,14 @@ script_document_write(
 	/* Late writes need a script-created parser, outside this implementation. */
 	if (page->parser == NULL)
 		return ENOTSUP;
+
+	/* A write while the parser waits for a script (a timer's) goes where it stopped. */
+	blocked = html_parser_blocked(page->parser);
+	running = html_parser_running_script(page->parser);
+	if (blocked && !running) {
+		error = html_parser_write_waiting(cover, page->parser, units, length);
+		return error;
+	}
 
 	/* The parser keeps the written prefix ahead of its unread source. */
 	error = html_parser_write_covered(cover, page->parser, units, length);
@@ -6105,6 +6286,53 @@ script_document_stream_end(
 	if (error == 0)
 		error = page_update_styles(page);
 	return error;
+}
+
+/* Tells whether the page's own parser waits for a script still to run (one given up leaves it to go on). */
+int
+page_parse_blocked(
+	const struct page *page)
+{
+	int blocked;
+	int pending;
+
+	/* Only a parse under way waits. */
+	if (page->parser == NULL)
+		return 0;
+	blocked = html_parser_blocked(page->parser);
+	if (!blocked)
+		return 0;
+	pending = script_parser_pending(page);
+	return pending;
+}
+
+/*
+ * Waits, in a parse that cannot be left to go on later (a document read in
+ * one piece), for the scripts the page's parser waits for: the page's timers
+ * and tasks go on meanwhile, on the time that went by.
+ */
+int
+page_scripts_wait_parser(
+	struct page *page)
+{
+	double elapsed;
+	int blocked;
+	int error;
+
+	/* Until the parser goes on, or the script it waited for is given up. */
+	for (;;) {
+		blocked = page_parse_blocked(page);
+		if (!blocked || page->parse_aborted)
+			return 0;
+
+		/* The network brings it (and its arrival runs it), then the timers due run, as between a document's pieces. */
+		error = script_settle_network(page, 10, &elapsed, 0);
+		if (error != 0)
+			return error;
+		error = page_set_time(page, page->now + elapsed);
+		if (error < 0)
+			return ENOMEM;
+	}
 }
 
 /*
@@ -6598,7 +6826,7 @@ script_prepare_dynamic(
 
 	/* A module (nomodule does not stop it) runs as a task of its own, holding the rendering back when it is marked. */
 	if (module) {
-		page_render_block_script(page, script);
+		page_render_block_script(page, script, 0);
 		error = script_prepare_module(page, window, script, src, given);
 		goto cleanup;
 	}
@@ -6609,7 +6837,7 @@ script_prepare_dynamic(
 
 	/* External dynamic scripts are fetched now and run in a later task. */
 	if (src != NULL) {
-		page_render_block_script(page, script);
+		page_render_block_script(page, script, 0);
 		error = script_prepare_external(page, window, script, src, PAGE_SCRIPT_ADDED, NULL);
 		goto cleanup;
 	}
@@ -7643,8 +7871,12 @@ script_run_ready(
 			if (waiting != NULL && waiting->document_parser_depth != 0)
 				continue;
 
-			/* It waits for the sheets before it (stays ready, and is asked again at the next checkpoint). */
-			if (waiting != NULL && !waiting->parser_aborted) {
+			/* The page's own parser waits for it: not while it is still on the stack. */
+			if (waiting == page->window && page->parse_running)
+				continue;
+
+			/* It waits for the sheets before it (stays ready, and is asked again at the next checkpoint); the page's own parser waited for them already. */
+			if (waiting != NULL && !waiting->parser_aborted && !(waiting == page->window && page->parser != NULL)) {
 				error = page_sheets_frame_blocking(page, entry->document, &blocking);
 				if (error != 0)
 					break;
@@ -8990,13 +9222,13 @@ page_fire_load_events(
 			error = bind_scroll_to_url_fragment(page->window, 1, &present);
 			if (error != 0)
 				return error;
-		} else {
-			/* The text a directive names is still marked, though the reader keeps the place. */
-			error = bind_text_target_apply(page->window, 1, &scroll);
-			if (error != 0)
-				return error;
 		}
 	}
+
+	/* The text a directive names is marked though nothing is scrolled to: the reader keeps the place, or the history put it back. */
+	error = bind_text_target_apply(page->window, 1, &scroll);
+	if (error != 0)
+		return error;
 
 	/* The document is complete, and the window's load fires. */
 	task = vm_cover_task_begin(page->heap);

@@ -578,27 +578,43 @@ media_container_of(
 		same = media_equals_nocase(subtype, subtype_length, "x-wav");
 		if (same != 0)
 			return CONTAINER_AUDIO_WAV;
+
+		/* WAVE's other registered names. */
 		same = media_equals_nocase(subtype, subtype_length, "wave");
 		if (same != 0)
 			return CONTAINER_AUDIO_WAV;
+
+		/* The vendor's name of WAVE. */
 		same = media_equals_nocase(subtype, subtype_length, "vnd.wave");
 		if (same != 0)
 			return CONTAINER_AUDIO_WAV;
+
+		/* MPEG audio, which is MP3 here. */
 		same = media_equals_nocase(subtype, subtype_length, "mpeg");
 		if (same != 0)
 			return CONTAINER_AUDIO_MPEG;
+
+		/* MP3's common name. */
 		same = media_equals_nocase(subtype, subtype_length, "mp3");
 		if (same != 0)
 			return CONTAINER_AUDIO_MPEG;
+
+		/* And its older one. */
 		same = media_equals_nocase(subtype, subtype_length, "x-mp3");
 		if (same != 0)
 			return CONTAINER_AUDIO_MPEG;
+
+		/* FLAC. */
 		same = media_equals_nocase(subtype, subtype_length, "flac");
 		if (same != 0)
 			return CONTAINER_AUDIO_FLAC;
+
+		/* FLAC's older name. */
 		same = media_equals_nocase(subtype, subtype_length, "x-flac");
 		if (same != 0)
 			return CONTAINER_AUDIO_FLAC;
+
+		/* Ogg. */
 		same = media_equals_nocase(subtype, subtype_length, "ogg");
 		if (same != 0)
 			return CONTAINER_AUDIO_OGG;
@@ -775,8 +791,12 @@ media_judge(
 		*kinds = major;
 		if (webm)
 			*kinds |= MEDIA_TYPE_WEBM;
+
+		/* MPEG audio's and FLAC's types name their one codec. */
 		if (container == CONTAINER_AUDIO_MPEG || container == CONTAINER_AUDIO_FLAC)
 			return MEDIA_TYPE_PROBABLY;
+
+		/* Otherwise the codecs decide. */
 		return MEDIA_TYPE_MAYBE;
 	}
 
@@ -824,18 +844,24 @@ media_judge(
 			same = media_equals_exact(codecs->text + trim_start, trim_end - trim_start, "1");
 			if (same == 0)
 				return MEDIA_TYPE_NO;
+
+			/* The one codec of a WAVE file. */
 			kind = MEDIA_TYPE_AUDIO;
 			item_answer = ITEM_OK;
 		} else if (container == CONTAINER_AUDIO_MPEG) {
 			same = media_equals_exact(codecs->text + trim_start, trim_end - trim_start, "mp3");
 			if (same == 0)
 				return MEDIA_TYPE_NO;
+
+			/* The one codec of MPEG audio. */
 			kind = MEDIA_TYPE_AUDIO;
 			item_answer = ITEM_OK;
 		} else if (container == CONTAINER_AUDIO_FLAC) {
 			same = media_equals_exact(codecs->text + trim_start, trim_end - trim_start, "flac");
 			if (same == 0)
 				return MEDIA_TYPE_NO;
+
+			/* The one codec of FLAC. */
 			kind = MEDIA_TYPE_AUDIO;
 			item_answer = ITEM_OK;
 		} else {

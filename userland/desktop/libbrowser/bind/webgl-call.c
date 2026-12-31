@@ -67,6 +67,7 @@ static int webgl_call_run(struct webgl_call *call, const struct webgl_method *me
 static void webgl_call_release(struct webgl_call *call);
 static int webgl_argument_read(struct webgl_call *call, char letter, size_t at);
 static void webgl_argument_reach(struct webgl_call *call, char letter, size_t at);
+static int webgl_call_again(struct webgl_call *call, const struct webgl_method *method, size_t needed, vm_value *result);
 static int webgl_object_read(struct webgl_call *call, size_t at, enum webgl_kind kind, int nullable);
 static int webgl_location_read(struct webgl_call *call, size_t at, int nullable);
 static int webgl_numbers_read(struct webgl_call *call, size_t at, int integers);
@@ -384,6 +385,7 @@ webgl_call_run(
 {
 	size_t at;
 	int status;
+	int refused;
 
 	/* Left to right; the first that throws ends the call, the state of the context untouched. */
 	for (at = 0; at < needed; at++) {
@@ -404,8 +406,20 @@ webgl_call_run(
 	for (at = 0; at < needed; at++)
 		webgl_argument_reach(call, call->signature[at], at);
 
+	/* A call refused for memory before it changed anything is not reported until it was run once more. */
+	if (call->context != NULL) {
+		webgl_context_defer_short(call->context, 1);
+		(void)webgl_context_short(call->context);
+	}
+
 	/* The member, what the layer refused of it on the console, and the picture it drew. */
 	status = method->run(call, result);
+	if (call->context != NULL) {
+		webgl_context_defer_short(call->context, 0);
+		refused = webgl_context_short(call->context);
+		if (status == 0 && refused)
+			status = webgl_call_again(call, method, needed, result);
+	}
 	if (call->context != NULL) {
 		webgl_said_flush(call->webgl);
 		bind_webgl_loss_notice(call->webgl);
@@ -417,6 +431,50 @@ webgl_call_run(
 
 	/* Succeeded: the member ran. */
 	return 0;
+}
+
+/*
+ * Runs a member refused for memory once more, after a collection gave back
+ * what the dead contexts and objects held; a second refusal is reported.
+ */
+static int
+webgl_call_again(
+	struct webgl_call *call,
+	const struct webgl_method *method,
+	size_t needed,
+	vm_value *result)
+{
+	struct bind_canvas_reclaim *reclaim;
+	struct webgl_record *record;
+	size_t at;
+	int status;
+	int retry;
+	int refused;
+	int error;
+
+	/* The collection, unless a failed one rests it, then what it let go. */
+	record = call->webgl->record;
+	reclaim = record->window->host.canvas_reclaim;
+	retry = bind_reclaim_retry(reclaim, ENOMEM);
+	webgl_reclaimed(record->heap);
+
+	/* A collection may move the typed arrays' bytes, so their addresses are taken again. */
+	for (at = 0; at < needed; at++)
+		webgl_argument_reach(call, call->signature[at], at);
+
+	status = method->run(call, result);
+	refused = webgl_context_short(call->context);
+
+	/* How the try went, which rests the collection when it did not help. */
+	if (retry) {
+		error = 0;
+		if (refused)
+			error = ENOMEM;
+		bind_reclaim_retried(reclaim, error);
+	}
+
+	/* Succeeded or thrown: what the member gave. */
+	return status;
 }
 
 /* Frees the copies of the lists, the source and the name a call was given. */
@@ -510,6 +568,9 @@ webgl_argument_read(
 		break;
 	case 'R':
 		status = webgl_object_read(call, at, WEBGL_RENDERBUFFER, 1);
+		break;
+	case 'O':
+		status = webgl_object_read(call, at, WEBGL_VERTEX_ARRAY, 1);
 		break;
 	case 'V':
 		status = webgl_view_read(call, at, 0);
@@ -649,7 +710,7 @@ webgl_object_read(
 	enum webgl_kind kind,
 	int nullable)
 {
-	static const char *const names[] = { "", "WebGLBuffer", "WebGLShader", "WebGLProgram", "WebGLTexture", "WebGLFramebuffer", "WebGLRenderbuffer" };
+	static const char *const names[] = { "", "WebGLBuffer", "WebGLShader", "WebGLProgram", "WebGLTexture", "WebGLFramebuffer", "WebGLRenderbuffer", "WebGLVertexArrayObjectOES" };
 	struct webgl_object *object;
 	int found;
 	int status;

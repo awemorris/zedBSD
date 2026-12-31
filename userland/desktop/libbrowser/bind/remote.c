@@ -1295,6 +1295,7 @@ bind_window_request_navigation(
 
 	/* Another window's script stands behind it, not a user: one that had a user's activation touched this window too, or says so after. */
 	window->top_navigation_scripted = initiator != NULL;
+	window->top_navigation_token = 0;
 	if (initiator != NULL)
 		window->top_navigation_initiator = *initiator;
 	return 0;
@@ -1321,6 +1322,14 @@ bind_navigation_scripted(
 	const struct bind_window *window)
 {
 	return window != NULL && window->top_navigation != NULL && window->top_navigation_scripted;
+}
+
+/* Tells whether that navigation may use a text directive though no activation stands behind it. */
+int
+bind_navigation_text_token(
+	const struct bind_window *window)
+{
+	return window != NULL && window->top_navigation != NULL && window->top_navigation_token;
 }
 
 /* Tells whether the navigation a top-level window has not handed over yet is its document's reload by a script (location.reload()). */

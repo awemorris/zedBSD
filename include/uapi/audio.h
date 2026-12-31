@@ -103,10 +103,11 @@ struct audio_volume {
  * ring and PROT_READ alone the capture ring.  A device opened write-only
  * cannot be mapped, so playback maps from an O_RDWR open.  SET_TRIGGER starts and stops a mapped
  * direction.  GET_OPTR and GET_IPTR report the frontier: for playback the
- * position up to which the device has taken the mapping's bytes (a writer
- * fills ahead of it, and a taken fragment is silenced in the mapping), for
+ * position up to which the device has taken the mapping's bytes, for
  * capture the position up to which the mapping holds captured bytes.  The
- * mapping is the framework's ring itself.
+ * mapping is the framework's ring itself.  The kernel does not silence what
+ * the device has taken from it: a writer fills ahead of the frontier and
+ * silences the bytes behind it.
  */
 #define KERN_AUDIO_CAP_MMAP		0x1U
 #define KERN_AUDIO_CAP_TRIGGER		0x2U

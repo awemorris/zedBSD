@@ -918,6 +918,8 @@ probe_report_disk(
 	marked = 0;
 	if (error != 0)
 		marked = probe_table_marked(disk);
+
+	/* The word the screens read. */
 	format = layout_table_format(&table, error, marked);
 	memset(digest, 0, sizeof(digest));
 	if (error == 0)

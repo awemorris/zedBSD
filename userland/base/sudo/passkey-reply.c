@@ -65,6 +65,8 @@ passkey_reply_read(
 		end = memchr(text + position, '\n', length - position);
 		if (end == NULL)
 			break;
+
+		/* The line without its newline. */
 		count = (size_t)(end - (text + position));
 		next = position + count + 1U;
 
@@ -77,6 +79,8 @@ passkey_reply_read(
 		touch_differs = 1;
 		if (count == sizeof(REPLY_TOUCH) - 1U)
 			touch_differs = memcmp(text + position, REPLY_TOUCH, count);
+
+		/* A touch asked for; the answer goes on. */
 		if (touch_differs == 0) {
 			*touch = 1;
 			position = next;
@@ -87,23 +91,35 @@ passkey_reply_read(
 		ok_differs = 1;
 		if (count >= sizeof(REPLY_OK) - 1U)
 			ok_differs = memcmp(text + position, REPLY_OK, sizeof(REPLY_OK) - 1U);
+
+		/* Whether it says it failed. */
 		fail_differs = 1;
 		if (count >= sizeof(REPLY_FAIL) - 1U)
 			fail_differs = memcmp(text + position, REPLY_FAIL, sizeof(REPLY_FAIL) - 1U);
+
+		/* Any other line is not passkey's. */
 		if (ok_differs != 0 && fail_differs != 0)
 			return PASSKEY_ANSWER_BAD;
 
 		/* Nothing may follow it, and it is whole only when passkey is done writing. */
 		if (next != length)
 			return PASSKEY_ANSWER_BAD;
+
+		/* A line that may still grow is not the answer yet. */
 		if (!ended)
 			return PASSKEY_ANSWER_MORE;
+
+		/* A line too long for the room is not an answer. */
 		if (count + 1U > size)
 			return PASSKEY_ANSWER_BAD;
+
+		/* The line is given whole. */
 		memcpy(line, text + position, count);
 		line[count] = '\0';
 		if (ok_differs == 0)
 			return PASSKEY_ANSWER_OK;
+
+		/* A failure with its reason. */
 		return PASSKEY_ANSWER_FAIL;
 	}
 
@@ -168,6 +184,8 @@ passkey_reply_enrolled(
 	found = reply_field(line, "fido2=", &value, &length);
 	if (!found)
 		return 0;
+
+	/* At least one key. */
 	good = reply_number(value, length, &keys);
 	if (!good || keys == 0UL)
 		return 0;
@@ -176,6 +194,8 @@ passkey_reply_enrolled(
 	found = reply_field(line, "methods=", &value, &length);
 	if (!found)
 		return 0;
+
+	/* The methods are a number. */
 	good = reply_number(value, length, &methods);
 	if (!good || (methods & PASSKEY_METHOD_FIDO2) == 0UL)
 		return 0;
@@ -184,9 +204,13 @@ passkey_reply_enrolled(
 	found = reply_field(line, "key-pin=", &value, &length);
 	if (!found)
 		return 0;
+
+	/* The choice is 0 or 1. */
 	good = reply_number(value, length, &pin);
 	if (!good || length != 1U || pin > 1UL)
 		return 0;
+
+	/* The account's choice. */
 	*key_pin = (int)pin;
 
 	/* Succeeded: a key to sign in with. */
@@ -255,6 +279,8 @@ passkey_reply_word(
 	if (length == 0U || length + 1U > size) {
 		if (size != 0U)
 			word[0] = '\0';
+
+		/* No word to give. */
 		return 0;
 	}
 
@@ -326,6 +352,8 @@ reply_field(
 				*length = strlen(*value);
 			else
 				*length = (size_t)(space - *value);
+
+			/* Succeeded: the value and its length. */
 			return 1;
 		}
 
@@ -356,6 +384,8 @@ reply_number(
 	for (index = 0U; index < length; index++) {
 		if (value[index] < '0' || value[index] > '9')
 			return 0;
+
+		/* A digit joins the number. */
 		total = total * 10UL + (unsigned long)(value[index] - '0');
 		if (total > REPLY_NUMBER_MOST)
 			return 0;

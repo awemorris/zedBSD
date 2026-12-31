@@ -112,6 +112,7 @@ sudoers_status(
 	struct sudoers_error *error)
 {
 	int result;
+	int regular;
 
 	/* Not on a line of the file. */
 	error->line = 0;
@@ -134,7 +135,8 @@ sudoers_status(
 	}
 
 	/* A regular file. */
-	if (!S_ISREG(status->st_mode)) {
+	regular = S_ISREG(status->st_mode);
+	if (!regular) {
 		result = sudoers_refuse(error, SUDOERS_BROKEN, "it is not a regular file");
 		return result;
 	}
@@ -183,6 +185,7 @@ sudoers_open_failed(
 	int looked;
 	int failed;
 	int result;
+	int linked;
 
 	/* The name itself, not what it leads to. */
 	looked = 0;
@@ -196,10 +199,19 @@ sudoers_open_failed(
 			result = sudoers_refuse(error, SUDOERS_UNREADABLE, strerror(looked));
 			return result;
 		}
-		if (looked == 0 && S_ISLNK(status.st_mode)) {
+
+		/* No file at all is not a failure of the file. */
+		linked = 0;
+		if (looked == 0)
+			linked = S_ISLNK(status.st_mode);
+
+		/* A link that leads nowhere is the file's fault. */
+		if (linked) {
 			result = sudoers_refuse(error, SUDOERS_BROKEN, "it is a link to a file that is not there");
 			return result;
 		}
+
+		/* No file, and nothing there. */
 		return SUDOERS_ABSENT;
 	}
 
@@ -244,12 +256,16 @@ sudoers_text_read(
 		amount = read(descriptor, sudoers_text + used, sizeof(sudoers_text) - used);
 		if (amount < 0 && errno == EINTR)
 			continue;
+
+		/* A failed read is said by its errno value. */
 		if (amount < 0)
 			return errno;
 
 		/* The end of the file. */
 		if (amount == 0)
 			break;
+
+		/* The bytes read so far. */
 		used += (size_t)amount;
 	}
 

@@ -375,10 +375,11 @@ sftp_fetch(
 	struct sftp_words words;
 	int result;
 
-	/* The words of "get pattern [local]"; they are not freed here. */
+	/* The words of "get pattern [local]", neither of them flags; they are not freed here. */
 	memset(&words, 0, sizeof(words));
 	words.literal[0] = pattern;
 	words.pattern[0] = pattern;
+	words.quoted[0] = 1;
 	words.count = 1U;
 	if (local != NULL) {
 		words.literal[1] = local;
@@ -1025,6 +1026,8 @@ command_remote_one(
 	struct xfer_list matches;
 	char absolute[SFTP_PATTERN_MAX];
 	size_t match;
+	unsigned stops;
+	unsigned now;
 	int result;
 	int outcome;
 	int error;
@@ -1053,13 +1056,19 @@ command_remote_one(
 		return SFTP_DONE;
 	}
 
-	/* rm removes every match. */
+	/* rm removes every match, until a signal. */
+	stops = xfer_link_stop_requests();
 	result = command_match(session, absolute, absolute, "remote delete", &matches);
 	if (result != SFTP_DONE)
 		return result;
 	if (matches.refused)
 		result = SFTP_FAILED;
 	for (match = 0; match < matches.count; match++) {
+		now = xfer_link_stop_requests();
+		if (now != stops) {
+			result = SFTP_FAILED;
+			break;
+		}
 		if (!session->silent)
 			command_print_paths("Removing ", matches.entries[match].name, NULL, NULL);
 		error = xfer_remote_remove(session->link, matches.entries[match].name);
@@ -1136,6 +1145,8 @@ command_change(
 	unsigned long maximum;
 	unsigned base;
 	size_t match;
+	unsigned stops;
+	unsigned now;
 	int failed;
 	int result;
 	int outcome;
@@ -1170,7 +1181,8 @@ command_change(
 		return SFTP_FAILED;
 	}
 
-	/* Every match is changed. */
+	/* Every match is changed, until a signal. */
+	stops = xfer_link_stop_requests();
 	error = sftp_path_pattern(session, words->pattern[index], pattern, sizeof(pattern));
 	if (error != 0) {
 		fprintf(stderr, "%s\n", strerror(error));
@@ -1182,6 +1194,11 @@ command_change(
 	if (matches.refused)
 		result = SFTP_FAILED;
 	for (match = 0; match < matches.count; match++) {
+		now = xfer_link_stop_requests();
+		if (now != stops) {
+			result = SFTP_FAILED;
+			break;
+		}
 		outcome = command_change_one(session, id, matches.entries[match].name, value);
 		if (outcome != SFTP_DONE)
 			result = outcome;

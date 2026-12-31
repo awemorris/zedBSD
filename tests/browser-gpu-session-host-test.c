@@ -110,13 +110,13 @@ test_unthreaded(
 	check(refused == 0, "nothing is recorded without threads");
 }
 
-/* Eight places are taken, the ninth is refused, and a given one is taken again. */
+/* Sixteen places are taken, the seventeenth is refused, and a given one is taken again. */
 static void
 test_places(
 	void)
 {
 	struct gpu_session_place places[GPU_SESSIONS];
-	struct gpu_session_place ninth;
+	struct gpu_session_place extra;
 	unsigned seen;
 	unsigned index;
 	int error;
@@ -127,14 +127,14 @@ test_places(
 		check(error == 0 && places[index].index < GPU_SESSIONS, "a place is taken");
 		seen |= 1U << places[index].index;
 	}
-	check(seen == 0xffU, "the eight places differ");
-	error = gpu_session_take("https://b.example", &ninth);
-	check(error == EBUSY, "the ninth is EBUSY");
+	check(seen == 0xffffU, "the sixteen places differ");
+	error = gpu_session_take("https://b.example", &extra);
+	check(error == EBUSY, "the seventeenth is EBUSY");
 
 	gpu_session_give(&places[3]);
-	error = gpu_session_take("https://b.example", &ninth);
-	check(error == 0 && ninth.index == places[3].index, "a given place is taken again");
-	places[3] = ninth;
+	error = gpu_session_take("https://b.example", &extra);
+	check(error == 0 && extra.index == places[3].index, "a given place is taken again");
+	places[3] = extra;
 
 	for (index = 0U; index < GPU_SESSIONS; index++)
 		gpu_session_give(&places[index]);

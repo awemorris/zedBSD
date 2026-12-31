@@ -86,9 +86,11 @@ webgl_delete_buffer(
 	struct webgl_context *context,
 	struct webgl_object *buffer)
 {
+	struct webgl_buffer *deleted;
 	GLuint array;
 	int lost;
 	int usable;
+	int elsewhere;
 	int begun;
 
 	/* A lost context does nothing, and neither does deleting nothing or again. */
@@ -115,9 +117,10 @@ webgl_delete_buffer(
 		webgl_object_drop(buffer);
 	}
 
-	/* The indices of the arrays in use let it go; OpenGL ES unbinds them when its buffer goes. */
+	/* The indices of the arrays in use let it go. */
 	if (context->arrays->element_buffer == buffer) {
 		context->arrays->element_buffer = NULL;
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0U);
 		webgl_object_drop(buffer);
 	}
 
@@ -128,9 +131,20 @@ webgl_delete_buffer(
 		array = context->bindings.array_buffer->name;
 	glBindBuffer(GL_ARRAY_BUFFER, array);
 
-	/* OpenGL ES's buffer goes now; a name of 0 is not deleted again when the object goes. */
-	glDeleteBuffers(1, &buffer->name);
-	buffer->name = 0U;
+	/*
+	 * OpenGL ES's buffer goes now, a name of 0 not being deleted again when the
+	 * object goes; but vertex arrays that are not in use keep it, and OpenGL ES
+	 * would take it from them too, so it goes with their last hold, and what it
+	 * counts with it.
+	 */
+	elsewhere = webgl_arrays_hold_elsewhere(context, buffer);
+	if (!elsewhere) {
+		glDeleteBuffers(1, &buffer->name);
+		buffer->name = 0U;
+		deleted = (struct webgl_buffer *)buffer;
+		webgl_memory_give(context, deleted->taken);
+		deleted->taken = 0U;
+	}
 	buffer->deleted = 1;
 	webgl_object_drop(buffer);
 }
@@ -542,6 +556,9 @@ buffer_fill(
 {
 	unsigned char *copy;
 	const void *source;
+	uint64_t wanted;
+	uint64_t grown;
+	int error;
 	int failed;
 
 	/* A buffer of indices keeps a copy of its own, read from the page once, which OpenGL ES is given. */
@@ -553,7 +570,7 @@ buffer_fill(
 		else
 			copy = calloc(bytes, 1U);
 		if (copy == NULL) {
-			webgl_error(context, "bufferData", GL_OUT_OF_MEMORY, "no memory for the indices");
+			webgl_memory_refused(context, "bufferData", "no memory for the indices");
 			return;
 		}
 		if (data != NULL)
@@ -561,15 +578,33 @@ buffer_fill(
 		source = copy;
 	}
 
-	/* OpenGL ES's own errors are kept apart from this call's. */
+	/* The store and the copy of it, counted before the old ones are let go. */
+	wanted = (uint64_t)bytes * 2U;
+	grown = 0U;
+	if (wanted > buffer->taken)
+		grown = wanted - buffer->taken;
+	error = webgl_memory_take(context, grown);
+	if (error != 0) {
+		free(copy);
+		webgl_memory_refused(context, "bufferData", "no memory for the buffer");
+		return;
+	}
+
+	/* OpenGL ES's own errors are kept apart from this call's; a store it cannot make leaves the old one. */
 	webgl_error_gather(context);
 	glBufferData(target, (GLsizeiptr)bytes, source, usage);
 	failed = webgl_gl_failed();
 	if (failed) {
 		free(copy);
-		webgl_error(context, "bufferData", GL_OUT_OF_MEMORY, "no memory for the buffer");
+		webgl_memory_give(context, grown);
+		webgl_memory_refused(context, "bufferData", "no memory for the buffer");
 		return;
 	}
+
+	/* What a smaller store does not use is given back. */
+	buffer->taken += grown;
+	webgl_memory_give(context, buffer->taken - wanted);
+	buffer->taken = wanted;
 
 	/* The new contents are the buffer's. */
 	free(buffer->copy);

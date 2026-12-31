@@ -1160,7 +1160,7 @@ msg	Tap with three fingers	Tocar con tres dedos
 # userland/desktop/settings/page-input.c:156
 msg	Wiseview, the desktop	Wiseview, el escritorio
 # userland/desktop/settings/page-input.c:156
-msg	Two fingers in from an edge	Dos dedos desde un borde
+msg	Two fingers in from an edge; at the top, hold first	Dos dedos desde un borde; arriba, mantener primero
 # userland/desktop/settings/page-input.c:184
 msg	Key Repeat	Repetición de teclas
 # userland/desktop/settings/page-input.c:195

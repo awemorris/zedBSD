@@ -137,10 +137,12 @@
         scrollMode: from ? from.scrollMode : 'auto', nhe: null, docId: docId, noRef: false, origin: 'null', h: native.historyHandle(), hidden: false,
         rewritten: false, dir: null };
     }
-    // The directive state of an entry is { value: string or null }, which entries share while a fragment navigation gives no directive
-    // of its own.  An entry with none (dir null) has the state the document came with, read when first asked for (the window is given
-    // it after this prelude runs); a kept entry of the document's brings the one it was saved with.  shownDir is the state the
-    // document last took a directive from (null: the one it came with).
+    // The directive state of an entry is { value: string or null }, which entries share while pushState() and replaceState() change
+    // no more than the fragment; a fragment navigation goes to another place of the document and has a state of its own.  A
+    // value is a directive that may be marked: one a navigation was not allowed to use is kept as null.  An entry with none
+    // (dir null) has the state the document came with, read when first asked for (the window is given it after this prelude
+    // runs); a kept entry of the document's brings the one it was saved with.  shownDir is the state the document last took a
+    // directive from (null: the one it came with).
     var arrivedDir = null, keptDirective = null, shownDir = null;
     function arrivedState() {
       var value;
@@ -151,13 +153,14 @@
       return arrivedDir;
     }
     function dirOf(e) { if (e.dir === null) e.dir = arrivedState(); return e.dir; }
-    // An entry of another state than the one the document shows puts its directive to the document (null takes the marks away).
-    function applyDirective(entry, allowed) {
+    // An entry of another state than the one the document shows puts its directive to the document (null takes the marks away;
+    // waiting says to leave a directive the document has still to be given).
+    function applyDirective(entry, allowed, waiting) {
       var state = dirOf(entry);
       if (shownDir === null) shownDir = arrivedState();
       if (state === shownDir) return;
       shownDir = state;
-      native.setTextDirective(state.value, allowed);
+      native.setTextDirective(state.value, allowed, waiting === true);
     }
     // The origin of this document ("null" for an opaque one and for a local file; it is not known yet while this runs).  An entry
     // of another document keeps the origin of that document, which wrote it in the entries it handed over.
@@ -628,30 +631,32 @@
       SET_TIMEOUT(function () { fire(g, new EVENT_INTERFACES.HashChangeEvent('hashchange', { __proto__: null, oldURL: oldURL, newURL: newURL }), 'hashchange'); }, 0);
     }
     // The URL and history update steps: pushState(), replaceState() and intercepted navigations.  navState is the state a
-    // redirect gave the new entry (null or absent: none).
-    function updateURLAndHistory(url, classic, handling, navState, directive) {
+    // redirect gave the new entry (null or absent: none); moved says an intercepted navigation goes to a fragment.
+    function updateURLAndHistory(url, classic, handling, navState, directive, moved) {
       var old = entries[current], from = nhe(old), oldURL = docURL(), entry, disposed;
       leave(old);
       entry = makeEntry(url, navState || null, classic !== null ? classic : old.classic, old);
       entry.rewritten = true;
-      // A URL that differs in more than its fragment, or one with a directive, has a state of its own.
-      entry.dir = directive === null && noFrag(url) === noFrag(oldURL) ? dirOf(old) : { __proto__: null, value: directive };
+      // A URL that differs in more than its fragment, one with a directive, or a navigation to a fragment has a state of its own.
+      entry.dir = directive === null && !moved && noFrag(url) === noFrag(oldURL) ? dirOf(old) : { __proto__: null, value: null };
       disposed = putEntry(entry, handling);
       nhe(entry);
       if (classic !== null) classicState = deserialize(classic);
       native.setURL(url);
-      applyDirective(entry, false);
+      // pushState() and replaceState() take away marks already shown, but a page that tidies its URL while it loads keeps
+      // the directive it has not been given yet; a navigation to a fragment does not.
+      applyDirective(entry, false, !moved);
       entriesChanged(from, handling, disposed);
     }
     // A navigation to a fragment of this document.
-    // directive is the one the URL came with (null: none, and the entry shares the state of the last); allowed says whether it may
+    // directive is the one the URL came with (null: none, and the marks of the last one go); allowed says whether it may
     // scroll: the window that started the navigation is of the document's origin.
     function navigateToFragment(url, handling, navState, directive, allowed) {
       var old = entries[current], from = nhe(old), oldURL = docURL(), entry, disposed;
       leave(old);
       entry = makeEntry(url, navState !== null ? navState : old.navState, null, old);
       entry.rewritten = old.rewritten;
-      entry.dir = directive === null ? dirOf(old) : { __proto__: null, value: directive };
+      entry.dir = { __proto__: null, value: allowed ? directive : null };
       disposed = putEntry(entry, handling);
       nhe(entry);
       classicState = null;
@@ -670,6 +675,7 @@
       jointSync();
       noteHistory(false);
       native.setURL(entry.url);
+      // A step of the history marks the text its entry names and leaves the place to the history.
       applyDirective(entry, false);
       classicState = entry.classic ? deserialize(entry.classic) : null;
       entriesChanged(from, 'traverse', []);
@@ -851,6 +857,8 @@
       // The current entry has the state the document came with (the window is given it after this runs).
       keptDirective = entries[current].dir.value;
       entries[current].dir = null;
+      // A document loaded again for a step of the history, or reloaded, has the marks of its entry.
+      if (keptDirective !== null) native.setTextDirective(keptDirective, false);
       classicState = entries[current].classic ? deserialize(entries[current].classic) : null;
       if (typeof h[3] === 'number') {
         for (i = 0; i < entries.length; i++) if (entries[i].h === h[3] && !entries[i].hidden) fromEntry = entries[i];
@@ -877,7 +885,8 @@
       if (!active() || n.controller.signal.aborted) return;
       n.state = 'committed';
       pendingHandlers = function () { runHandlers(event); };
-      if (n.type === 'push' || n.type === 'replace') updateURLAndHistory(n.url, o.classic || serialize(null), n.type, n.navState, n.directive);
+      if (n.type === 'push' || n.type === 'replace')
+        updateURLAndHistory(n.url, o.classic || serialize(null), n.type, n.navState, n.directive, !o.classic && frag(n.url) !== null);
       else if (n.type === 'reload') entriesChanged(nhe(entries[current]), 'reload', []);
       else o.commit();
       // A commit that did not reach the change of the current entry has not run them.
@@ -1724,7 +1733,7 @@
       if (side < 0) to = current;
       else if (side > 0) from = current + 1;
       e = entries[current];
-      if (!side && entries.length === 1 && e.classic === null && e.navState === null && e.scrollMode === 'auto') return null;
+      if (!side && entries.length === 1 && e.classic === null && e.navState === null && e.scrollMode === 'auto' && dirOf(e).value === null) return null;
       if (from >= to) return null;
       if (side < 0 && to - from > LENGTH_MAX) from = to - LENGTH_MAX;
       if (!side && current >= LENGTH_MAX) from = current - (LENGTH_MAX - 1);
@@ -1772,6 +1781,7 @@
         e.url = null;
         keptDirective = e.dir.value;
         e.dir = null;
+        if (keptDirective !== null) native.setTextDirective(keptDirective, false);
         classicState = e.classic ? deserialize(e.classic) : null;
         noteHistory(false);
       }

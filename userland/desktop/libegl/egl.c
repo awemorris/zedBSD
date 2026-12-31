@@ -1083,6 +1083,7 @@ timed_make_current(
 	struct zegl_context *leaving;
 	struct egl_thread *thread;
 	int changes;
+	int keeps;
 
 	/* The calling thread's EGL state. */
 	thread = egl_thread();
@@ -1097,8 +1098,11 @@ timed_make_current(
 		changes = 0;
 		if (draw != (EGLSurface)leaving->draw)
 			changes = 1;
-		if (changes || ctx != (EGLContext)leaving)
-			leaving->gles.surface_leaving(leaving, changes);
+		keeps = 0;
+		if (ctx == (EGLContext)leaving)
+			keeps = 1;
+		if (changes || !keeps)
+			leaving->gles.surface_leaving(leaving, changes, keeps);
 	}
 
 	/* Releasing: no context, no surfaces. */

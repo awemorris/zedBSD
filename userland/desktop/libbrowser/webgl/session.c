@@ -14,6 +14,7 @@
 #include "webgl/internal.h"
 
 #include "gpu/session.h"
+#include "gpu/share.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -323,7 +324,12 @@ session_start(
 	static const EGLint pbuffer[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
 	EGLAttrib key[3];
 	EGLBoolean initialized;
+	uint64_t heap;
 	int error;
+
+	/* The GPU memory the process's sessions may hold together comes from the largest heap. */
+	heap = gpu_share_heap_bytes(session->share);
+	gpu_memory_limit(heap);
 
 	/* The display of this key has a device of its own. */
 	key[0] = EGL_DISPLAY_KEY_ZEDBSD;

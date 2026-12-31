@@ -326,7 +326,7 @@ context_on_thread(
 	return NULL;
 }
 
-/* One session an origin and agent, counted, eight at most, whichever thread asks. */
+/* One session an origin and agent, counted, sixteen at most, whichever thread asks. */
 static void
 test_sessions(
 	struct gpu_share *share)
@@ -335,7 +335,7 @@ test_sessions(
 	struct webgl_session *first;
 	struct webgl_session *again;
 	struct webgl_session *other;
-	struct webgl_session *ninth;
+	struct webgl_session *extra;
 	struct webgl_session *stranger;
 	struct gpu_session_place places[GPU_SESSIONS];
 	struct opened opened;
@@ -393,7 +393,7 @@ test_sessions(
 		webgl_context_destroy(made.context);
 	}
 
-	/* Eight are open at once, the ninth is refused, and closing one makes room. */
+	/* Sixteen are open at once, the seventeenth is refused, and closing one makes room. */
 	opens = 0U;
 	for (index = 0U; index < WEBGL_SESSIONS; index++) {
 		snprintf(origin, sizeof(origin), "https://%u.example", index);
@@ -401,13 +401,13 @@ test_sessions(
 		if (error == 0)
 			opens++;
 	}
-	check(opens == WEBGL_SESSIONS, "eight sessions open");
-	error = webgl_session_open(share, share, "https://ninth.example", &ninth);
-	check(error == EBUSY && ninth == NULL, "the ninth session is EBUSY");
+	check(opens == WEBGL_SESSIONS && opens == 16U, "sixteen sessions open");
+	error = webgl_session_open(share, share, "https://extra.example", &extra);
+	check(error == EBUSY && extra == NULL, "the seventeenth session is EBUSY");
 	webgl_session_close(sessions[3]);
-	error = webgl_session_open(share, share, "https://ninth.example", &ninth);
+	error = webgl_session_open(share, share, "https://extra.example", &extra);
 	check(error == 0, "a closed one makes room");
-	sessions[3] = ninth;
+	sessions[3] = extra;
 	for (index = 0U; index < WEBGL_SESSIONS; index++)
 		webgl_session_close(sessions[index]);
 

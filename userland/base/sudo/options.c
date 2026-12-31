@@ -91,6 +91,8 @@ options_parse(
 		/* -h and -V end the reading where they stand, and nothing after them is looked at. */
 		if (options->help || options->version)
 			return 0;
+
+		/* The next word. */
 		index++;
 	}
 
@@ -309,7 +311,11 @@ options_check(
 	/* -K removes every memory and does nothing else; -v only asks. */
 	if (options->remove_all) {
 		result = options_check_alone(options, error);
-		return result;
+		if (result != 0)
+			return result;
+
+		/* Succeeded: -K stands alone. */
+		return 0;
 	}
 
 	/* The line -S reads is a password, never a key's PIN, which only the terminal gives. */
@@ -317,9 +323,15 @@ options_check(
 		options_conflict("--passkey", "-S", error);
 		return EINVAL;
 	}
+
+	/* -v asks and runs nothing. */
 	if (options->validate) {
 		result = options_check_validate(options, error);
-		return result;
+		if (result != 0)
+			return result;
+
+		/* Succeeded: -v only asks. */
+		return 0;
 	}
 
 	/* One command cannot be given to a shell and to a login shell. */

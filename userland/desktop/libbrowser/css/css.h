@@ -159,8 +159,6 @@ struct css_filter {
 /* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child). */
 #define CSS_VT_FIRST 1
 #define CSS_VT_LAST 2
-/* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
-#define CSS_VT_TRANSLATE_PENDING (-12345.5f)
 
 /*
  * The units a length can have after the cascade: pixels, a percentage of
@@ -2231,6 +2229,20 @@ struct css_timeline_state {
 	int horizontal;
 	double origin;
 	double range;
+	/*
+	 * Of a view timeline (view nonzero): the scroll, counted from the start of the writing direction, at which the
+	 * subject's start edge (E0) and end edge (E1) reach the end of what is seen, and its start (X0) and end (X1) edges
+	 * the start of it; the length of the scrollport, and how far the scroller scrolls in all (CSS pixels).
+	 */
+	int view;
+	double edge[4];
+	double port;
+	double scroll_length;
+	/* The device pixels of the layout for each CSS pixel. */
+	double zoom;
+	/* The edges of animation-range the clock's animation asks for (normal where it asks for none). */
+	struct css_range_edge start;
+	struct css_range_edge end;
 	/* The layout they were measured on (0: none yet). */
 	uint32_t laid_serial;
 	/* Whether there is a sample, whether it was active, and it (0 to 100). */
@@ -2278,6 +2290,13 @@ struct css_timeline_text {
 
 /* Whether the scroll timeline properties are known (BROWSER_SCROLL_TIMELINE=on, read once). */
 int css_timelines_enabled(void);
+/*
+ * The part of a timeline that a range name covers, as the scroll from the start of the writing direction (CSS pixels;
+ * returns 0 when the timeline has no extent), and where an edge of animation-range is on the timeline in percent (end
+ * nonzero for animation-range-end, whose normal is the timeline's end).
+ */
+int css_timeline_range(const struct css_timeline_state *state, int name, double *from, double *to);
+double css_timeline_edge(const struct css_timeline_state *state, const struct css_range_edge *edge, int end);
 /*
  * Write one entry of the timeline values as computed and declared values show it: an entry of animation-timeline
  * (kind, scroller, axis, name, and view()'s insets as texts), an entry of a range edge (start nonzero for the start),
@@ -2398,10 +2417,14 @@ enum css_table_layout {
 #define CSS_OWN_ROTATE 2
 #define CSS_OWN_SCALE 4
 
-/* The bits of color-scheme (css_style.color_scheme): the schemes the element supports, and only (which keeps a browser from forcing another). */
+/*
+ * The bits of color-scheme (css_style.color_scheme): the schemes the element supports, only (which keeps a browser from forcing
+ * another), and that dark is written before light (the computed value keeps the order).
+ */
 #define CSS_COLOR_SCHEME_LIGHT 1
 #define CSS_COLOR_SCHEME_DARK 2
 #define CSS_COLOR_SCHEME_ONLY 4
+#define CSS_COLOR_SCHEME_DARK_FIRST 8
 
 /* The bytes of a style's bits of the properties an !important declaration sets (css_style.animation_held). */
 #define CSS_STYLE_HELD_BYTES 56
@@ -3992,6 +4015,11 @@ uint64_t css_engine_svg_epoch(const struct css_engine *engine);
 /* A value of the engine and its settings: it moves when the engine forgets every style, and no two engines give the same. */
 uint64_t css_engine_serial(const struct css_engine *engine);
 void css_engine_set_view_transition(struct css_engine *engine, int active, const struct vm_string *const *types, int count);
+/*
+ * The user agent's rules for the pseudo-elements of the view transition that is shown, as text (length 0: none), read again only when
+ * it changes.  They apply to those pseudo-elements alone (and their @keyframes are found), so no element's style is computed again.
+ */
+int css_engine_set_transition_rules(struct css_engine *engine, const uint16_t *units, size_t length);
 
 /* The properties the table moves (css_motion_channel names them); css_motions_animation_apply's sets have a bit for each. */
 enum css_motion_kind {
@@ -4090,8 +4118,6 @@ void css_motions_forget_transition(struct css_motions *motions, const struct dom
  * tree out again at every frame, so their marks would only lay the whole page out again.
  */
 void css_motions_transition_framed(struct css_motions *motions);
-/* The time the first animation of an element's pseudo-element has run, in seconds; 0 (seconds untouched) when it has no clock. */
-int css_motions_pseudo_elapsed(const struct css_motions *motions, const struct dom_element *element, int pseudo, float *seconds);
 /* Forgets the elements of a subtree that went out of the document (the node and its descendants, shadow trees included). */
 void css_motions_drop_tree(struct css_motions *motions, const struct dom_node *node);
 /*
@@ -4188,7 +4214,7 @@ struct css_motion_listed {
  */
 unsigned css_motions_timelines(const struct css_motions *motions);
 void css_motions_watch_timelines(struct css_motions *motions, void (*changed)(void *context, unsigned count), void *context);
-void css_motions_animation_timeline(struct css_motions *motions, struct dom_element *element, int pseudo, int index, const struct css_timeline_use *use);
+void css_motions_animation_timeline(struct css_motions *motions, struct dom_element *element, int pseudo, int index, const struct css_timeline_use *use, const struct css_range_edge *start, const struct css_range_edge *end);
 void css_motions_timelines_sample(struct css_motions *motions, int phase, css_timeline_measure_fn measure, void *context, uint32_t layout_serial, int *relayout);
 /* Lists the CSS transitions and animations the table runs under root (or all when root is NULL), in composite order, appending to out. */
 int css_motions_list(const struct css_motions *motions, const struct dom_node *root, struct wb_vector *out);
@@ -4533,8 +4559,6 @@ void css_engine_target_marked(struct css_engine *engine, int marked);
 /* The mix-blend-mode keywords after normal and plus-lighter, in the order of the style's mix_blend_mode numbers from 2. */
 extern const char *const css_blend_names[];
 int css_engine_apply_text(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const char *text);
-/* The time the first animation of a view transition's pseudo-element has run (css_motions_pseudo_elapsed, of the engine's motions). */
-int css_engine_pseudo_elapsed(const struct css_engine *engine, const struct dom_element *element, int pseudo, float *seconds);
 /*
  * The style of a view transition's pseudo-element of an element (of a name and its classes, with the places it has among its siblings).
  * serial is the name's number (0 for ::view-transition); its animations run by the motions' clocks, but with -1 (the tree is not shown,

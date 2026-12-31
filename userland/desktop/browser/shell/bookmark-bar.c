@@ -53,8 +53,7 @@ static void bar_layout(struct shell_bar *bar);
 static int bar_units(const struct shell_bar *bar, int pixels);
 static int bar_item_place(const struct shell_bar *bar, int item, int *width);
 static void bar_draw_item(struct shell_bar *bar, struct kl_canvas *canvas, const struct bookmark *item, int place, int width, int lit);
-static void bar_menu_level(struct shell_bar_menu *menu, const struct bookmark_list *list, uint32_t folder, uint32_t parent, unsigned depth,
-    unsigned skip);
+static void bar_menu_level(struct shell_bar_menu *menu, const struct bookmark_list *list, uint32_t folder, uint32_t parent, unsigned depth, unsigned skip);
 static struct kl_menu_entry *bar_menu_row(struct shell_bar_menu *menu, uint32_t parent, unsigned type, const char *label, uint32_t action);
 static void bar_menu_label(char *out, const char *label);
 
@@ -165,6 +164,7 @@ shell_bar_hit(
 	int place;
 	int width;
 	int item;
+	int units;
 
 	/* A point off the bar is on nothing. */
 	if (x < 0 || y < 0 || (uint32_t)x >= bar->width || (uint32_t)y >= bar->height)
@@ -177,8 +177,11 @@ shell_bar_hit(
 		return -1;
 
 	/* The mark at the right end, when some items do not fit. */
-	if (bar->more && across >= bar_units(bar, (int)bar->width) - BAR_MORE_WIDTH)
-		return SHELL_BAR_MORE;
+	if (bar->more) {
+		units = bar_units(bar, (int)bar->width);
+		if (across >= units - BAR_MORE_WIDTH)
+			return SHELL_BAR_MORE;
+	}
 
 	/* The item whose span holds the point. */
 	for (item = 0; item < (int)bar->fits; item++) {
@@ -290,6 +293,8 @@ shell_bar_item(
 		at = bar_next(bar->bookmarks, &from);
 		if (at < 0)
 			return NULL;
+
+		/* Takes the item of that place. */
 		if (index == item)
 			return &bar->bookmarks->items[at];
 	}
@@ -394,6 +399,8 @@ shell_bar_draw(
 		item = shell_bar_item(bar, index);
 		if (item == NULL)
 			break;
+
+		/* Draws the item at its place. */
 		place = bar_item_place(bar, index, &width);
 		lit = index == bar->hover || index == bar->pressed;
 		bar_draw_item(bar, &canvas, item, place, width, lit);
@@ -540,6 +547,8 @@ bar_layout(
 	bar->more = 0;
 	if (bar->bookmarks == NULL || bar->width == 0U)
 		return;
+
+	/* The room in the bar's own units. */
 	units = bar_units(bar, (int)bar->width);
 
 	/* The items that fit in the whole width, and those that fit beside the mark. */
@@ -552,6 +561,8 @@ bar_layout(
 		at = bar_next(bar->bookmarks, &from);
 		if (at < 0)
 			break;
+
+		/* Takes the item's width. */
 		item = &bar->bookmarks->items[at];
 		width = bar_item_width(bar, item);
 
@@ -560,6 +571,8 @@ bar_layout(
 			bar->more = 1;
 			break;
 		}
+
+		/* Counts the item that fits. */
 		place += width;
 		fits++;
 
@@ -573,6 +586,8 @@ bar_layout(
 	/* With the mark, only what leaves it room. */
 	if (bar->more)
 		fits = narrow;
+
+	/* How many fit. */
 	bar->fits = (unsigned)fits;
 }
 
@@ -607,14 +622,20 @@ bar_item_place(
 	place = BAR_LEFT;
 	if (bar->bookmarks == NULL)
 		return place;
+
+	/* Walks the items, adding their widths. */
 	from = 0U;
 	for (index = 0; ; index++) {
 		at = bar_next(bar->bookmarks, &from);
 		if (at < 0)
 			return place;
+
+		/* The item's width. */
 		*width = bar_item_width(bar, &bar->bookmarks->items[at]);
 		if (index == item)
 			return place;
+
+		/* Goes to the place after it. */
 		place += *width;
 	}
 }
@@ -644,6 +665,8 @@ bar_draw_item(
 	/* The title. */
 	if (bar->text == NULL)
 		return;
+
+	/* The title, cut to the item's width. */
 	title = bar_title(item);
 	kl_text_metrics(bar->text, BAR_TEXT_PX, &line);
 	(void)kl_text_draw_fit(bar->text, canvas, place + BAR_PADDING, (BAR_HEIGHT - line.height) / 2 + line.ascent, title,
@@ -696,6 +719,8 @@ bar_menu_level(
 		if (item->url != NULL) {
 			if (item->id >= SHELL_BAR_ACTION)
 				continue;
+
+			/* A page is a row that opens it. */
 			(void)bar_menu_row(menu, parent, KL_MENU_ITEM_NORMAL, bar_title(item), SHELL_BAR_ACTION + item->id);
 			listed++;
 			continue;

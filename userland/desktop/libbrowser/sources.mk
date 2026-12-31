@@ -506,6 +506,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/indexed-database.c \
 	$(LIBBROWSER_DIR)/storage/indexed-transaction.c \
 	$(LIBBROWSER_DIR)/storage/indexed-commit.c \
+	$(LIBBROWSER_DIR)/storage/indexed-checkpoint.c \
 	$(LIBBROWSER_DIR)/storage/indexed-catalogue.c \
 	$(LIBBROWSER_DIR)/storage/indexed-manifest.c \
 	$(LIBBROWSER_DIR)/storage/indexed-log.c \
@@ -732,6 +733,7 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/webgl/present.c \
 	$(LIBBROWSER_DIR)/webgl/program.c \
 	$(LIBBROWSER_DIR)/webgl/uniform.c \
+	$(LIBBROWSER_DIR)/webgl/vertex-array.c \
 	$(LIBBROWSER_DIR)/webgl/draw.c \
 	$(LIBBROWSER_DIR)/webgl/texture.c \
 	$(LIBBROWSER_DIR)/webgl/texture-pixels.c \
@@ -739,6 +741,7 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/webgl/renderbuffer.c \
 	$(LIBBROWSER_DIR)/webgl/read.c \
 	$(LIBBROWSER_DIR)/webgl/samplers.c \
+	$(LIBBROWSER_DIR)/webgl/memory.c \
 	$(LIBBROWSER_DIR)/bind/webgl.c \
 	$(LIBBROWSER_DIR)/bind/webgl-call.c \
 	$(LIBBROWSER_DIR)/bind/webgl-object.c \

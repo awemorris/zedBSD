@@ -1160,7 +1160,7 @@ msg	Tap with three fingers	3 本指でタップ
 # userland/desktop/settings/page-input.c:156
 msg	Wiseview, the desktop	Wiseview（デスクトップ一覧）
 # userland/desktop/settings/page-input.c:156
-msg	Two fingers in from an edge	端から 2 本指でスワイプ
+msg	Two fingers in from an edge; at the top, hold first	端から 2 本指でスワイプ（上端では少し止めてから）
 # userland/desktop/settings/page-input.c:184
 msg	Key Repeat	キーリピート
 # userland/desktop/settings/page-input.c:195

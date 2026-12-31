@@ -873,8 +873,11 @@
         }
         cs = a._cssTarget ? REFLECT_APPLY(nativeGetComputedStyle, g, [a._cssTarget, a._cssPseudo || undefined]) : null;
         rule = findKeyframes(a._cssName, cs ? native.animationRoot(cs) : null);
-        if (!rule) return out;
         defaultEasing = cs ? nth(STYLE_VALUE(cs, 'animation-timing-function'), a._cssIndex) || 'ease' : 'ease';
+        // A user agent's animation of a view transition pseudo-element has keyframes that no sheet of the document holds.
+        if (!rule && a._cssPseudo !== null && STRING_INDEX_OF(a._cssPseudo, '::view-transition') === 0 && STRING_INDEX_OF(a._cssName, '-ua-') === 0)
+          return viewTransitionFrames(a, defaultEasing);
+        if (!rule) return out;
         for (i = 0; i < rule.cssRules.length; i++) {
           rr = rule.cssRules[i];
           style = rr.style;
@@ -895,6 +898,22 @@
         ARRAY_SORT(out, function (x, y) { return x.computedOffset - y.computedOffset; });
         return out;
       }
+    }
+    // The keyframes of a user agent's animation of a view transition pseudo-element, the declarations of each end on a line.
+    function viewTransitionFrames(a, easing) {
+      var text = native.viewTransitionKeyframes(a._cssTarget, a._cssName), ends, out = [], declarations, i, j, at, kf;
+      if (text === '') return out;
+      ends = String(text).split('\n');
+      for (i = 0; i < ends.length; i++) {
+        kf = { offset: i, easing: easing, composite: 'auto', computedOffset: i };
+        declarations = ends[i].split(';');
+        for (j = 0; j < declarations.length; j++) {
+          at = STRING_INDEX_OF(declarations[j], ':');
+          if (at > 0) kf[camelOf(declarations[j].slice(0, at).trim())] = declarations[j].slice(at + 1).trim();
+        }
+        out[out.length] = kf;
+      }
+      return out;
     }
     var cssSyncing = false;
     // Replaces a settled finished promise and re-registers the wrapper when an animation leaves finished.

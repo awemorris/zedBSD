@@ -356,9 +356,11 @@ geometry_pseudo_child(
 	if (first == NULL)
 		return NULL;
 
-	/* The children made for it. */
+	/* The children made for it, or the view transition tree's root box under the root element's. */
 	for (child = first->first_child; child != NULL; child = child->next) {
 		if (child->pseudo == pseudo && child->kind == LAYOUT_BLOCK)
+			return child;
+		if (child->vt_tree && pseudo == CSS_PSEUDO_ELEMENT_VT_ROOT && CSS_PSEUDO_KIND(child->vt_pseudo) == pseudo)
 			return child;
 	}
 
@@ -3924,6 +3926,12 @@ page_scroll_restore(
 	/* Nothing waits. */
 	if (!page->restore_pending)
 		return 0;
+
+	/* A document that asked to load at its top stays there. */
+	if (bind_window_loads_at_top(page->window)) {
+		page->restore_pending = 0;
+		return 0;
+	}
 
 	/* The document's scripts restore it themselves. */
 	manual = bind_window_history_manual(page->window);
