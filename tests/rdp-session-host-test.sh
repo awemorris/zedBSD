@@ -27,6 +27,7 @@ library="$(list userland/base/libcrypto/sources.mk LIBCRYPTO_SOURCES)
 $(list userland/base/libcrypto/sources.mk LIBCRYPTO_POSIX_SOURCES)
 $(list userland/base/libssl/sources.mk LIBSSL_SOURCES)"
 client="userland/desktop/rdp/rdp-client.c
+userland/desktop/rdp/rdp-audio.c
 userland/desktop/librdp/rdp-tls.c
 $(list userland/desktop/librdp/sources.mk LIBRDP_SOURCES)
 userland/desktop/libkeiland/platform/socket-posix.c
