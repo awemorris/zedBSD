@@ -1,0 +1,467 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The test bench of the IndexedDB engine's thread
+ * (tests/browser-indexed-engine-rig.h).
+ */
+
+#include "tests/browser-indexed-engine-rig.h"
+
+#include <browser/storage.h>
+
+#include <errno.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+static uint64_t rig_now(void *context);
+static int rig_random(void *context, void *bytes, size_t length);
+static int window_ring(void *context);
+static uint64_t real_ns(void);
+static void deadline_after(struct timespec *deadline, int seconds);
+
+/*
+ * Makes the store, the queue and the engine.
+ */
+int
+engine_rig_open(
+	struct engine_rig *rig,
+	int memory_only,
+	int real_clock)
+{
+	struct wb_idb_io_calls calls;
+	int error;
+
+	/* An empty bench whose numbers are always the same. */
+	memset(rig, 0, sizeof(*rig));
+	rig->now_ms = 1000000;
+	rig->random = UINT64_C(0x9e3779b97f4a7c15);
+	rig->owner = pthread_self();
+	pthread_mutex_init(&rig->lock, NULL);
+	pthread_cond_init(&rig->changed, NULL);
+
+	/* The records and the queue. */
+	if (memory_only == 0) {
+		error = wb_crash_store_create(&rig->store);
+		if (error != 0)
+			return error;
+		error = wb_storage_queue_open(wb_crash_store_calls(), rig->store, &rig->queue);
+		if (error != 0)
+			return error;
+	}
+
+	/* The engine over them, with the bench's numbers and maybe its clock. */
+	memset(&calls, 0, sizeof(calls));
+	calls.context = rig;
+	calls.random = rig_random;
+	if (real_clock == 0)
+		calls.now_ms = rig_now;
+	error = wb_idb_engine_open(rig->queue, &calls, &rig->engine);
+
+	/* Reports what the engine said. */
+	return error;
+}
+
+/*
+ * Closes the engine, then the queue, and destroys the store.
+ */
+void
+engine_rig_close(
+	struct engine_rig *rig)
+{
+	/* The engine first: the queue must outlive it. */
+	wb_idb_engine_close(rig->engine);
+	rig->engine = NULL;
+	wb_storage_queue_close(rig->queue);
+	rig->queue = NULL;
+	wb_crash_store_destroy(rig->store);
+	rig->store = NULL;
+	pthread_cond_destroy(&rig->changed);
+	pthread_mutex_destroy(&rig->lock);
+}
+
+/*
+ * Holds or releases the other threads at the clock.
+ */
+void
+engine_rig_gate(
+	struct engine_rig *rig,
+	int gated)
+{
+	pthread_mutex_lock(&rig->lock);
+
+	rig->gated = gated;
+	pthread_cond_broadcast(&rig->changed);
+
+	pthread_mutex_unlock(&rig->lock);
+}
+
+/*
+ * Waits until a thread is held at the gate.
+ */
+int
+engine_rig_wait_held(
+	struct engine_rig *rig)
+{
+	struct timespec deadline;
+	int status;
+	int held;
+
+	deadline_after(&deadline, ENGINE_RIG_WAIT_SECONDS);
+
+	pthread_mutex_lock(&rig->lock);
+
+	status = 0;
+	while (rig->held == 0 && status == 0)
+		status = pthread_cond_timedwait(&rig->changed, &rig->lock, &deadline);
+	held = rig->held;
+
+	pthread_mutex_unlock(&rig->lock);
+
+	/* Succeeded: whether one is there. */
+	return held;
+}
+
+/*
+ * Gives how often other threads read the clock.
+ */
+unsigned long
+engine_rig_clock_reads(
+	struct engine_rig *rig)
+{
+	unsigned long reads;
+
+	pthread_mutex_lock(&rig->lock);
+
+	reads = rig->clock_reads;
+
+	pthread_mutex_unlock(&rig->lock);
+
+	/* Succeeded: the count so far. */
+	return reads;
+}
+
+/*
+ * Makes a window with a client.
+ */
+int
+engine_window_open(
+	struct engine_rig *rig,
+	struct engine_window *window,
+	const char *key,
+	int memory)
+{
+	int error;
+
+	/* The window's own lock and condition. */
+	memset(window, 0, sizeof(*window));
+	pthread_mutex_init(&window->lock, NULL);
+	pthread_cond_init(&window->rung, NULL);
+
+	/* The client. */
+	error = wb_idb_client_open(rig->engine, (const unsigned char *)key, strlen(key), memory, window_ring, window, &window->client);
+
+	/* Reports what the engine said. */
+	return error;
+}
+
+/*
+ * Leaves.
+ */
+void
+engine_window_leave(
+	struct engine_window *window)
+{
+	wb_idb_client_leave(window->client);
+	window->client = NULL;
+
+	/* From here on a ring is late. */
+	pthread_mutex_lock(&window->lock);
+
+	window->left = 1;
+
+	pthread_mutex_unlock(&window->lock);
+}
+
+/*
+ * Destroys what a window holds.
+ */
+void
+engine_window_destroy(
+	struct engine_window *window)
+{
+	pthread_cond_destroy(&window->rung);
+	pthread_mutex_destroy(&window->lock);
+}
+
+/*
+ * Sends a request of a kind.
+ */
+int
+engine_window_send(
+	struct engine_window *window,
+	int kind,
+	uint64_t number)
+{
+	struct wb_idb_request *request;
+	int error;
+
+	/* The request. */
+	request = wb_idb_request_new(kind);
+	if (request == NULL)
+		return ENOMEM;
+	request->number = number;
+	request->connection = 1;
+	request->transaction = 1;
+
+	/* Sent, or freed again. */
+	error = wb_idb_client_send(window->client, request);
+	if (error != 0)
+		wb_idb_request_free(request);
+
+	/* Reports what send said. */
+	return error;
+}
+
+/*
+ * Takes the next answer, waiting for a ring.
+ */
+struct wb_idb_answer *
+engine_window_next(
+	struct engine_window *window)
+{
+	struct wb_idb_answer *answer;
+	struct timespec deadline;
+	unsigned long seen;
+	int status;
+
+	deadline_after(&deadline, ENGINE_RIG_WAIT_SECONDS);
+
+	/* Takes; when there is nothing, the next ring comes after this take. */
+	for (;;) {
+		seen = engine_window_rings(window);
+		answer = wb_idb_client_take(window->client);
+		if (answer != NULL)
+			return answer;
+
+		/* A ring that came between the count and the take is not waited for again. */
+		pthread_mutex_lock(&window->lock);
+
+		status = 0;
+		while (window->rings == seen && status == 0)
+			status = pthread_cond_timedwait(&window->rung, &window->lock, &deadline);
+
+		pthread_mutex_unlock(&window->lock);
+
+		if (status != 0)
+			return NULL;
+	}
+}
+
+/*
+ * Takes the next answer and checks it.
+ */
+int
+engine_window_expect(
+	struct engine_window *window,
+	int kind,
+	uint64_t number,
+	int failure)
+{
+	struct wb_idb_answer *answer;
+	int same;
+
+	/* The next one. */
+	answer = engine_window_next(window);
+	if (answer == NULL)
+		return 0;
+
+	/* Of this kind, for this request, with this failure. */
+	same = 0;
+	if (answer->kind == kind && answer->number == number && answer->failure == failure)
+		same = 1;
+	wb_idb_answer_free(answer);
+
+	/* Succeeded: whether it is that one. */
+	return same;
+}
+
+/*
+ * Waits until what was sent before is handled.
+ */
+int
+engine_window_barrier(
+	struct engine_window *window,
+	uint64_t number)
+{
+	int error;
+	int same;
+
+	error = engine_window_send(window, WB_IDB_REQUEST_GET, number);
+	if (error != 0)
+		return 0;
+	same = engine_window_expect(window, WB_IDB_ANSWER_RESULT, number, WB_IDB_FAILURE_UNKNOWN);
+
+	/* Succeeded: whether the answer came. */
+	return same;
+}
+
+/*
+ * Waits for a number of rings.
+ */
+int
+engine_window_wait_rings(
+	struct engine_window *window,
+	unsigned long count)
+{
+	struct timespec deadline;
+	unsigned long rings;
+	int status;
+
+	deadline_after(&deadline, ENGINE_RIG_WAIT_SECONDS);
+
+	pthread_mutex_lock(&window->lock);
+
+	status = 0;
+	while (window->rings < count && status == 0)
+		status = pthread_cond_timedwait(&window->rung, &window->lock, &deadline);
+	rings = window->rings;
+
+	pthread_mutex_unlock(&window->lock);
+
+	/* Succeeded: whether there were as many. */
+	return rings >= count;
+}
+
+/*
+ * Gives the number of rings.
+ */
+unsigned long
+engine_window_rings(
+	struct engine_window *window)
+{
+	unsigned long rings;
+
+	pthread_mutex_lock(&window->lock);
+
+	rings = window->rings;
+
+	pthread_mutex_unlock(&window->lock);
+
+	/* Succeeded: the count so far. */
+	return rings;
+}
+
+/* The bench's clock; a thread other than the owner is counted, and held while the gate is closed. */
+static uint64_t
+rig_now(
+	void *context)
+{
+	struct engine_rig *rig;
+	uint64_t now;
+	int own;
+
+	rig = context;
+
+	pthread_mutex_lock(&rig->lock);
+
+	own = pthread_equal(pthread_self(), rig->owner);
+	if (own == 0) {
+		rig->clock_reads++;
+		while (rig->gated != 0) {
+			rig->held = 1;
+			pthread_cond_broadcast(&rig->changed);
+			pthread_cond_wait(&rig->changed, &rig->lock);
+		}
+		rig->held = 0;
+	}
+	now = rig->now_ms;
+
+	pthread_mutex_unlock(&rig->lock);
+
+	/* Succeeded: the time the test set. */
+	return now;
+}
+
+/* The bench's random numbers, the same every run. */
+static int
+rig_random(
+	void *context,
+	void *bytes,
+	size_t length)
+{
+	struct engine_rig *rig;
+	unsigned char *out;
+	size_t i;
+
+	rig = context;
+	out = bytes;
+
+	pthread_mutex_lock(&rig->lock);
+
+	for (i = 0; i < length; i++) {
+		rig->random = rig->random * UINT64_C(6364136223846793005) + 1U;
+		out[i] = (unsigned char)(rig->random >> 56);
+	}
+
+	pthread_mutex_unlock(&rig->lock);
+
+	/* Succeeded: the bytes are filled. */
+	return 0;
+}
+
+/* The ring of a window: counts, notes the time and fails as often as told. */
+static int
+window_ring(
+	void *context)
+{
+	struct engine_window *window;
+	int result;
+
+	window = context;
+
+	pthread_mutex_lock(&window->lock);
+
+	if (window->rings < ENGINE_WINDOW_TIMES)
+		window->ring_ns[window->rings] = real_ns();
+	window->rings++;
+	if (window->left != 0)
+		window->late++;
+	result = 0;
+	if (window->fail != 0) {
+		window->fail--;
+		result = ENOMEM;
+	}
+	pthread_cond_broadcast(&window->rung);
+
+	pthread_mutex_unlock(&window->lock);
+
+	/* Succeeded: whether the ring went through. */
+	return result;
+}
+
+/* The system's monotonic clock in ns. */
+static uint64_t
+real_ns(void)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (uint64_t)now.tv_sec * UINT64_C(1000000000) + (uint64_t)now.tv_nsec;
+}
+
+/* The wall-clock time a timed wait gives up at. */
+static void
+deadline_after(
+	struct timespec *deadline,
+	int seconds)
+{
+	clock_gettime(CLOCK_REALTIME, deadline);
+	deadline->tv_sec += seconds;
+}

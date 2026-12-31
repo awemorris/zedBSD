@@ -1496,9 +1496,14 @@ struct css_try_rule {
 	int layer;
 };
 
-/* One keyframe of an @keyframes rule: its offset (0 to 1) and its declarations. */
+/*
+ * One keyframe of an @keyframes rule: its offset (0 to 1) and its declarations.  With a range name (an enum
+ * css_range_name; CSS_RANGE_NORMAL, 0, without one) the offset is a fraction of that part of a view timeline, which the
+ * cascade turns into an offset of the animation's range (and it may then be below 0 or past 1).
+ */
 struct css_keyframe {
 	float offset;
+	unsigned char range;
 	struct css_declaration *declarations;
 	size_t declaration_count;
 };
@@ -1509,6 +1514,8 @@ struct css_keyframes_rule {
 	struct css_keyframe *frames;
 	size_t frame_count;
 	const struct css_media *media;
+	/* Whether a keyframe has a range name. */
+	int ranged;
 };
 
 /* The kinds of value the syntax of a registered custom property takes (an @property rule's syntax descriptor). */
@@ -1748,6 +1755,8 @@ struct css_sheet {
 	int origin;
 	/* Whether it is a sheet of a document in quirks mode: its declarations take lengths without a unit and colors without a #. */
 	int quirks;
+	/* Whether it holds the keyframes of a script's animation, whose offsets may be any percentage (css_sheet_create_script). */
+	int script;
 	/*
 	 * The identifiers of the sheet that may name a data-*, aria-*, role or
 	 * tabindex attribute (in an attribute selector or attr()), copies of

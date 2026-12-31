@@ -403,6 +403,7 @@ static int prelude_css_animation_control(struct vm_realm *realm, vm_value this_v
 static int prelude_css_animation_query(struct vm_realm *realm, const vm_value *args, unsigned count, struct css_motion_listed *item);
 static int prelude_css_timeline(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animation_timing(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_css_keyframe_offset(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animation_range(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_range_write(const vm_value *args, uint32_t serial, int end, vm_value text, vm_value *result);
 static int prelude_timeline_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -12702,6 +12703,50 @@ prelude_css_animation_timing(
 }
 
 /*
+ * cssKeyframeOffset(element, serial, range, percent): the offset, among a CSS animation's keyframes, of the point that
+ * percentage into a range of its timeline (below 0 and above 1 too), or null while the timeline is inactive, the
+ * animation's range has no length or the animation runs along the document's timeline (or is gone).  range is the range
+ * name's number.
+ */
+static int
+prelude_css_keyframe_offset(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct css_motion_listed item;
+	double offset;
+	double percent;
+	uint32_t range;
+	int status;
+	int found;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	if (count < 4U)
+		return 0;
+	status = vm_to_uint32(realm, args[2], &range);
+	if (status != 0)
+		return status;
+	status = vm_to_number(realm, args[3], &percent);
+	if (status != 0)
+		return status;
+	if (range < (uint32_t)CSS_RANGE_COVER || range > (uint32_t)CSS_RANGE_SCROLL)
+		return 0;
+
+	/* Only a sampled and active timeline gives its ranges places. */
+	found = prelude_css_animation_query(realm, args, count, &item);
+	if (!found || item.sample == NULL)
+		return 0;
+	found = css_timeline_keyframe_offset(item.sample, (int)range, (float)(percent / 100.0), &offset);
+	if (found)
+		*result = vm_value_number(offset);
+	return 0;
+}
+
+/*
  * cssAnimationRange(element, serial, end, text): an edge (end true: the end) of
  * a CSS animation's range.  Without a text, "normal" or [range name's number,
  * offset, "percent" | "px" | "calc"] ("calc": the percentage, then the pixels
@@ -18314,6 +18359,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "cssTimeline", 2, prelude_css_timeline, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "cssTimeline", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "cssKeyframeOffset", 4, prelude_css_keyframe_offset, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cssKeyframeOffset", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "cssAnimationTiming", 2, prelude_css_animation_timing, NULL, &function);
 	if (status == 0)
