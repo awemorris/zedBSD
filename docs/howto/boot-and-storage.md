@@ -3,12 +3,13 @@
 Status: how-to; boot and root modes on x86, and installing amd64 UEFI PCs
 with the graphical installer.
 
-Start with the [build guide](build-from-source.md) and select a BIOS-capable
-amd64 image for the following disposable QEMU example. Commands run in the
-repository root on the host:
+Start with the [build guide](build-from-source.md): install the toolchain and
+accept the firmware licenses. The following disposable QEMU example builds a
+BIOS amd64 image with a console login. Commands run in the repository root on
+the host:
 
 ```sh
-make -j16 PLATFORM=x86_64 CONFIGMK=<configuration> disk
+make -j8 PLATFORM=x86_64 VARIANT=bios CONFIG_GRAPHICAL_LOGIN=n disk
 cp build/x86_64/hdd-image.img /tmp/zedbsd-trial.img
 qemu-system-x86_64 -machine pc -m 512 -smp 4 \
   -drive file=/tmp/zedbsd-trial.img,format=raw,if=ide -boot c
@@ -18,9 +19,10 @@ Use an unused destination name if that temporary file already contains work.
 The copy receives guest writes; the built image remains the reference. The
 expected observation is loader/kernel progress followed by init and `login:`.
 This IDE example verifies boot/root operation, not USB or NVMe transport.
-UEFI-only images require OVMF and a disposable writable variables file; the
-build guide links the maintained Variant runner. PC-98 requires the `pc9821`
-QEMU fork and its own image, not this PC machine command.
+The default amd64 image boots by UEFI only; QEMU then needs the OVMF firmware
+and a disposable writable copy of its variables file. PC-98 requires the
+`pc9821` QEMU fork and its own image (`PLATFORM=pc9821`), not this PC machine
+command.
 
 ## What the loader selects
 

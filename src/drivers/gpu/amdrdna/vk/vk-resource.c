@@ -11,7 +11,8 @@
  * format the buffer descriptors fetch (amdrdna_vk_texel_format()).
  *
  * An image is 2D of one or more layers, or 3D, of one sample, laid out
- * pitch linear: each level's rows are its width's bytes rounded up to
+ * pitch linear: each level is stored with its sides halved per level and
+ * rounded up, its rows its stored width's bytes rounded up to
  * AMDRDNA_VK_PITCH_ALIGN, and each slice (a layer, or a 3D image's depth
  * slice) holds every level, one slice after the other, as GFX10's linear
  * surfaces lie (only a colour image, or one of one or two bytes a texel,
@@ -137,6 +138,7 @@ static uint32_t resource_log2(uint32_t value);
 static uint32_t resource_pitch(uint32_t width, uint32_t texel_bytes);
 static uint32_t resource_luma_rows(const struct amdrdna_vk_image *image);
 static uint32_t resource_level_side(uint32_t side, uint32_t level);
+static uint32_t resource_level_stored(uint32_t side, uint32_t level);
 static int resource_layout(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int resource_create_view(struct amdrdna_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int resource_view_format(const struct amdrdna_vk_image *image, const VkImageViewCreateInfo *info);
@@ -423,16 +425,19 @@ amdrdna_vk_image_moved(
 /*
  * Gives one level of a colour image as an image of its own: the level's
  * size and pitch, its offset in the memory, one level.  The levels lie in
- * GFX10's linear mip chain: the smallest first, each level's rows its
- * width's bytes rounded up to 256, its rows not padded.  Returns 0, or
- * EINVAL for a level the image does not have or a depth image.
+ * GFX10's linear mip chain: the smallest first, each level's stored sides
+ * halved per level and rounded up, its row's bytes rounded up to 256, its
+ * rows not padded.  The level's picture keeps its sides halved and rounded
+ * down.  Returns 0, or EINVAL for a level the image does not have or a
+ * depth image.
  *
  * Procedure referenced: Mesa 25.0.7
  * src/amd/addrlib/src/gfx10/gfx10addrlib.cpp
  * (Gfx10Lib::HwlComputeSurfaceInfoLinear: the levels from the last to the
  * first, each at the sum of the ones before, its pitch the width aligned
- * to 256 bytes) and src/amd/addrlib/src/core/addrlib2.h (GetMipSize: a
- * side halved per level, at least 1).
+ * to 256 bytes) and src/amd/addrlib/src/gfx10/gfx10addrlib.h
+ * (Gfx10Lib::GetMipSize: a side of a level shifted down, rounded up:
+ * ShiftCeil).
  */
 int
 amdrdna_vk_image_level(
@@ -444,6 +449,7 @@ amdrdna_vk_image_level(
 	uint32_t smaller;
 	uint32_t width;
 	uint32_t height;
+	uint32_t rows;
 
 	/* A level the linear colour image has (a two-plane image's are its planes; an image of samples has none linear). */
 	if (image->depth || image->planar || image->samples > 1U || level >= image->levels)
@@ -452,17 +458,19 @@ amdrdna_vk_image_level(
 	/* The levels smaller than it lie before it. */
 	offset = 0U;
 	for (smaller = image->levels - 1U; smaller > level; smaller--) {
-		width = resource_level_side(image->width, smaller);
-		height = resource_level_side(image->height, smaller);
+		width = resource_level_stored(image->width, smaller);
+		height = resource_level_stored(image->height, smaller);
 		offset += (uint64_t)resource_pitch(width, image->texel_bytes) * height;
 	}
 
-	/* The level: its size, its pitch, where it starts, one level. */
+	/* The level: its picture's size, its stored pitch and rows, where it starts, one level. */
 	*part = *image;
 	part->width = resource_level_side(image->width, level);
 	part->height = resource_level_side(image->height, level);
-	part->pitch = resource_pitch(part->width, image->texel_bytes);
-	part->bytes = (uint64_t)part->pitch * part->height;
+	width = resource_level_stored(image->width, level);
+	rows = resource_level_stored(image->height, level);
+	part->pitch = resource_pitch(width, image->texel_bytes);
+	part->bytes = (uint64_t)part->pitch * rows;
 	part->offset = image->offset + offset;
 	part->levels = 1U;
 	part->slices = 1U;
@@ -1229,6 +1237,25 @@ resource_level_side(
 }
 
 /*
+ * Reports the side the hardware stores a level at: the side halved per
+ * level and rounded up (the level's picture, the side Vulkan names, is
+ * rounded down).  A side of at least one pixel stores at least one.
+ */
+static uint32_t
+resource_level_stored(
+	uint32_t side,
+	uint32_t level)
+{
+	uint32_t stored;
+
+	/* Halved per level, a part of a pixel taking a whole one. */
+	stored = (side + (1U << level) - 1U) >> level;
+
+	/* Succeeded: the stored side. */
+	return stored;
+}
+
+/*
  * vkGetImageSubresourceLayout: [device][image][present]
  * [VkImageSubresource][present] -> [present][VkSubresourceLayout].  A level
  * of a colour image starts where the mip chain of its layer has it, with
@@ -1569,6 +1596,11 @@ resource_create_sampler(
 		sampler->unnormalized = info.unnormalizedCoordinates;
 		sampler->compare_enable = info.compareEnable;
 		sampler->compare_op = info.compareOp;
+		sampler->anisotropy_enable = info.anisotropyEnable;
+		kern_memcpy(&sampler->max_anisotropy, &info.maxAnisotropy, sizeof(sampler->max_anisotropy));
+		kern_memcpy(&sampler->min_lod, &info.minLod, sizeof(sampler->min_lod));
+		kern_memcpy(&sampler->max_lod, &info.maxLod, sizeof(sampler->max_lod));
+		kern_memcpy(&sampler->lod_bias, &info.mipLodBias, sizeof(sampler->lod_bias));
 	}
 
 	/* Publishes the sampler and answers. */

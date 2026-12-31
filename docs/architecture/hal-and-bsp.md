@@ -104,7 +104,7 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   copy that the kernel adds to the log once (`hal_get_arch_handoff("pcat.console-log")`).
   On the PC/AT, `hal_get_arch_handoff("uefi.runtime-status")` is a 64-bit word that says why the kernel has no UEFI runtime services, and is returned whether or not it has them: the loader's status in the low 32 bits, why the HAL dropped runtime services the loader had moved in bits 32 to 39, and the top bit set when the boot carried a runtime part at all. The kernel turns it into a sentence in its log.
   The early console draws as the loader's text screen looks: up to 80x34 cells of the Gallant 12x22 characters (at twice their size on a screen of 1920x1320 or more) in the middle of a white screen, or 8x16 characters where 80 columns of Gallant do not fit, and 80x25 in VGA text memory without a framebuffer ([text-draw](../../src/drivers/generic/text-draw.h), shared with the kernel's console). Its grid (its cells, cursor, the place of the grid and the framebuffer it draws on) is handed over as `pcat.early-screen`, a record that keeps changing while the early console prints and is read through its sequence; the kernel's text console lays the same grid and goes on from it without clearing the screen. A fatal report before the handover paints the whole screen once before it prints.
-  On a UEFI boot the early console takes the loader's text screen over when the loader's bootstrap block holds its record at offset 0xa200 (`struct zbl6_text_screen` in [amd64-handoff.h](../../bootloader/include/amd64-handoff.h): the grid, the cursor, the framebuffer and the characters, with a checksum). The HAL copies it before it switches page tables and uses it only when every field and character matches the framebuffer and the grid it would draw ([handoff validation](../../src/hal/x86_64/bsp-pcat/handoff-validation.c)): it then keeps the loader's pixels, painting over only the progress marks at the top right, and goes on from the loader's cursor. A loader that writes no record leaves the place zero; with no record, or one that does not match, the screen is painted white and the console starts at the top. The record never stops the boot, and it changes no handoff version, size or flag.
+  On a UEFI boot the early console takes the loader's text screen over when the loader's bootstrap block holds its record at offset 0xa200 (`struct zbl6_text_screen` in [amd64-handoff.h](../../bootloader/include/amd64-handoff.h): the grid, the cursor, the framebuffer and the characters, with a checksum). The HAL copies it before it switches page tables and uses it only when every field and character matches the framebuffer and the grid it would draw ([handoff validation](../../src/hal/x86_64/bsp-pcat/handoff-validation.c)): it then keeps the loader's pixels, painting over only the progress marks at the top right, and goes on from the loader's cursor. The UEFI loader writes it when it keeps its text screen for the kernel ([its boot screen](../../bootloader/uefi/README.md)). A loader that writes no record leaves the place zero; with no record, or one that does not match, the screen is painted white and the console starts at the top. The record never stops the boot, and it changes no handoff version, size or flag.
 - **Boot messages**: the HAL's lines start with `hal: ` and read as short
   lower case English sentences, as the kernel's do (`hal: starting the HAL`,
   `hal: 32443 MiB of RAM is usable`, `hal: 16 CPUs started, timestamps agree
@@ -991,28 +991,40 @@ Create the directory `mk/platform-<board>/` containing the platform build rules:
 2. **`vmunix.mk`**:
    Configures compiler flags, include paths, and platform sources:
    ```makefile
-   ARCH_CFLAGS  += -mcpu=cortex-a72 -march=armv8-a
-   ARCH_LDFLAGS += -T mk/platform-myboard/vmunix.ld
+   include mk/kernel.mk
+
+   # Define KERN_CPPFLAGS and KERN_CFLAGS with := as in a similar platform,
+   # for example mk/platform-rpi4/vmunix.mk.
 
    # HAL sources
-   HAL_SRCS += src/hal/arm64/locore.S \
-               src/hal/arm64/cmain.c \
-               src/hal/arm64/space.c \
-               src/hal/arm64/task.c \
-               src/hal/arm64/bsp-myboard/cons.c
+   KERN_SOURCES += \
+       src/hal/arm64/cmain.c \
+       src/hal/arm64/space.c \
+       src/hal/arm64/task.c \
+       src/hal/arm64/bsp-myboard/cons.c
+   KERN_ASM += \
+       src/hal/arm64/locore.S
 
    # Platform unit
-   PLATFORM_SRCS += src/kern/platform/myboard.c
+   KERN_SOURCES += src/kern/platform/myboard.c
    ```
+
+   The same file holds the object list, the link rule that names
+   `mk/platform-<board>/vmunix.ld`, and the `vmunix-platform` target.
 3. **`vmunix.ld`**:
    Linker script specifying entry point (`hal_start` or `_start`), memory sections,
    and page alignment.
 4. **`bootloader.mk` & `image.mk`**:
-   Targets for creating the bootloader artifact (e.g. UEFI `.efi`, U-Boot `fitImage`,
-   or Raspberry Pi `kernel8.img`) and constructing the bootable disk image
-   (FAT boot partition + UFS root partition).
+   Targets for creating the boot files (e.g. the UEFI loader `BOOTX64.EFI`, or
+   the Raspberry Pi's `config.txt`, `cmdline.txt` and device tree) and
+   constructing the bootable disk image `hdd-image.img` (FAT boot partition +
+   UFS root partition).
 5. **`Makefile`**:
-   Standard target entrypoint including `defaults.mk`, `vmunix.mk`, and `image.mk`.
+   The entry point the top-level `Makefile` calls. It includes `mk/config.mk`,
+   `defaults.mk`, `$(ZEDBSD_CONFIGMK)`, the toolchain, one file for each stage
+   (`libc.mk`, `sysroot.mk`, `vmunix.mk`, `firmware.mk`, `bootloader.mk`,
+   `programs.mk`, `rootfs.mk`, `image.mk`) and `mk/tracking.mk`, in that order.
+   See the [build system guide](../../mk/README.md).
 
 ### Step 4: Verification Checklist
 

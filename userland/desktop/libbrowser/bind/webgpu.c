@@ -63,7 +63,6 @@ static void gpu_mode_read(void *argument);
 static struct gpu_record *gpu_record_new(struct gpu_window *held, const char *origin);
 static void gpu_window_use(struct gpu_window *held, struct gpu_record *record);
 static int gpu_record_open(struct gpu_record *record, struct bind_window *window);
-static void gpu_record_release_dead(struct gpu_record *record);
 static void gpu_record_close(struct gpu_record *record);
 static void gpu_record_process(struct gpu_record *record);
 static void gpu_record_deliver(struct gpu_record *record, struct webgpu_event *event);
@@ -476,6 +475,12 @@ bind_webgpu_release(
 		free(wait);
 		wait = next;
 	}
+	wait = held->rows.first;
+	while (wait != NULL) {
+		next = wait->next;
+		free(wait);
+		wait = next;
+	}
 
 	free(held);
 	window->webgpu = NULL;
@@ -496,7 +501,7 @@ bind_webgpu_trace(
 	if (held == NULL)
 		return;
 
-	/* Its GPU object, the prototype of the features, the tasks' function and its waits. */
+	/* Its GPU object, the prototype of the features, the tasks' function, its waits and its rows. */
 	vm_heap_visit_value(heap, &held->gpu);
 	vm_heap_visit_value(heap, &held->language_prototype);
 	vm_heap_visit_value(heap, &held->task);
@@ -642,6 +647,50 @@ gpu_record_explain(
 	bind_console(window, BIND_CONSOLE_WARN, line);
 }
 
+/*
+ * Lets go of the handles of a record whose bodies are gone.
+ */
+void
+gpu_record_release_dead(
+	struct gpu_record *record)
+{
+	struct webgpu_object *handle;
+	struct webgpu_object *next;
+	int error;
+
+	/* Taken off under the lock, as finalizers add to them. */
+	error = wb_static_mutex_lock(&webgpu_lock);
+	if (error != 0)
+		return;
+	handle = record->dead;
+	record->dead = NULL;
+	wb_static_mutex_unlock(&webgpu_lock);
+
+	/* Each released to the device's thread. */
+	while (handle != NULL) {
+		next = handle->orphan_next;
+		handle->orphan_next = NULL;
+		webgpu_client_release_object(record->client, handle);
+		handle = next;
+	}
+}
+
+/*
+ * Has the page's thread flush what a record's client holds that does not go by
+ * itself, once until the flush.
+ */
+void
+gpu_queued(
+	struct gpu_record *record)
+{
+	/* A record already queued has its wake coming. */
+	if (record->queued)
+		return;
+	record->queued = 1U;
+	if (record->wake != NULL)
+		record->wake(record->host);
+}
+
 /* Reads BROWSER_WEBGPU. */
 static void
 gpu_mode_read(
@@ -747,36 +796,11 @@ gpu_record_open(
 		return error;
 	record->run = run;
 	record->client = webgpu_run_client(run);
+	record->wake = window->host.thread_wake;
 	portable_atomic_store(&gpu_runs_opened, 1, PORTABLE_RELEASE);
 
 	/* Succeeded: the record takes commands. */
 	return 0;
-}
-
-/* Lets go of the handles of a record whose bodies are gone. */
-static void
-gpu_record_release_dead(
-	struct gpu_record *record)
-{
-	struct webgpu_object *handle;
-	struct webgpu_object *next;
-	int error;
-
-	/* Taken off under the lock, as finalizers add to them. */
-	error = wb_static_mutex_lock(&webgpu_lock);
-	if (error != 0)
-		return;
-	handle = record->dead;
-	record->dead = NULL;
-	wb_static_mutex_unlock(&webgpu_lock);
-
-	/* Each released to the device's thread. */
-	while (handle != NULL) {
-		next = handle->orphan_next;
-		handle->orphan_next = NULL;
-		webgpu_client_release_object(record->client, handle);
-		handle = next;
-	}
 }
 
 /* Closes a record no window uses, and takes it off the list. */
@@ -787,9 +811,19 @@ gpu_record_close(
 	struct gpu_record **link;
 	int error;
 
+	/* Any body still on its list becomes a husk, so none keeps the record's address. */
+	error = wb_static_mutex_lock(&webgpu_lock);
+	if (error != 0)
+		return;
+	while (record->bodies != NULL)
+		gpu_body_unlink(record->bodies);
+	wb_static_mutex_unlock(&webgpu_lock);
+
 	/* The run ends; its client and everything made in it go with it. */
-	if (record->run != NULL)
+	if (record->run != NULL) {
+		gpu_record_release_dead(record);
 		webgpu_run_close(record->run);
+	}
 
 	/* Off the list. */
 	error = wb_static_mutex_lock(&webgpu_lock);
@@ -834,9 +868,10 @@ gpu_record_process(
 }
 
 /*
- * Gives an event to the wait it answers, or frees it.  An adapter that fails
- * where one was given before, or on a broken client, makes the record stale,
- * and the request is asked of a new record once.
+ * Gives an event to the wait it answers, or to the device it is of, or frees
+ * it.  An adapter that fails where one was given before, or on a broken
+ * client, makes the record stale, and the request is asked of a new record
+ * once.
  */
 static void
 gpu_record_deliver(
@@ -851,11 +886,19 @@ gpu_record_deliver(
 	/* The wait of the event's promise; one that went has none. */
 	wait = NULL;
 	held = NULL;
-	if (event->kind == WEBGPU_REPLY_ADAPTER)
+	if (event->kind == WEBGPU_REPLY_LOST)
+		gpu_device_lose(record, event);
+	if (event->kind == WEBGPU_REPLY_ADAPTER || event->kind == WEBGPU_REPLY_DEVICE)
 		wait = gpu_wait_find(record, event->token, &held);
 	if (wait == NULL) {
 		free(event->text);
 		free(event->data);
+		return;
+	}
+
+	/* A device's task reads what its answer says. */
+	if (event->kind == WEBGPU_REPLY_DEVICE) {
+		gpu_wait_arrive(held, wait, event);
 		return;
 	}
 

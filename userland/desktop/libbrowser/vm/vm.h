@@ -211,6 +211,9 @@ struct vm_agent {
 #define VM_OBJECT_LAZY_SLOTS 0x80U
 /* The object is an error though its kind is another (a DOMException, whose kind is a platform object's): Error.isError says so. */
 #define VM_OBJECT_ERROR_DATA 0x100U
+/* An error WebAssembly's code never catches: a trap's, or that of a stack overflow.  Scripts catch it as any other. */
+#define VM_OBJECT_WASM_UNCATCHABLE 0x200U
+
 /* The hints of ToPrimitive: which of valueOf and toString is tried first. */
 #define VM_HINT_DEFAULT 0
 #define VM_HINT_NUMBER 1
@@ -1304,7 +1307,8 @@ struct vm_rejection {
  * (throw_line 0 when that place is not known); the embedder reads them
  * with vm_throw_site to report an uncaught exception's place.  A handler
  * of the browser's own code that catches a page's exception keeps them,
- * so that what it reports is reported from the page's place.
+ * so that what it reports is reported from the page's place, and so does
+ * one of WebAssembly's, for what it throws again.
  * symbols are the well-known symbols (enum vm_well_known).
  * rejections lists (struct vm_rejection) the promises rejected while nothing
  * handled them, and the handlers that came to one already told of.  At the
@@ -1910,6 +1914,10 @@ int vm_error_capture(struct vm_realm *realm, struct vm_object *error_object, vm_
 int vm_error_site(vm_value value, vm_value *source, uint32_t *line, uint32_t *column);
 int vm_throw_type_error(struct vm_realm *realm, const char *message);
 int vm_throw_range_error(struct vm_realm *realm, const char *message);
+/* Throws the RangeError of a stack overflow, which WebAssembly's code does not catch: VM_THROWN or ENOMEM. */
+int vm_throw_stack_overflow(struct vm_realm *realm);
+/* Marks the exception that was just thrown as one WebAssembly's code never catches; one that is no object stays as it is. */
+void vm_throw_uncatchable(struct vm_realm *realm);
 int vm_throw_reference_error(struct vm_realm *realm, const char *message);
 int vm_throw_not_defined(struct vm_realm *realm, vm_value key);
 int vm_throw_uninitialized(struct vm_realm *realm, vm_value key);

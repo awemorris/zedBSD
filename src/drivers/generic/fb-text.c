@@ -8,19 +8,24 @@
 /*
  * The text console over the boot framebuffer and a board's serial line.
  *
- * The console keeps a grid of character cells as large as the framebuffer
- * holds and draws it with the 8x16 font through the boot framebuffer
- * driver, which also offers the screen to /dev/graphics.  Each character
- * the console or the kernel writes goes to the grid, and to the board's
- * serial line when that is the console; the kernel's own characters reach
- * it through kernel_putc, which the console publishes once it can show a
- * character, so the hardware layer stops touching the display and the
- * serial line.  Terminal output reaches the serial line as it is
- * (line_write) and is then drawn on the grid alone (draw), while a
- * character of the kernel's own gets a carriage return before a newline on
- * the line.  While /dev/graphics or a display driver owns the screen
- * nothing is drawn and the characters reach only the serial line; when
- * the screen is given back the grid is drawn again over a cleared screen.
+ * The console keeps a grid of character cells and draws it through the boot
+ * framebuffer driver, which also offers the screen to /dev/graphics.  The
+ * screen looks as the loader's text screen (drivers/generic/text-draw.h):
+ * at most 80 columns by 34 rows of the Gallant characters, or of the VGA
+ * ones where 80 Gallant columns do not fit, dark letters in the middle of a
+ * white screen.  Each character the console or the kernel writes goes to the
+ * grid, and to the board's serial line when that is the console; the
+ * kernel's own characters reach it through kernel_putc, which the console
+ * publishes once it can show a character, so the hardware layer stops
+ * touching the display and the serial line.  Terminal output reaches the
+ * serial line as it is (line_write) and is then drawn on the grid alone
+ * (draw), while a character of the kernel's own gets a carriage return
+ * before a newline on the line.  While /dev/graphics or a display driver
+ * owns the screen nothing is drawn and the characters reach only the serial
+ * line; when the screen is given back the grid is drawn again over a cleared
+ * screen.
+ * A quiet boot (kmsg=quiet) leaves the screen black and only keeps the
+ * cells, until the console is revealed (a reader on it, a fatal stop).
  * Once a GPU shows its own image the console leaves the screen until the
  * display core restarts it (text_restart) on the boot framebuffer, which
  * /dev/graphics does not follow back.
@@ -31,7 +36,7 @@
 
 #include <drivers/generic/boot-fb.h>
 #include <drivers/generic/fb-text.h>
-#include "drivers/platform/pcat/graphics/vgafont.h"
+#include "drivers/generic/text-draw.h"
 
 #include <drivers/kapi/atomic.h>
 #include <drivers/kapi/clock.h>
@@ -49,13 +54,8 @@
 #define TEXT_SERIAL_COLUMNS	80U
 #define TEXT_SERIAL_ROWS	24U
 
-/* One cell of the screen in pixels. */
-#define TEXT_CELL_WIDTH		8U
-#define TEXT_CELL_HEIGHT	16U
-
-/* Bounds the grid; a 1920x1080 screen needs 240x67. */
-#define TEXT_MAX_COLUMNS	240U
-#define TEXT_MAX_ROWS		68U
+/* The color of a quiet console's screen. */
+#define TEXT_QUIET_COLOR	0x000000U
 
 /* A blank cell in the default attribute: the attribute in the high byte, the character in the low. */
 #define TEXT_CELL_BLANK		((uint16_t)((KERN_TEXT_ATTRIB_NORMAL << 8) | ' '))
@@ -96,6 +96,7 @@ static int text_end(const struct kern_text_range *ranges, unsigned count);
 static int text_restart(const struct kern_boot_framebuffer *surface);
 static int text_line_write(const char *bytes, size_t length);
 static void text_draw(int character);
+static void text_reveal(void);
 
 /*
  * The console's text operations, registered once at start-up and never
@@ -112,6 +113,7 @@ static const struct kern_text_ops fb_text_ops = {
 	.update_cursor = text_update_cursor,
 	.suspend = text_suspend,
 	.resume = text_resume,
+	.reveal = text_reveal,
 	.reveal_fatal = text_reveal_fatal,
 	.putc_fatal = text_putc_fatal,
 	.putc_try = text_putc_try,
@@ -163,7 +165,7 @@ static int text_try_skip;
  * byte and the character in the low, row after row of text_columns.
  * Changed only under text_lock.
  */
-static uint16_t text_cells[TEXT_MAX_ROWS * TEXT_MAX_COLUMNS];
+static uint16_t text_cells[DRV_TEXT_ROWS * DRV_TEXT_COLUMNS];
 
 /*
  * What each cell of the screen shows now: its cell word, with
@@ -171,17 +173,16 @@ static uint16_t text_cells[TEXT_MAX_ROWS * TEXT_MAX_COLUMNS];
  * when it differs from what it should show, so a scroll draws only the
  * cells that changed.  Changed only under text_lock.
  */
-static uint32_t text_drawn[TEXT_MAX_ROWS * TEXT_MAX_COLUMNS];
+static uint32_t text_drawn[DRV_TEXT_ROWS * DRV_TEXT_COLUMNS];
 
 /*
- * The grid's size and its top-left pixel, centered on the screen.  Set
- * once by drv_fb_text_init() before the operations are registered; zero
- * without a screen.
+ * The grid's size, and where it stands on the screen and with which
+ * characters.  Set once by drv_fb_text_init() before the operations are
+ * registered; zero without a screen.
  */
 static unsigned text_columns;
 static unsigned text_rows;
-static unsigned text_origin_x;
-static unsigned text_origin_y;
+static struct drv_text_layout text_layout;
 
 /* The cursor, and whether it is shown.  Changed only under text_lock. */
 static unsigned text_cursor_row;
@@ -200,6 +201,14 @@ static int text_surface;
  * under text_lock (and by a fatal stop that cannot take it).
  */
 static int text_drawing;
+
+/*
+ * Whether the console is quiet (kmsg=quiet): the screen is black and the
+ * cells are kept but not drawn, until the console is revealed.  Set by
+ * drv_fb_text_init(), cleared under text_lock by a reveal (and by a fatal
+ * stop that cannot take it).
+ */
+static int text_hidden;
 
 /*
  * Whether the console has left the screen (a GPU shows its own image
@@ -227,14 +236,6 @@ static int text_ended;
  */
 static int text_test_started;
 #endif
-
-/* The sixteen text colors as 0xRRGGBB, in the attribute's order. */
-static const uint32_t text_palette[16] = {
-	0x000000U, 0x0000aaU, 0x00aa00U, 0x00aaaaU,
-	0xaa0000U, 0xaa00aaU, 0xaa5500U, 0xaaaaaaU,
-	0x555555U, 0x5555ffU, 0x55ff55U, 0x55ffffU,
-	0xff5555U, 0xff55ffU, 0xffff55U, 0xffffffU
-};
 
 static int cells_live_locked(void);
 static void line_putc(int character);
@@ -269,26 +270,25 @@ drv_fb_text_init(
 	spin_init(&text_lock, LOCK_RANK_CONSOLE_TEXT, "framebuffer text console");
 	text_board = board;
 
-	/* Sizes the grid to the screen and centers it; without one the console is the serial line alone. */
+	/* Lays the grid on the screen; without one the console is the serial line alone. */
 	ready = drv_boot_fb_ready();
 	if (ready) {
 		drv_boot_fb_get_size(&width, &height);
-		text_columns = width / TEXT_CELL_WIDTH;
-		if (text_columns > TEXT_MAX_COLUMNS)
-			text_columns = TEXT_MAX_COLUMNS;
-		text_rows = height / TEXT_CELL_HEIGHT;
-		if (text_rows > TEXT_MAX_ROWS)
-			text_rows = TEXT_MAX_ROWS;
-		text_origin_x = (width - text_columns * TEXT_CELL_WIDTH) / 2U;
-		text_origin_y = (height - text_rows * TEXT_CELL_HEIGHT) / 2U;
-		if (text_columns != 0 && text_rows != 0)
+		ready = drv_text_layout_make(&text_layout, width, height);
+		if (ready) {
+			text_columns = text_layout.columns;
+			text_rows = text_layout.rows;
 			text_surface = 1;
+		}
 	}
+
+	/* A quiet boot keeps the kernel's screen black until the console is revealed. */
+	text_hidden = kern_log_quiet();
 
 	/* Starts from a blank grid at the top of a cleared screen. */
 	irq = spin_lock_irqsave(&text_lock);
 
-	for (index = 0; index < TEXT_MAX_ROWS * TEXT_MAX_COLUMNS; index++)
+	for (index = 0; index < DRV_TEXT_ROWS * DRV_TEXT_COLUMNS; index++)
 		text_cells[index] = TEXT_CELL_BLANK;
 	text_cursor_row = 0;
 	text_cursor_column = 0;
@@ -615,6 +615,24 @@ text_resume(
 	spin_unlock_irqrestore(&text_lock, irq);
 }
 
+/* Shows a quiet console: the screen is painted and the kept cells and the cursor are drawn. */
+static void
+text_reveal(
+	void)
+{
+	unsigned long irq;
+
+	/* A console already shown is left as it is; one off the screen is drawn when it is given back. */
+	irq = spin_lock_irqsave(&text_lock);
+
+	if (text_hidden) {
+		text_hidden = 0;
+		repaint_locked();
+	}
+
+	spin_unlock_irqrestore(&text_lock, irq);
+}
+
 /*
  * Takes text_lock for a fatal stop, for a bounded time only.
  *
@@ -694,8 +712,9 @@ text_reveal_fatal(
 	/* Takes text_lock unless this processor holds it already or another holds it too long. */
 	fatal_lock_try(&locked);
 
-	/* Takes the screen back and draws the grid over a cleared screen. */
+	/* Takes the screen back and draws the grid over a cleared screen, a quiet console's too. */
 	text_drawing = 1;
+	text_hidden = 0;
 	repaint_locked();
 
 	/* Gives the lock back when it was taken. */
@@ -913,8 +932,8 @@ text_end(
  *
  * The framebuffer is mapped again first, outside the lock, and only for the
  * screen the console drew on.  The lock then covers the switch to drawing:
- * the whole screen is made black and the cells and the cursor are drawn, as
- * a resume does.  Returns 0, also for a console that never left;
+ * the whole screen is painted and the cells and the cursor are drawn, as a
+ * resume does.  Returns 0, also for a console that never left;
  * ENOTSUP, changing nothing, for a console with no screen; or what the
  * framebuffer returns (ESTALE for another screen, the error of a mapping
  * that failed), in which case the console stays off the screen.  Thread
@@ -1127,7 +1146,7 @@ scroll_locked(
 }
 
 /*
- * Draws one cell when it differs from what the screen shows: the glyph in
+ * Draws one cell when it differs from what the screen shows: the character in
  * the attribute's colors, exchanged under a shown cursor.
  */
 static void
@@ -1135,15 +1154,17 @@ draw_cell_locked(
 	unsigned row,
 	unsigned column)
 {
-	const uint8_t *glyph;
 	unsigned index;
 	uint32_t wanted;
+	uint32_t letter;
+	uint32_t behind;
 	uint16_t cell;
 	uint8_t attribute;
 	uint8_t character;
+	int cursor;
 
-	/* Nothing is drawn while the grid is not on the screen, nor off the grid. */
-	if (!text_drawing || row >= text_rows || column >= text_columns)
+	/* Nothing is drawn while the grid is not on the screen or is quiet, nor off the grid. */
+	if (!text_drawing || text_hidden || row >= text_rows || column >= text_columns)
 		return;
 
 	/* What the cell should show: its word, and the cursor's mark on the cursor's cell. */
@@ -1159,17 +1180,19 @@ draw_cell_locked(
 
 	/* The cursor exchanges the cell's colors. */
 	attribute = (uint8_t)(cell >> 8);
+	cursor = 0;
 	if ((wanted & TEXT_DRAWN_CURSOR) != 0)
-		attribute = (uint8_t)((attribute << 4) | (attribute >> 4));
+		cursor = 1;
+	drv_text_colors(attribute, cursor, &letter, &behind);
 
-	/* Draws the glyph in the attribute's foreground on its background. */
+	/* Draws the character in its cell. */
 	character = (uint8_t)cell;
-	glyph = &drv_pcat_vgafont16[(unsigned)character * PCAT_VGAFONT_HEIGHT];
-	drv_boot_fb_glyph(text_origin_x + column * TEXT_CELL_WIDTH,
-			  text_origin_y + row * TEXT_CELL_HEIGHT,
-			  glyph,
-			  text_palette[attribute & 15U],
-			  text_palette[(attribute >> 4) & 15U]);
+	drv_boot_fb_glyph(&text_layout,
+			  text_layout.left + column * text_layout.cell_width,
+			  text_layout.top + row * text_layout.cell_height,
+			  character,
+			  letter,
+			  behind);
 
 	/* Records what the cell shows now. */
 	text_drawn[index] = wanted;
@@ -1192,12 +1215,14 @@ draw_all_locked(
 
 /*
  * Clears the whole screen and draws the grid on it, unless the grid is not
- * on the screen.
+ * on the screen; a quiet console's screen is only made black.
  */
 static void
 repaint_locked(
 	void)
 {
+	uint32_t letter;
+	uint32_t paper;
 	unsigned width;
 	unsigned height;
 	unsigned index;
@@ -1206,9 +1231,16 @@ repaint_locked(
 	if (!text_drawing)
 		return;
 
-	/* Paints the whole framebuffer black. */
+	/* A quiet console shows none of its cells. */
 	drv_boot_fb_get_size(&width, &height);
-	drv_boot_fb_fill(0, 0, width, height, text_palette[0]);
+	if (text_hidden) {
+		drv_boot_fb_fill(0, 0, width, height, TEXT_QUIET_COLOR);
+		return;
+	}
+
+	/* The paper of a blank cell under the grid and around it. */
+	drv_text_colors(KERN_TEXT_ATTRIB_NORMAL, 0, &letter, &paper);
+	drv_boot_fb_fill(0, 0, width, height, paper);
 
 	/* Every cell now shows a blank without the cursor. */
 	for (index = 0; index < text_rows * text_columns; index++)
@@ -1301,10 +1333,11 @@ text_test_owner(
 	/* Marks the image on the grid's tenth row, as text a reading of the screen finds. */
 	mark = TEXT_TEST_OWNER_MARK;
 	for (column = 0; mark[column] != '\0'; column++) {
-		drv_boot_fb_glyph(text_origin_x + (column + 8U) * TEXT_CELL_WIDTH,
-				  text_origin_y + 10U * TEXT_CELL_HEIGHT,
-				  &drv_pcat_vgafont16[(unsigned)(uint8_t)mark[column] * PCAT_VGAFONT_HEIGHT],
-				  text_palette[15],
+		drv_boot_fb_glyph(&text_layout,
+				  text_layout.left + (column + 8U) * text_layout.cell_width,
+				  text_layout.top + 10U * text_layout.cell_height,
+				  (unsigned)(uint8_t)mark[column],
+				  0xffffffU,
 				  TEXT_TEST_OWNER_COLOR);
 	}
 

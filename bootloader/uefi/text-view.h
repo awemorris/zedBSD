@@ -8,7 +8,9 @@
 /*
  * The loader's text screen on the display, through the firmware's Blt: the
  * screen is white, and one row at a time is drawn into a picture of the row's
- * size and copied to its place.
+ * size and copied to its place.  What the display shows is kept as characters,
+ * so that the kernel can be told what it goes on writing under; whatever else
+ * draws on the display says so with zbl_uefi_text_view_forget().
  */
 
 #ifndef KERN_BOOTLOADER_UEFI_TEXT_VIEW_H
@@ -25,6 +27,17 @@ struct zbl_uefi_text_view {
 	uint32_t *strip;
 };
 
+/* What the display shows while only the text screen has drawn on it. */
+struct zbl_uefi_text_screen {
+	uint32_t width;		/* of the screen the grid is laid on */
+	uint32_t height;
+	struct zbl_text_layout layout;
+	int cursor_row;		/* -1 without a cursor */
+	unsigned cursor_column;
+	int mark_rows[ZBL_TEXT_ROWS];	/* the row's number for the mark, or ZBL_TEXT_NO_MARK */
+	uint8_t text[ZBL_TEXT_ROWS][ZBL_TEXT_COLUMNS];	/* 0x20 to 0x7e */
+};
+
 /* Makes the screen white and takes the storage of one row; returns 0, changing nothing, when it cannot. */
 int zbl_uefi_text_view_open(struct zbl_uefi_text_view *view, EFI_BOOT_SERVICES *boot, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop);
 
@@ -33,5 +46,14 @@ void zbl_uefi_text_view_row(struct zbl_uefi_text_view *view, unsigned row, const
 
 /* Gives the storage back; the screen stays as it is. */
 void zbl_uefi_text_view_close(struct zbl_uefi_text_view *view);
+
+/* What the display shows, or a null pointer when something else may have drawn on it. */
+const struct zbl_uefi_text_screen *zbl_uefi_text_view_screen(void);
+
+/* Says that something other than the text screen drew on the display. */
+void zbl_uefi_text_view_forget(void);
+
+/* Draws the cursor's row again without the cursor; returns 0 when it cannot. */
+int zbl_uefi_text_view_cursor_hide(EFI_BOOT_SERVICES *boot, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop);
 
 #endif

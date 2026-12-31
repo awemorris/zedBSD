@@ -2735,9 +2735,10 @@ report_overlays(
 					FLIP_BANDWIDTH_BUDGET, &width, &height);
 	display->overlay_nv12_max_width = width;
 	display->overlay_nv12_max_height = height;
-	kern_logf("hvs6: core clock %u Hz%s; NV12 %s on this output, sources up to %ux%u\n",
-		  display->console_core_hz, hvs6->core_hz_assumed ? " (assumed)" : "",
-		  able ? "possible" : "not possible", width, height);
+	kern_logf_debug(KERN_LOG_CLASS_VIDEOCORE,
+			"hvs6: core clock %u Hz%s; NV12 %s on this output, sources up to %ux%u\n",
+			display->console_core_hz, hvs6->core_hz_assumed ? " (assumed)" : "",
+			able ? "possible" : "not possible", width, height);
 
 	/* The report, once it is turned on. */
 	if (FLIP_NV12_ADVERTISED != 0 && able) {
@@ -2826,17 +2827,19 @@ log_picture_list(
 	count = hvs6_overlay_words(&view, 0, &places, words);
 
 	/* The picture, then its words, four to a line. */
-	kern_logf("hvs6: nv12 plane %ux%u pitch %u cbcr +%u colour %u full %u below %u at %u,%u size %ux%u words %u\n",
-		  view.src_width, view.src_height, view.pitch, view.chroma_offset, view.colour,
-		  view.full_range ? 1U : 0U, view.below ? 1U : 0U, view.dst_x, view.dst_y,
-		  view.dst_width, view.dst_height, count);
+	kern_logf_debug(KERN_LOG_CLASS_VIDEOCORE,
+			"hvs6: nv12 plane %ux%u pitch %u cbcr +%u colour %u full %u below %u at %u,%u size %ux%u words %u\n",
+			view.src_width, view.src_height, view.pitch, view.chroma_offset, view.colour,
+			view.full_range ? 1U : 0U, view.below ? 1U : 0U, view.dst_x, view.dst_y,
+			view.dst_width, view.dst_height, count);
 	for (index = 0; index < count; index += 4U) {
 		/* Four words, or the last ones. */
-		kern_logf("hvs6: nv12 word %2u: %08x %08x %08x %08x\n", index,
-			  words[index],
-			  index + 1U < count ? words[index + 1U] : 0U,
-			  index + 2U < count ? words[index + 2U] : 0U,
-			  index + 3U < count ? words[index + 3U] : 0U);
+		kern_logf_debug(KERN_LOG_CLASS_VIDEOCORE,
+				"hvs6: nv12 word %2u: %08x %08x %08x %08x\n", index,
+				words[index],
+				index + 1U < count ? words[index + 1U] : 0U,
+				index + 2U < count ? words[index + 2U] : 0U,
+				index + 3U < count ? words[index + 3U] : 0U);
 	}
 }
 

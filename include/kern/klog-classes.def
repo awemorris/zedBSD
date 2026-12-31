@@ -40,6 +40,21 @@ KERN_LOG_CLASS_ROW(NVRTX, "nvrtx", 1)
 /* "amdrdna": the AMD RDNA GPU driver. */
 KERN_LOG_CLASS_ROW(AMDRDNA, "amdrdna", 1)
 
+/* "videocore": the VideoCore GPU and display driver (Raspberry Pi 4 and 5). */
+KERN_LOG_CLASS_ROW(VIDEOCORE, "videocore", 0)
+
+/* "powervr": the PowerVR GPU driver. */
+KERN_LOG_CLASS_ROW(POWERVR, "powervr", 0)
+
+/* "mali": the Arm Mali GPU driver. */
+KERN_LOG_CLASS_ROW(MALI, "mali", 0)
+
+/* "ghci": the GHCI GPU driver. */
+KERN_LOG_CLASS_ROW(GHCI, "ghci", 1)
+
+/* "venus": the virtio-gpu Venus driver. */
+KERN_LOG_CLASS_ROW(VENUS, "venus", 1)
+
 /* "boot": what the log measured of the boot (kern_log_console_report()). */
 KERN_LOG_CLASS_ROW(BOOT, "boot", 0)
 

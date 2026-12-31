@@ -147,7 +147,8 @@ bcm2711_buffer_pool_start(
 	atomic_store_release(&pool.ready, 1U);
 
 	/* Says where the pool lies and how large it came out. */
-	kern_logf("v3d: buffer pool %llu MiB at 0x%llx\n", (unsigned long long)(pool.run.size / POOL_MIB), (unsigned long long)pool.run.paddr);
+	kern_logf_debug(KERN_LOG_CLASS_VIDEOCORE,
+			"v3d: buffer pool %llu MiB at 0x%llx\n", (unsigned long long)(pool.run.size / POOL_MIB), (unsigned long long)pool.run.paddr);
 
 	/* Succeeded: the pool serves placements. */
 	return;

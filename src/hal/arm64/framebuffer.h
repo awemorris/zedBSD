@@ -25,7 +25,6 @@ int arm64_framebuffer_extent(uint64_t *phys, uint64_t *size);
 void arm64_framebuffer_move(volatile uint8_t *address, int cached);
 void arm64_framebuffer_forget(void);
 int arm64_framebuffer_given_up(uint64_t phys, uint64_t size);
-void arm64_framebuffer_test_pattern(void);
 void arm64_framebuffer_describe(void);
 void arm64_framebuffer_cell(unsigned row, unsigned column, int character, uint8_t attribute);
 void arm64_framebuffer_cursor(unsigned row, unsigned column, int visible);

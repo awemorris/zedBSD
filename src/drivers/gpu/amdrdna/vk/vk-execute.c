@@ -190,6 +190,20 @@
 #define EXECUTE_TRIAL_UNDRAWN		0x5a5a5a5aU
 
 /*
+ * A filled clear's unorm channel: the fraction bits its float is converted
+ * in, and what repeats a texel of one or of two bytes over a fill's word.
+ * A float's magnitude above infinity's is a NaN.
+ *
+ * Values referenced: IEEE 754-2008 binary32 (sign 31, biased exponent
+ * 30:23, fraction 22:0).
+ */
+#define EXECUTE_CLEAR_FRACTION		24U
+#define EXECUTE_CLEAR_REPEAT_BYTE	0x01010101U
+#define EXECUTE_CLEAR_REPEAT_HALF	0x00010001U
+#define EXECUTE_FLOAT_MAGNITUDE		0x7fffffffU
+#define EXECUTE_FLOAT_INFINITY		0x7f800000U
+
+/*
  * One run of the executor's memory a session writes submissions in: the
  * token that names it to the node (NULL until it is made), its two views,
  * and the GPU's run of the last indirect buffer written in it, which must
@@ -457,6 +471,10 @@ static int execute_texel_buffer(struct amdrdna_vk_session *session, struct amdrd
 static int execute_texel_images(struct amdrdna_vk_session *session, struct amdrdna_vk_execute *execute, struct execute_state *state, const struct amdrdna_vk_record *record, const VkImageCopy *region);
 static int execute_move(struct amdrdna_vk_session *session, struct amdrdna_vk_execute *execute, struct execute_state *state, uint64_t source, uint64_t destination, uint64_t bytes);
 static int execute_clear_image(struct amdrdna_vk_session *session, struct amdrdna_vk_execute *execute, struct execute_state *state, const struct amdrdna_vk_record *record);
+static int execute_clear_texels(struct amdrdna_vk_session *session, struct amdrdna_vk_execute *execute, const struct amdrdna_vk_image *image, uint32_t level, uint32_t slice, uint32_t word);
+static int execute_clear_word(uint32_t format, const uint32_t *colour, uint32_t *word);
+static uint32_t execute_clear_unorm(uint32_t value);
+static int execute_fill(struct amdrdna_vk_session *session, struct amdrdna_vk_execute *execute, uint64_t destination, uint32_t value, uint64_t bytes);
 static bool execute_depth_copy(const struct amdrdna_vk_record *record);
 static int execute_depth_images(struct amdrdna_vk_execute *execute, const struct amdrdna_vk_record *record);
 static int execute_depth_buffer(struct amdrdna_vk_session *session, struct amdrdna_vk_execute *execute, struct execute_state *state, const struct amdrdna_vk_record *record);
@@ -468,6 +486,7 @@ static int execute_depth_target(const struct amdrdna_vk_image *image, struct amd
 static uint32_t execute_depth_program(const struct amdrdna_vk_image *image, uint32_t aspect);
 static uint32_t execute_aspect_bytes(const struct amdrdna_vk_image *image, uint32_t aspect);
 static int execute_quad(struct amdrdna_vk_execute *execute, const struct execute_quad *quad);
+static uint32_t execute_row_width(const struct amdrdna_vk_image *image);
 static int execute_image_target(const struct amdrdna_vk_image *image, uint32_t format, struct amdrdna_vk_target *target);
 static int execute_slice_target(const struct amdrdna_vk_image *image, uint32_t format, uint32_t level, uint32_t slice, struct amdrdna_vk_target *target);
 static int execute_resolve_images(struct amdrdna_vk_execute *execute, const struct amdrdna_vk_record *record);
@@ -1775,7 +1794,6 @@ execute_buffer_write(
 	uint64_t bytes;
 	uint64_t va;
 	uint8_t *cpu;
-	uint32_t step;
 	int error;
 
 	/* Where the bytes go. */
@@ -1806,25 +1824,13 @@ execute_buffer_write(
 	/* What the work before wrote has finished. */
 	execute_barrier(execute);
 
-	/* The update's move, or the fills, a buffer near its end run first. */
+	/* The update's move, or the fills of the word. */
 	if (record->opcode == GPU_OP_CMD_UPDATE_BUFFER) {
 		amdrdna_vk_pm4_move(&execute->pm4, staged_va, address, (uint32_t)bytes);
 	} else {
-		while (bytes != 0U) {
-			if (execute->pm4.count + AMDRDNA_PM4_MOVE_WORDS > EXECUTE_BUFFER_WORDS - EXECUTE_RECORD_WORDS) {
-				error = execute_flush(session, execute);
-				if (error == 0)
-					error = execute_start(session, execute);
-				if (error != 0)
-					return error;
-			}
-			step = AMDRDNA_VK_MOVE_MAX & ~3U;
-			if (bytes < step)
-				step = (uint32_t)bytes;
-			amdrdna_vk_pm4_fill(&execute->pm4, address, record->values[0], step);
-			address += step;
-			bytes -= step;
-		}
+		error = execute_fill(session, execute, address, record->values[0], bytes);
+		if (error != 0)
+			return error;
 	}
 
 	/* What follows reads what it wrote; the target is written anew. */
@@ -3931,7 +3937,7 @@ execute_copy_images(
 			error = amdrdna_vk_image_address(&source_level, &quad.source, &cpu);
 		if (error != 0)
 			return error;
-		quad.source_width = source_level.width;
+		quad.source_width = execute_row_width(&source_level);
 		quad.source_height = source_level.height;
 		quad.source_format = source->format;
 
@@ -4077,7 +4083,7 @@ execute_buffer_image(
 			quad.x0 = 0;
 			quad.y0 = 0;
 			quad.source = image_va;
-			quad.source_width = image->width;
+			quad.source_width = execute_row_width(image);
 			quad.source_height = image->height;
 			quad.source_format = image->format;
 			quad.u0 = region->imageOffset.x;
@@ -4177,7 +4183,7 @@ execute_move_rows(
 /*
  * Reports whether a copy names an image whose texels are not four bytes
  * (amdrdna_vk_image_moved): such a copy is the command processor's moves.
- * Blits and clears of such images were refused when they were recorded.
+ * Blits of such images were refused when they were recorded.
  */
 static bool
 execute_texel_copy(
@@ -4474,7 +4480,9 @@ execute_move(
 /*
  * Clears the levels and layers of an image its ranges name (every depth
  * slice of a 3D image's level; VK_REMAINING_* the rest of the image's) to
- * a colour: a quad of the colour over each level of each slice.
+ * a colour: a quad of the colour over each level of each slice, or, for a
+ * format the colour unit does not draw into, the command processor's fill
+ * of the level's bytes with the colour's texel.
  */
 static int
 execute_clear_image(
@@ -4492,13 +4500,25 @@ execute_clear_image(
 	uint32_t at;
 	uint32_t slice;
 	uint32_t last;
+	uint32_t layout;
+	uint32_t word;
+	bool drawn;
 	int error;
-
-	UNUSED_PARAMETER(session);
-	UNUSED_PARAMETER(state);
 
 	image = record->objects[0]->payload;
 	ranges = record->regions;
+
+	/* A format the colour unit does not draw into (one or two unorm bytes a texel) is filled with its texel's word. */
+	word = 0U;
+	drawn = amdrdna_vk_target_format(image->format, &layout);
+	if (!drawn) {
+		error = execute_clear_word(image->format, record->values, &word);
+		if (error != 0)
+			return error;
+
+		/* What the work before wrote has finished before the fills (a quad waits for it itself). */
+		execute_barrier(execute);
+	}
 
 	/* Each range: its levels, and of each its slices. */
 	kern_memset(&quad, 0, sizeof(quad));
@@ -4527,8 +4547,19 @@ execute_clear_image(
 				last = slice + layers;
 			}
 
-			/* Each slice's level as a target (every sample of an image of samples), its whole rectangle. */
+			/* Each slice's level filled, or as a target (every sample of an image of samples), its whole rectangle. */
 			for (; slice < last; slice++) {
+				if (!drawn) {
+					error = execute_clear_texels(session, execute, image, at, slice, word);
+					if (error != 0)
+						return error;
+					continue;
+				}
+
+				/* Room for one more quad: an image's levels and slices are more than a buffer's. */
+				error = execute_room(session, execute, state);
+				if (error != 0)
+					return error;
 				error = execute_slice_target(image, image->format, at, slice, &quad.target);
 				if (error != 0)
 					return error;
@@ -4544,6 +4575,150 @@ execute_clear_image(
 	}
 
 	/* Succeeded: the clear is written. */
+	return 0;
+}
+
+/*
+ * Fills one level of one slice of a linear image with a word: every row
+ * whole, its padding too, the level's bytes a multiple of four.  EINVAL
+ * for a level or slice the image does not have, EIO without storage.
+ */
+static int
+execute_clear_texels(
+	struct amdrdna_vk_session *session,
+	struct amdrdna_vk_execute *execute,
+	const struct amdrdna_vk_image *image,
+	uint32_t level,
+	uint32_t slice,
+	uint32_t word)
+{
+	struct amdrdna_vk_image part;
+	uint64_t address;
+	uint8_t *cpu;
+	int error;
+
+	/* The level of the slice. */
+	error = amdrdna_vk_image_level(image, level, &part);
+	if (error == 0)
+		error = amdrdna_vk_image_slice(image, level, slice, &part);
+	if (error != 0)
+		return error;
+
+	/* Its storage. */
+	error = amdrdna_vk_image_address(&part, &address, &cpu);
+	if (error != 0)
+		return error;
+
+	/* The fills over its bytes. */
+	error = execute_fill(session, execute, address, word, part.bytes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the level's slice is filled. */
+	return 0;
+}
+
+/*
+ * Makes the fill's word of a clear colour (four float words) in a format of
+ * one or two unorm bytes a texel: the texel repeated over the word.
+ * ENOTSUP for any other format.
+ */
+static int
+execute_clear_word(
+	uint32_t format,
+	const uint32_t *colour,
+	uint32_t *word)
+{
+	uint32_t red;
+	uint32_t green;
+
+	/* The two channels' bytes. */
+	red = execute_clear_unorm(colour[0]);
+	green = execute_clear_unorm(colour[1]);
+
+	/* One byte four times, or two bytes twice. */
+	switch (format) {
+	case VK_FORMAT_R8_UNORM:
+		*word = red * EXECUTE_CLEAR_REPEAT_BYTE;
+		break;
+	case VK_FORMAT_R8G8_UNORM:
+		*word = (red | (green << 8)) * EXECUTE_CLEAR_REPEAT_HALF;
+		break;
+	default:
+		return ENOTSUP;
+	}
+
+	/* Succeeded: the word is made. */
+	return 0;
+}
+
+/*
+ * Reports a float, given by its bits, as an 8-bit unorm channel: clamped to
+ * 0..1, scaled by 255 and rounded to the nearest; a NaN is 0.
+ *
+ * Procedure referenced: the Vulkan 1.3 specification (Fixed-Point Data
+ * Conversions: conversion from floating point to normalized fixed point).
+ */
+static uint32_t
+execute_clear_unorm(
+	uint32_t value)
+{
+	int64_t fixed;
+	int64_t one;
+
+	/* A NaN. */
+	if ((value & EXECUTE_FLOAT_MAGNITUDE) > EXECUTE_FLOAT_INFINITY)
+		return 0U;
+
+	/* The value in fixed point, clamped to 0..1. */
+	one = (int64_t)1 << EXECUTE_CLEAR_FRACTION;
+	fixed = amdrdna_vk_fixed(value, EXECUTE_CLEAR_FRACTION);
+	if (fixed < 0)
+		fixed = 0;
+	if (fixed > one)
+		fixed = one;
+
+	/* Succeeded: the nearest of 0..255. */
+	return (uint32_t)((fixed * 255 + one / 2) >> EXECUTE_CLEAR_FRACTION);
+}
+
+/*
+ * Fills bytes (whole words) at destination with a word, in fills of at
+ * most AMDRDNA_VK_MOVE_MAX bytes, running the indirect buffer first when a
+ * fill would leave less than a record's room in it.
+ */
+static int
+execute_fill(
+	struct amdrdna_vk_session *session,
+	struct amdrdna_vk_execute *execute,
+	uint64_t destination,
+	uint32_t value,
+	uint64_t bytes)
+{
+	uint32_t step;
+	int error;
+
+	/* Each fill of the run. */
+	while (bytes != 0U) {
+		/* A buffer near its end runs first. */
+		if (execute->pm4.count + AMDRDNA_PM4_MOVE_WORDS > EXECUTE_BUFFER_WORDS - EXECUTE_RECORD_WORDS) {
+			error = execute_flush(session, execute);
+			if (error == 0)
+				error = execute_start(session, execute);
+			if (error != 0)
+				return error;
+		}
+
+		/* The fill. */
+		step = AMDRDNA_VK_MOVE_MAX & ~3U;
+		if (bytes < step)
+			step = (uint32_t)bytes;
+		amdrdna_vk_pm4_fill(&execute->pm4, destination, value, step);
+		destination += step;
+		bytes -= step;
+	}
+
+	/* Succeeded: the fills are written. */
 	return 0;
 }
 
@@ -5663,6 +5838,37 @@ execute_region_slice(
 }
 
 /*
+ * Reports the width the hardware is told an image's rows have.  It works a
+ * linear image's row bytes out from the width, rounded up to 256; a level
+ * of a mip chain may be stored with more (its stored width is rounded up,
+ * its picture's down), and then the whole row is the width.  What lies past
+ * the picture is the row's padding: a write or a read of it stays inside
+ * the row.  An image of samples is not linear and keeps its width.
+ *
+ * Procedure referenced: Mesa 25.0.7
+ * src/amd/addrlib/src/gfx10/gfx10addrlib.cpp
+ * (Gfx10Lib::HwlComputeSurfaceInfoLinear: a linear level's pitch).
+ */
+static uint32_t
+execute_row_width(
+	const struct amdrdna_vk_image *image)
+{
+	uint32_t pitch;
+
+	/* An image of samples is not linear. */
+	if (image->samples > 1U)
+		return image->width;
+
+	/* The row the width gives is the row the image has. */
+	pitch = (image->width * image->texel_bytes + AMDRDNA_VK_PITCH_ALIGN - 1U) & ~(AMDRDNA_VK_PITCH_ALIGN - 1U);
+	if (pitch == image->pitch)
+		return image->width;
+
+	/* Succeeded: the width that fills the row. */
+	return image->pitch / image->texel_bytes;
+}
+
+/*
  * Describes an image as a colour target in a format; EIO without storage,
  * EINVAL for a format the executor does not draw into.
  */
@@ -5685,8 +5891,8 @@ execute_image_target(
 	if (!amdrdna_vk_target_format(format, &layout))
 		return EINVAL;
 
-	/* Succeeded: the target is the image (a linear one of one sample). */
-	target->width = image->width;
+	/* Succeeded: the target is the image (a linear one of one sample), as wide as its rows say. */
+	target->width = execute_row_width(image);
 	target->height = image->height;
 	target->format = format;
 	target->samples = 1U;
