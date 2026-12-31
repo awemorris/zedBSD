@@ -279,8 +279,8 @@ requires.
 
 **Not used yet**: `passkey-tpm` and `libsecurity` are in the tree, but `passkey`
 does not start the program, and no image has it. `passkey-tpm` signs in with a
-key's line and answers `chip-state`; the enrolment (`enroll-tpm`,
-`make-line`) is not implemented yet. The design is in
+key's line, makes new keys and their lines (`enroll-tpm`, `make-line`) and
+answers `chip-state`. The design is in
 [Security](security.md#the-secure-pin-not-used-yet).
 
 ```text
@@ -311,11 +311,11 @@ key's line and answers `chip-state`; the enrolment (`enroll-tpm`,
 | Files of [`passkey-tpm`](../../userland/base/passkey-tpm) | Contents |
 | --- | --- |
 | `main.c` | The request and the sign-in: the challenge and the check of the signature (root) |
-| `enroll.c` | `enroll-tpm` and `make-line`: a new key and its line (root); not implemented yet |
+| `enroll.c` | `enroll-tpm` and `make-line`: a new key and its line (root) |
 | `state.c` | `chip-state`: what the chip is and can do, within a short time (root) |
-| `store.c` | The account, its line of `/etc/passkey` and the file (root); writing it is not implemented yet |
+| `store.c` | The account, its line of `/etc/passkey` and the file, which is rewritten once, under the accounts' lock (root) |
 | `helper.c` | The helper's process, its empty root and the pipes |
-| `chip.c` | What the helper does with the claimed chip; making a key is not implemented yet |
+| `chip.c` | What the helper does with the claimed chip |
 | `wire.c` | The pure parts: the value made from a PIN, the line, the records between the two processes |
 
 Its manual page, [passkey-tpm(8)](../../userland/base/passkey-tpm/passkey-tpm.8),
