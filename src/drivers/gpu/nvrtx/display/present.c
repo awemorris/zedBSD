@@ -286,7 +286,7 @@ nvrtx_present_frames_fit(
 		old[0] = objects[0];
 		old[1] = objects[1];
 		*replaced = 1;
-		nvrtx_stage_mark("gpu-device frames %ux%u replace %ux%u", (unsigned)width, (unsigned)height, (unsigned)old_width, (unsigned)old_height);
+		nvrtx_stage_note("gpu-device frames %ux%u replace %ux%u", (unsigned)width, (unsigned)height, (unsigned)old_width, (unsigned)old_height);
 		return 0;
 	}
 
@@ -733,7 +733,7 @@ present_claim(
 	mutex_unlock(&node->lock);
 
 	/* Succeeded: the session holds the display. */
-	nvrtx_stage_mark("gpu-device lease %llu claimed", (unsigned long long)request->lease);
+	nvrtx_stage_note("gpu-device lease %llu claimed", (unsigned long long)request->lease);
 	return 0;
 }
 
@@ -1295,7 +1295,7 @@ present_end_lease(
 	}
 
 	/* The lease is free. */
-	nvrtx_stage_mark("gpu-device lease %llu released after %llu frames", (unsigned long long)node->lease, (unsigned long long)node->sequence);
+	nvrtx_stage_note("gpu-device lease %llu released after %llu frames", (unsigned long long)node->lease, (unsigned long long)node->sequence);
 	node->owner = NULL;
 	node->lease = 0U;
 	node->sequence = 0U;
@@ -1621,7 +1621,8 @@ present_console_surface(
 	/* The service's step, outside the locks. */
 	if (step == NVRTX_DISP_CONSOLE_FIRST_MODE) {
 		nvrtx_display_service_wake(gpu);
-		kern_logf("nvrtx: display: the display core asks for the console: the first mode comes back\n");
+		kern_logf_debug(KERN_LOG_CLASS_NVRTX,
+				"nvrtx: display: the display core asks for the console: the first mode comes back\n");
 		return EINPROGRESS;
 	}
 

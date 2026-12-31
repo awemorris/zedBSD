@@ -405,7 +405,7 @@ amdrdna_a10_sink(
 		    dpcd_word);
 
 		/* What the EDID says of an HDMI sink (also behind a converter), against what the board's encoder carries. */
-		amdrdna_mark("A10 hdmi block=%u max_tmds=%ukHz scdc=%u board6g=%u",
+		amdrdna_note("A10 hdmi block=%u max_tmds=%ukHz scdc=%u board6g=%u",
 		    (unsigned)sink->edid.hdmi,
 		    (unsigned)sink->edid.max_tmds_khz,
 		    (unsigned)sink->edid.scdc,
@@ -414,7 +414,7 @@ amdrdna_a10_sink(
 
 	/* Says the receiver's capabilities when its DPCD was read. */
 	if (sink->dpcd_read) {
-		amdrdna_mark("A10 dpcd rev=%u.%u rate=0x%02x lanes=%u",
+		amdrdna_note("A10 dpcd rev=%u.%u rate=0x%02x lanes=%u",
 		    (unsigned)(sink->dp.revision >> 4),
 		    (unsigned)(sink->dp.revision & 0xfU),
 		    (unsigned)sink->dp.max_rate,
@@ -1015,7 +1015,7 @@ sink_paths(
 		path->ddc_line = sink_ddc_line(device, list[index].ddc_pad_register);
 		path->hotplug = amdrdna_hotplug_line_of_pin(list[index].hotplug_pad_register, list[index].hotplug_shift, hotplug_a);
 		lit = device->gop.has_output && list[index].transmitter == device->gop.output;
-		amdrdna_mark("A10 path %u: transmitter=%c connector=%s(0x%04x) line=%u hotplug=%u hdmi6g=%u%s",
+		amdrdna_note("A10 path %u: transmitter=%c connector=%s(0x%04x) line=%u hotplug=%u hdmi6g=%u%s",
 		    index,
 		    transmitter_letters[list[index].transmitter < AMDRDNA_TRANSMITTERS ? list[index].transmitter : AMDRDNA_TRANSMITTERS],
 		    sink_connector_name(list[index].kind),
@@ -1062,7 +1062,7 @@ sink_path(
 
 	/* The line whose pad's output word the pin table names. */
 	sink->ddc_line = sink_ddc_line(device, sink->connector.ddc_pad_register);
-	amdrdna_mark("A10 path transmitter=%c connector=0x%04x encoder=0x%04x i2c=0x%02x pad=0x%x line=%u hotplug=%u",
+	amdrdna_note("A10 path transmitter=%c connector=0x%04x encoder=0x%04x i2c=0x%02x pad=0x%x line=%u hotplug=%u",
 	    transmitter_letters[place->transmitter < AMDRDNA_TRANSMITTERS ? place->transmitter : AMDRDNA_TRANSMITTERS],
 	    (unsigned)sink->connector.connector_object,
 	    (unsigned)sink->connector.encoder_object,
@@ -1367,7 +1367,7 @@ sink_dp_read(
 	sink->dpcd_read = true;
 
 	/* The log's lines: the capabilities, the branch device, the link as found. */
-	amdrdna_mark("A10 dp aux=%u rev=%u.%u rate=0x%02x lanes=%u tps3=%u tps4=%u spread=%u enhanced=%u ext=%u defer=%u/%u timeout=%u",
+	amdrdna_note("A10 dp aux=%u rev=%u.%u rate=0x%02x lanes=%u tps3=%u tps4=%u spread=%u enhanced=%u ext=%u defer=%u/%u timeout=%u",
 	    sink->ddc_line - 1U,
 	    (unsigned)(sink->dp.revision >> 4),
 	    (unsigned)(sink->dp.revision & 0xfU),
@@ -1385,7 +1385,7 @@ sink_dp_read(
 	if (sink->dp.port_type <= AMDRDNA_DP_PORT_DP_DUAL)
 		port_name = sink_port_names[sink->dp.port_type];
 	bpc_index = sink->dp.max_bpc_code & 3U;
-	amdrdna_mark("A10 dp branch=%u port=%s tmds=%ukHz bpc=%u sink_count=%u oui=%02x-%02x-%02x id=\"%s\"",
+	amdrdna_note("A10 dp branch=%u port=%s tmds=%ukHz bpc=%u sink_count=%u oui=%02x-%02x-%02x id=\"%s\"",
 	    (unsigned)sink->dp.branch,
 	    port_name,
 	    (unsigned)sink->dp.max_tmds_khz,
@@ -1395,7 +1395,7 @@ sink_dp_read(
 	    (unsigned)sink->dp.oui[1],
 	    (unsigned)sink->dp.oui[2],
 	    sink->dp.branch_id);
-	amdrdna_mark("A10 dp now rate=0x%02x lanes=%u status=%02x %02x %02x good=%u (firmware)",
+	amdrdna_note("A10 dp now rate=0x%02x lanes=%u status=%02x %02x %02x good=%u (firmware)",
 	    (unsigned)sink->dp_now.rate,
 	    (unsigned)sink->dp_now.lanes,
 	    (unsigned)sink->dp_now.status[0],
@@ -1767,7 +1767,8 @@ amdrdna_hdmi_note(
 		error = status_error;
 
 	/* Says what the sink has and what the encoder was told. */
-	amdrdna_mark("hdmi scdc tmds_config=0x%02x status=0x%02x control=0x%08x pclk=%ukHz (%d)",
+	amdrdna_mark_if(error != 0,
+	    "hdmi scdc tmds_config=0x%02x status=0x%02x control=0x%08x pclk=%ukHz (%d)",
 	    (unsigned)config,
 	    (unsigned)status,
 	    (unsigned)sink_read(device, AMDRDNA_DCN_HDMI_CONTROL, front),

@@ -50,7 +50,7 @@ timeout 900 "$out/run" "$out/commands.txt" >"$out/results.txt" || { echo "$name:
 
 # The modules this engine refuses, by file and line: those of the forms of
 # WebAssembly 3.0 (typed references, the types of garbage collection, tail
-# calls, more than one memory, tags, an initializer of a table), and one table
+# calls, more than one memory, an initializer of a table), and one table
 # of 4294967295 entries, past the 10000000 the reader takes.
 cat >"$out/refused-expected.txt" <<'REFUSED'
 br_on_non_null.wast.js:28
@@ -81,17 +81,8 @@ elem.wast.js:364
 elem.wast.js:370
 elem.wast.js:376
 elem.wast.js:382
-imports.wast.js:274
-imports.wast.js:280
-imports.wast.js:286
-imports.wast.js:292
-imports.wast.js:298
-imports.wast.js:4
-imports.wast.js:49
 instance.wast.js:22
-instance.wast.js:4
 instance.wast.js:40
-instance.wast.js:58
 instance.wast.js:69
 linking.wast.js:132
 linking.wast.js:143

@@ -6,13 +6,16 @@
  */
 
 /*
- * What instances of WebAssembly keep and share between them: memories, tables
- * and globals, and the process's number of each function type.
+ * What instances of WebAssembly keep and share between them: memories, tables,
+ * globals and tags, and the process's number of each function type; and the
+ * exceptions of tags.
  *
- * The bodies are those of the heap of vm/cell.h, shared (not owned by an
- * object): an instance refers to them as to any value, and so may a JavaScript
- * object later.  Each function that gives back a body gives the value of its
- * cell, which the caller pins.  Nothing here collects.
+ * The bodies are those of the heap of vm/cell.h.  Those of memories, tables,
+ * globals and tags are shared (not owned by an object): an instance refers to
+ * them as to any value, and so may a JavaScript object later.  An exception's
+ * is owned by the object that shows it.  Each function that gives back a body
+ * gives the value of its cell, which the caller pins.  Only wasm_exception_new
+ * collects.
  */
 
 #ifndef KEILAND_BROWSER_WASM_STORE_H
@@ -66,6 +69,23 @@ struct wasm_variable {
 	uint8_t changes;
 };
 
+/* A tag: what tells exceptions apart is which body it is. */
+struct wasm_tag_body {
+	struct vm_native native;
+	uint32_t type_number;		/* the process's number of its function type, which gives nothing */
+	uint32_t numbers;		/* what an exception carries of each kind */
+	uint32_t references;
+	uint8_t script;			/* the tag of whatever a script throws (WebAssembly.JSTag) */
+};
+
+/* What an object of an exception holds: its tag, then its numbers and its references behind the body. */
+struct wasm_exception {
+	struct vm_native native;
+	vm_value tag;
+	uint32_t numbers;
+	uint32_t references;
+};
+
 int wasm_memory_new(struct vm_heap *heap, struct wasm_limits limits, vm_value *result);
 int64_t wasm_memory_grow(struct vm_heap *heap, struct wasm_memory *memory, uint32_t pages);
 void wasm_memory_block_keep(struct wasm_memory_block *block);
@@ -81,15 +101,33 @@ int wasm_table_init(struct vm_heap *heap, struct wasm_table *to, uint32_t to_ind
 
 int wasm_variable_new(struct vm_heap *heap, uint8_t type, uint8_t changes, uint64_t bits, vm_value reference, vm_value *result);
 
+int wasm_tag_new(struct vm_heap *heap, uint32_t type_number, int script, vm_value *result);
+
+/*
+ * Makes the object of an exception of a tag, both in slots the collector
+ * knows, with numbers of zero and references of null, for the caller to write
+ * before anything else allocates.  Returns 0, ENOMEM or another errno value.
+ */
+int wasm_exception_new(struct vm_realm *realm, const vm_value *tag, const vm_value *prototype, vm_value *result);
+
+/* The body of an exception's object, or NULL for any other value. */
+struct wasm_exception *wasm_exception_of_object(vm_value value);
+
+/* Where an exception's numbers and references are, behind its body. */
+uint64_t *wasm_exception_numbers(struct wasm_exception *exception);
+vm_value *wasm_exception_references(struct wasm_exception *exception);
+
 /* Each reports the body when the value is one, or NULL. */
 struct wasm_memory *wasm_memory_of(vm_value value);
 struct wasm_table *wasm_table_of(vm_value value);
 struct wasm_variable *wasm_variable_of(vm_value value);
+struct wasm_tag_body *wasm_tag_of(vm_value value);
 
 /* Each reports the body of the object a script sees, or NULL. */
 struct wasm_memory *wasm_memory_of_object(vm_value value);
 struct wasm_table *wasm_table_of_object(vm_value value);
 struct wasm_variable *wasm_variable_of_object(vm_value value);
+struct wasm_tag_body *wasm_tag_of_object(vm_value value);
 
 #endif
 

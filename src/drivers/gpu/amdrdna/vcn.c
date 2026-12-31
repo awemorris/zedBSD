@@ -396,7 +396,7 @@ amdrdna_vcn_start(
 	spin_unlock_irqrestore(&vcn->lock, irq);
 
 	/* Marks the result. */
-	amdrdna_mark("A5 vcn ok fw=0x%08x enc=%u.%u dec=%u start=%s power=%s wptr=%s tmr=0x%llx irq=dec:%llu enc:%llu",
+	amdrdna_note("A5 vcn ok fw=0x%08x enc=%u.%u dec=%u start=%s power=%s wptr=%s tmr=0x%llx irq=dec:%llu enc:%llu",
 	    (unsigned)vcn->firmware.version_word,
 	    vcn->firmware.version.encode_major,
 	    vcn->firmware.version.encode_minor,
@@ -479,7 +479,7 @@ amdrdna_vcn_stop(
 		mutex_unlock(&vcn->decode_lock);
 
 		/* Marks the stop, for the log. */
-		amdrdna_mark("vcn stopped (%s), restarts %u", stopped ? "halted" : "not confirmed, held", vcn->restarts);
+		amdrdna_note("vcn stopped (%s), restarts %u", stopped ? "halted" : "not confirmed, held", vcn->restarts);
 	}
 
 	/* An engine not seen to stop keeps the memory its work pointed at. */
@@ -1611,7 +1611,7 @@ vcn_test_rings(
 	}
 
 	/* Marks the tests. */
-	amdrdna_mark("A5 vcn ring tests ok: decode scratch 0x%08x, encode read 0x%x to 0x%x",
+	amdrdna_note("A5 vcn ring tests ok: decode scratch 0x%08x, encode read 0x%x to 0x%x",
 	    (unsigned)value,
 	    (unsigned)before,
 	    (unsigned)after);
@@ -1674,7 +1674,7 @@ vcn_test_messages(
 	}
 
 	/* Marks the test. */
-	amdrdna_mark("A5 vcn message test ok: session %u created and destroyed, fence %u",
+	amdrdna_note("A5 vcn message test ok: session %u created and destroyed, fence %u",
 	    VCN_TEST_HANDLE,
 	    (unsigned)vcn->decode.sequence);
 

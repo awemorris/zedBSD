@@ -51,6 +51,7 @@ static void check_imports(void);
 static void check_limits(void);
 static void check_globals(void);
 static void check_exports(void);
+static void check_tags(void);
 static void check_start(void);
 static void check_elements(void);
 static void check_data(void);
@@ -99,6 +100,7 @@ main(void)
 	check_limits();
 	check_globals();
 	check_exports();
+	check_tags();
 	check_start();
 	check_elements();
 	check_data();
@@ -300,6 +302,7 @@ check_order(void)
 	image_section(&image, 3U, none, sizeof(none));
 	image_section(&image, 4U, none, sizeof(none));
 	image_section(&image, 5U, none, sizeof(none));
+	image_section(&image, 13U, none, sizeof(none));
 	image_section(&image, 6U, none, sizeof(none));
 	image_section(&image, 7U, none, sizeof(none));
 	image_section(&image, 9U, none, sizeof(none));
@@ -325,8 +328,18 @@ check_order(void)
 	expect_bad("row 2: data count after code", &image, -1, "order");
 
 	image_begin(&image);
-	image_section(&image, 13U, none, sizeof(none));
+	image_section(&image, 14U, none, sizeof(none));
 	expect_bad("row 2: unknown section", &image, -1, "unknown section");
+
+	image_begin(&image);
+	image_section(&image, 6U, none, sizeof(none));
+	image_section(&image, 13U, none, sizeof(none));
+	expect_bad("row 2: tag after global", &image, -1, "order");
+
+	image_begin(&image);
+	image_section(&image, 13U, none, sizeof(none));
+	image_section(&image, 5U, none, sizeof(none));
+	expect_bad("row 2: tag before memory", &image, -1, "order");
 }
 
 /* A section uses exactly its declared size. */
@@ -482,7 +495,7 @@ check_imports(void)
 	SECTION_BAD("row 6: name past U+10FFFF", 2U, "UTF-8", 0x01, 0x04, 0xf4, 0x90, 0x80, 0x80, 0x00, 0x03, 0x7f, 0x00);
 	SECTION_BAD("row 6: cut name", 2U, "UTF-8", 0x01, 0x02, 0xe2, 0x82, 0x00, 0x03, 0x7f, 0x00);
 	SECTION_BAD("row 6: lone continuation", 2U, "UTF-8", 0x01, 0x01, 0x80, 0x00, 0x03, 0x7f, 0x00);
-	SECTION_BAD("row 6: unknown kind", 2U, NULL, 0x01, 0x00, 0x00, 0x04, 0x00);
+	SECTION_BAD("row 6: unknown kind", 2U, "unknown import kind", 0x01, 0x00, 0x00, 0x05, 0x00);
 	SECTION_BAD("row 6: function of an unknown type", 2U, NULL, 0x01, 0x00, 0x00, 0x00, 0x00);
 }
 
@@ -583,7 +596,68 @@ check_exports(void)
 	SECTION_BAD("row 9: a table that is not there", 7U, NULL, 0x01, 0x01, 'a', 0x01, 0x00);
 	SECTION_BAD("row 9: a memory that is not there", 7U, NULL, 0x01, 0x01, 'a', 0x02, 0x00);
 	SECTION_BAD("row 9: a global that is not there", 7U, NULL, 0x01, 0x01, 'a', 0x03, 0x00);
-	SECTION_BAD("row 9: an unknown kind", 7U, NULL, 0x01, 0x01, 'a', 0x04, 0x00);
+	SECTION_BAD("row 9: a tag that is not there", 7U, "unknown index", 0x01, 0x01, 'a', 0x04, 0x00);
+	SECTION_BAD("row 9: an unknown kind", 7U, "unknown export kind", 0x01, 0x01, 'a', 0x05, 0x00);
+}
+
+/* The tags: an attribute of zero and a function type without results, imported first, exported by number. */
+static void
+check_tags(void)
+{
+	static struct image image;
+	struct wasm_module *module;
+
+	/* A tag imported and one defined, both exported. */
+	image_begin(&image);
+	ADD_SECTION(&image, 1U, 0x02, 0x60, 0x00, 0x00, 0x60, 0x02, 0x7f, 0x6f, 0x00);
+	ADD_SECTION(&image, 2U, 0x01, 0x00, 0x01, 't', 0x04, 0x00, 0x01);
+	ADD_SECTION(&image, 5U, 0x01, 0x00, 0x01);
+	ADD_SECTION(&image, 13U, 0x01, 0x00, 0x00);
+	ADD_SECTION(&image, 6U, 0x01, 0x7f, 0x00, 0x41, 0x00, 0x0b);
+	ADD_SECTION(&image, 7U, 0x02, 0x01, 'a', 0x04, 0x00, 0x01, 'b', 0x04, 0x01);
+	module = NULL;
+	expect_ok("row 10: a tag imported and a tag defined", &image, &module);
+	if (module != NULL) {
+		check("row 10: the tags are kept", module->tag_count == 2U && module->imported_tags == 1U &&
+		      module->tags[0].import == 0U && module->tags[0].type == 1U && module->tags[1].import == WASM_NONE &&
+		      module->tags[1].type == 0U && module->imports[0].kind == WASM_KIND_TAG && module->imports[0].index == 0U &&
+		      module->exports[0].kind == WASM_KIND_TAG && module->exports[1].index == 1U);
+		wasm_module_free(module);
+	}
+
+	image_begin(&image);
+	ADD_SECTION(&image, 1U, 0x01, 0x60, 0x00, 0x00);
+	ADD_SECTION(&image, 13U, 0x01, 0x00, 0x00);
+	ADD_SECTION(&image, 7U, 0x01, 0x01, 'a', 0x04, 0x01);
+	expect_bad("row 10: an export past the tags", &image, -1, "unknown index");
+
+	image_begin(&image);
+	ADD_SECTION(&image, 1U, 0x01, 0x60, 0x00, 0x00);
+	ADD_SECTION(&image, 13U, 0x01, 0x01, 0x00);
+	expect_bad("row 10: an attribute that is not 0", &image, -1, "exception attribute 1 not supported");
+
+	image_begin(&image);
+	ADD_SECTION(&image, 1U, 0x01, 0x60, 0x00, 0x00);
+	ADD_SECTION(&image, 13U, 0x01, 0x00, 0x09);
+	expect_bad("row 10: a tag of an unknown type", &image, -1, "unknown type 9");
+
+	image_begin(&image);
+	ADD_SECTION(&image, 1U, 0x01, 0x60, 0x00, 0x01, 0x7f);
+	ADD_SECTION(&image, 13U, 0x01, 0x00, 0x00);
+	expect_bad("row 10: a tag of a type with a result", &image, -1, "tag signature 0 has non-void return");
+
+	image_begin(&image);
+	ADD_SECTION(&image, 1U, 0x01, 0x60, 0x00, 0x00);
+	ADD_SECTION(&image, 2U, 0x01, 0x00, 0x00, 0x04, 0x01, 0x00);
+	expect_bad("row 10: an imported tag with an attribute", &image, -1, "exception attribute 1 not supported");
+
+	image_begin(&image);
+	ADD_SECTION(&image, 1U, 0x01, 0x60, 0x00, 0x01, 0x7f);
+	ADD_SECTION(&image, 2U, 0x01, 0x00, 0x00, 0x04, 0x00, 0x00);
+	expect_bad("row 10: an imported tag of a type with a result", &image, -1, "tag signature 0 has non-void return");
+
+	SECTION_BAD("row 10: too many tags", 13U, "too many tags", 0xc1, 0x84, 0x3d);
+	SECTION_BAD("row 10: no attribute", 13U, NULL, 0x01);
 }
 
 /* The start function: it exists, and takes and gives nothing. */
@@ -796,8 +870,10 @@ full_module(
 	ADD_SECTION(image, 3U, 0x01, 0x01);
 	ADD_SECTION(image, 4U, 0x01, 0x70, 0x01, 0x02, 0x03);
 	ADD_SECTION(image, 5U, 0x01, 0x01, 0x01, 0x02);
+	ADD_SECTION(image, 13U, 0x01, 0x00, 0x00);
 	ADD_SECTION(image, 6U, 0x01, 0x7f, 0x01, 0x41, 0x05, 0x0b);
-	ADD_SECTION(image, 7U, 0x04, 0x01, 'a', 0x00, 0x01, 0x01, 'm', 0x02, 0x00, 0x01, 't', 0x01, 0x00, 0x01, 'g', 0x03, 0x00);
+	ADD_SECTION(image, 7U, 0x05, 0x01, 'a', 0x00, 0x01, 0x01, 'm', 0x02, 0x00, 0x01, 't', 0x01, 0x00, 0x01, 'g', 0x03, 0x00,
+		    0x01, 'e', 0x04, 0x00);
 	ADD_SECTION(image, 8U, 0x00);
 	ADD_SECTION(image, 9U, 0x08,
 		    0x00, 0x41, 0x00, 0x0b, 0x01, 0x00,
@@ -828,7 +904,7 @@ check_full(void)
 		check("the full module's counts", module->type_count == 2U && module->import_count == 3U &&
 		      module->function_count == 2U && module->imported_functions == 1U && module->table_count == 2U &&
 		      module->imported_tables == 1U && module->global_count == 2U && module->imported_globals == 1U &&
-		      module->export_count == 4U && module->element_count == 8U && module->data_count == 2U &&
+		      module->export_count == 5U && module->tag_count == 1U && module->element_count == 8U && module->data_count == 2U &&
 		      module->custom_count == 1U && module->start == 0U && module->has_memory == 1U &&
 		      module->memory_imported == 0U);
 		wasm_module_free(module);

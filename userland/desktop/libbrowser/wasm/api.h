@@ -131,7 +131,7 @@ vm_value wasm_api_function_inside(vm_value value);
 /* A function of WebAssembly's that calls a function of a script's, for an import; index is its number in the module (api-function.c). */
 int wasm_api_import_function(struct vm_realm *realm, uint32_t type_number, uint32_t index, const vm_value *callee, vm_value *result);
 
-/* The object scripts see of a memory's, a table's or a global's body, made the first time; body is a slot (api-instance.c). */
+/* The object scripts see of a memory's, a table's, a global's or a tag's body, made the first time; body is a slot (api-instance.c). */
 int wasm_api_store_object(struct vm_realm *realm, const vm_value *body, vm_value *result);
 
 /* Puts Instance on the namespace object, a slot the collector knows: 0, or an errno value (api-instance.c). */

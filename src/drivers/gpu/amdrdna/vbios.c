@@ -85,7 +85,7 @@ amdrdna_a1v_vbios(
 	int error;
 
 	/* Says the stage starts. */
-	amdrdna_mark("A1v begin");
+	amdrdna_note("A1v begin");
 
 	/* Waits until ACPI has found its tables (they are found before the root is mounted). */
 	vbios_wait_root();
@@ -123,7 +123,7 @@ amdrdna_a1v_vbios(
 	}
 
 	/* Marks what the image says. */
-	amdrdna_mark("A1v ok vbios=%s %uB fwinfo=%u.%u caps=0x%x train=%u sclk=%uMHz mclk=%uMHz pptid=%u scratch=0x%x fwtop=%uK",
+	amdrdna_note("A1v ok vbios=%s %uB fwinfo=%u.%u caps=0x%x train=%u sclk=%uMHz mclk=%uMHz pptid=%u scratch=0x%x fwtop=%uK",
 	    vbios_source_name(device->vbios_source),
 	    (unsigned)device->vbios_bytes,
 	    (unsigned)info->firmware_format,
@@ -135,7 +135,7 @@ amdrdna_a1v_vbios(
 	    (unsigned)info->power_table_id,
 	    (unsigned)info->scratch_first,
 	    (unsigned)info->reserved_top_kib);
-	amdrdna_mark("A1v tables fwrsv=%u.%u fw=%uK@%uK drv=%uK@%uK pp=%u.%u rev%u %uB shutdown=%uC dpm=%u.%u",
+	amdrdna_note("A1v tables fwrsv=%u.%u fw=%uK@%uK drv=%uK@%uK pp=%u.%u rev%u %uB shutdown=%uC dpm=%u.%u",
 	    (unsigned)info->reserve_format,
 	    (unsigned)info->reserve_content,
 	    (unsigned)info->firmware_kib,
@@ -149,7 +149,7 @@ amdrdna_a1v_vbios(
 	    (unsigned)info->shutdown_temperature,
 	    (unsigned)info->board_format,
 	    (unsigned)info->board_content);
-	amdrdna_mark("A1v cmds post=0x%x enc=0x%x pclk=0x%x pg=0x%x crtc=0x%x dceclk=0x%x tx=0x%x aux=0x%x",
+	amdrdna_note("A1v cmds post=0x%x enc=0x%x pclk=0x%x pg=0x%x crtc=0x%x dceclk=0x%x tx=0x%x aux=0x%x",
 	    (unsigned)info->commands[AMDRDNA_VBIOS_COMMAND_POST].offset,
 	    (unsigned)info->commands[AMDRDNA_VBIOS_COMMAND_ENCODER].offset,
 	    (unsigned)info->commands[AMDRDNA_VBIOS_COMMAND_PIXEL_CLOCK].offset,

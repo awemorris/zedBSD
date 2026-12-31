@@ -43,6 +43,7 @@
  */
 
 #include <hal/hal.h>
+#include "drivers/generic/text-draw.h"
 #include "asm.h"
 #include "bsp.h"
 #include "defs.h"
@@ -93,12 +94,15 @@
 #define WATCH_FOREGROUND 0xffffffffU
 #define WATCH_BACKGROUND 0xff0000ffU
 
-/* The early console's colours: white on blue. */
-#define WATCH_CELL_ATTRIBUTE 0x1fU
+/*
+ * The early console's colours: white on blue.  A blue ground with black
+ * letters is what the cell painter shows as reverse video, white on blue.
+ */
+#define WATCH_CELL_ATTRIBUTE 0x10U
 
-/* The early console's grid. */
-#define WATCH_CELL_ROWS 25U
-#define WATCH_CELL_COLUMNS 80U
+/* The early console's grid at its largest; a row past the screen's is not painted. */
+#define WATCH_CELL_ROWS DRV_TEXT_ROWS
+#define WATCH_CELL_COLUMNS DRV_TEXT_COLUMNS
 
 /*
  * The report, one terminated line per row.
@@ -1233,7 +1237,7 @@ draw_plane(
 
 /*
  * Draws the report with the early console's cell painter, white on blue,
- * as far as its 80 by 25 grid goes.
+ * as far as its grid goes.
  */
 static void
 draw_cells(
@@ -1258,7 +1262,7 @@ draw_cells(
 			}
 
 			/* Draws the character into its cell of the framebuffer. */
-			arm64_framebuffer_cell(row, column, character, WATCH_CELL_ATTRIBUTE);
+			arm64_framebuffer_cell(row, column, character, WATCH_CELL_ATTRIBUTE, 0);
 		}
 	}
 }

@@ -334,7 +334,7 @@ amdrdna_a4_power(
 	int error;
 
 	/* Says the stage starts. */
-	amdrdna_mark("A4 begin");
+	amdrdna_note("A4 begin");
 	thermal = &device->thermal;
 
 	/* The unit's mailbox and the thermal block must both be listed. */
@@ -446,7 +446,7 @@ amdrdna_a4_power(
 
 	/* Marks the clocks the firmware reports, when it gave readings. */
 	if (thermal->clocked) {
-		amdrdna_mark("A4 clocks gfx=%uMHz average=%uMHz soc=%uMHz mem=%uMHz dcef=%uMHz disp=%uMHz busy=%u%% levels=%s",
+		amdrdna_note("A4 clocks gfx=%uMHz average=%uMHz soc=%uMHz mem=%uMHz dcef=%uMHz disp=%uMHz busy=%u%% levels=%s",
 		    thermal->gfx_clock,
 		    thermal->gfx_average,
 		    thermal->system_clock,
@@ -475,7 +475,7 @@ amdrdna_a4_power(
 		tier = "F";
 
 	/* Marks the result, and the readings on a line of their own (one mark line holds 160 columns). */
-	amdrdna_mark("A4 ok if=0x%x smu=%u.%u.%u mode=%s features=0x%08x%08x limit=%uC alert=%uC irq=%s",
+	amdrdna_note("A4 ok if=0x%x smu=%u.%u.%u mode=%s features=0x%08x%08x limit=%uC alert=%uC irq=%s",
 	    (unsigned)thermal->interface_version,
 	    (unsigned)((thermal->smu_version >> 16) & 0xffU),
 	    (unsigned)((thermal->smu_version >> 8) & 0xffU),
@@ -486,7 +486,7 @@ amdrdna_a4_power(
 	    thermal->limit,
 	    thermal->high_alert,
 	    path);
-	amdrdna_mark("A4 readings duty=%u%% fan=%urpm tach=%urpm driven=%u%% temp=%uC hotspot=%uC mem=%uC thm=%uC max=%uC",
+	amdrdna_note("A4 readings duty=%u%% fan=%urpm tach=%urpm driven=%u%% temp=%uC hotspot=%uC mem=%uC thm=%uC max=%uC",
 	    thermal->duty_percent,
 	    (unsigned)thermal->fan_speed,
 	    (unsigned)thermal->tachometer_speed,
@@ -577,7 +577,7 @@ amdrdna_power_stop(
 	error = smu_message(device, SMU_MESSAGE_UNLOAD, 0U, NULL);
 
 	/* Marks the undo, for the log, with the unload's answer. */
-	amdrdna_mark("shutdown: A4 undone, watch stopped, alerts masked, smu unload answered %d", error);
+	amdrdna_note("shutdown: A4 undone, watch stopped, alerts masked, smu unload answered %d", error);
 }
 
 /*
@@ -1097,7 +1097,7 @@ power_fan_duty(
 	/* The fan is the driver's from now on. */
 	thermal->duty_percent = percent;
 	thermal->mode = AMDRDNA_FAN_STATIC;
-	amdrdna_mark("A4 fan duty %u%% (limits 0x%08x, duty 0x%08x, mode 0x%08x)",
+	amdrdna_note("A4 fan duty %u%% (limits 0x%08x, duty 0x%08x, mode 0x%08x)",
 	    percent,
 	    (unsigned)limits,
 	    (unsigned)thermal_read(device, AMDRDNA_THM_REG_FAN_DUTY),
@@ -1189,7 +1189,7 @@ power_table_prepare(
 
 	/* The limits are valid from now on. */
 	thermal->table_built = true;
-	amdrdna_mark("A4 power table from the %s id=%u: edge %uC hotspot %uC mem %uC shutdown %uC controller %u features 0x%08x%08x",
+	amdrdna_note("A4 power table from the %s id=%u: edge %uC hotspot %uC mem %uC shutdown %uC controller %u features 0x%08x%08x",
 	    source,
 	    (unsigned)info->power_table_id,
 	    thermal->limits.edge,
@@ -1415,7 +1415,7 @@ power_features(
 	thermal->features_on = true;
 	thermal->mode = AMDRDNA_FAN_FIRMWARE;
 	thermal->duty_percent = 0U;
-	amdrdna_mark("A4 features %s on: 0x%08x%08x, fan mode word 0x%08x",
+	amdrdna_note("A4 features %s on: 0x%08x%08x, fan mode word 0x%08x",
 	    how,
 	    (unsigned)high,
 	    (unsigned)low,
@@ -1423,7 +1423,8 @@ power_features(
 
 	/* Says whether the graphics clock's levels run, when the boot line asked for them. */
 	if (thermal->clock_levels) {
-		amdrdna_mark("A4 features: graphics clock levels %s (permitted 0x%08x%08x)",
+		amdrdna_mark_if((low & AMDRDNA_SMU_FEATURE_GFX_LEVELS) == 0U,
+		    "A4 features: graphics clock levels %s (permitted 0x%08x%08x)",
 		    (low & AMDRDNA_SMU_FEATURE_GFX_LEVELS) != 0U ? "run" : "do not run",
 		    (unsigned)permitted_high,
 		    (unsigned)permitted);
@@ -1513,7 +1514,7 @@ power_features_off(
 
 	/* The features are not counted on from now on, whatever the answer. */
 	thermal->features_on = false;
-	amdrdna_mark("smu: all features off, answered %d", error);
+	amdrdna_note("smu: all features off, answered %d", error);
 }
 
 /*
@@ -1654,7 +1655,7 @@ power_clock_setup(
 	power_memory_clock(device);
 
 	/* Marks the setup with each step's answer. */
-	amdrdna_mark("A4 graphics clock: %u levels %u-%uMHz (%d), workload %d, averages %d, ceiling %d, boost %s",
+	amdrdna_note("A4 graphics clock: %u levels %u-%uMHz (%d), workload %d, averages %d, ceiling %d, boost %s",
 	    (unsigned)count,
 	    (unsigned)lowest,
 	    (unsigned)highest,
@@ -1729,7 +1730,7 @@ power_memory_clock(
 	/* The memory controller's answer about its workaround, marked. */
 	answer = 0U;
 	error = smu_message(device, SMU_MESSAGE_MEMORY_WORKAROUND, 0U, &answer);
-	amdrdna_mark("A4 memory clock: the memory controller's workaround answer 0x%08x (%d)", (unsigned)answer, error);
+	amdrdna_note("A4 memory clock: the memory controller's workaround answer 0x%08x (%d)", (unsigned)answer, error);
 
 	/* The ceiling and the floor at the highest level, while the display's arbiter allows the change. */
 	saved = amdrdna_display_memory_switch_begin(device);
@@ -1753,7 +1754,7 @@ power_memory_clock(
 	}
 
 	/* Marks the levels and each answer. */
-	amdrdna_mark("A4 memory clock: %u levels %u-%uMHz, held at %uMHz (ceiling %d, floor %d, arbiter 0x%08x)",
+	amdrdna_note("A4 memory clock: %u levels %u-%uMHz, held at %uMHz (ceiling %d, floor %d, arbiter 0x%08x)",
 	    (unsigned)count,
 	    (unsigned)lowest,
 	    (unsigned)highest,
@@ -2026,7 +2027,7 @@ power_alerts(
 	thermal->alerts_on = true;
 
 	/* Marks the alerts. */
-	amdrdna_mark("A4 alerts high=%uC low=0C control=0x%08x",
+	amdrdna_note("A4 alerts high=%uC low=0C control=0x%08x",
 	    thermal->high_alert,
 	    (unsigned)thermal_read(device, AMDRDNA_THM_REG_ALERT_CONTROL));
 }
@@ -2089,7 +2090,8 @@ power_interrupt_check(
 	thermal_write(device, AMDRDNA_THM_REG_ALERT_ENABLE, amdrdna_alert_clear_word());
 
 	/* Marks what came: the alerts, the messages and the entries. */
-	amdrdna_mark("A4 irq check low=%uC: low alerts %llu -> %llu, messages %llu -> %llu, entries %llu, unknown %llu",
+	amdrdna_mark_if(after == before,
+	    "A4 irq check low=%uC: low alerts %llu -> %llu, messages %llu -> %llu, entries %llu, unknown %llu",
 	    sensor + THERMAL_CHECK_ABOVE,
 	    (unsigned long long)before,
 	    (unsigned long long)after,
@@ -2237,7 +2239,7 @@ power_read(
 
 	/* Marks the two sources side by side once, a while after the stage. */
 	if (count == THERMAL_COMPARE_READING) {
-		amdrdna_mark("thermal reading %u: edge %uC hotspot %uC mem %uC fan %urpm; thm %uC max %uC tach %urpm driven %u%%",
+		amdrdna_note("thermal reading %u: edge %uC hotspot %uC mem %uC fan %urpm; thm %uC max %uC tach %urpm driven %u%%",
 		    count,
 		    readings.edge,
 		    readings.hotspot,

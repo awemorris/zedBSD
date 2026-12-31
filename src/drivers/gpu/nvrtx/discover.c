@@ -54,7 +54,7 @@ nvrtx_n0_discover(
 	int error;
 
 	/* Says which function the stage looks at. */
-	nvrtx_stage_mark("identify begin %04x:%04x at %02x:%02x.%u",
+	nvrtx_stage_note("identify begin %04x:%04x at %02x:%02x.%u",
 	    (unsigned)NVRTX_PCI_VENDOR,
 	    (unsigned)device->product,
 	    (unsigned)device->address.bus,
@@ -124,7 +124,7 @@ nvrtx_n0_discover(
 	ident1 = kern_mmio_read32((const uint8_t *)device->registers.address + NVRTX_REG_MC_IDENT_1);
 
 	/* Marks the raw values, so a refused chip still shows what it answered. */
-	nvrtx_stage_mark("identify ident0=%08x ident1=%08x flr=%s",
+	nvrtx_stage_note("identify ident0=%08x ident1=%08x flr=%s",
 	    (unsigned)ident0,
 	    (unsigned)ident1,
 	    device->flr != 0 ? "yes" : "no");
@@ -163,7 +163,7 @@ nvrtx_n0_discover(
 	} else if (product->chipset != device->chip.chipset) {
 		nvrtx_stage_mark("identify product %04x is listed as chip %03x", (unsigned)device->product, (unsigned)product->chipset);
 	} else if (product->name != NULL) {
-		nvrtx_stage_mark("identify product %s%s", product->name, product->laptop != 0 ? " (laptop)" : "");
+		nvrtx_stage_note("identify product %s%s", product->name, product->laptop != 0 ? " (laptop)" : "");
 	}
 
 	/* Succeeded: the chip is identified and the register page stays mapped until the release. */
@@ -192,7 +192,7 @@ nvrtx_n1_readout(
 	framebuffer = &boot_framebuffer;
 	error = kern_boot_framebuffer(DISCOVER_FRAMEBUFFER_HANDOFF, &boot_framebuffer);
 	if (error != 0) {
-		nvrtx_stage_mark("console no firmware framebuffer");
+		nvrtx_stage_note("console no firmware framebuffer");
 		return;
 	}
 
@@ -210,7 +210,7 @@ nvrtx_n1_readout(
 		device->gop_height = framebuffer->height;
 		device->gop_stride = framebuffer->pitch;
 		device->gop_format = framebuffer->format;
-		nvrtx_stage_mark("console gop %ux%u stride %u in bar%u at +%llx",
+		nvrtx_stage_note("console gop %ux%u stride %u in bar%u at +%llx",
 		    (unsigned)framebuffer->width,
 		    (unsigned)framebuffer->height,
 		    (unsigned)framebuffer->pitch,
@@ -220,7 +220,7 @@ nvrtx_n1_readout(
 	}
 
 	/* Otherwise the picture is another device's. */
-	nvrtx_stage_mark("console gop %ux%u at %llx is not on this GPU",
+	nvrtx_stage_note("console gop %ux%u at %llx is not on this GPU",
 	    (unsigned)framebuffer->width,
 	    (unsigned)framebuffer->height,
 	    (unsigned long long)framebuffer->physical_base);
@@ -307,7 +307,7 @@ discover_windows(
 			window->prefetchable = 1;
 
 		/* Marks the window and counts it. */
-		nvrtx_stage_mark("identify bar%u %s size %lluK at %llx",
+		nvrtx_stage_note("identify bar%u %s size %lluK at %llx",
 		    index,
 		    discover_bar_kind(window),
 		    (unsigned long long)(window->size >> 10),

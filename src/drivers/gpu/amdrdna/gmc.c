@@ -166,7 +166,7 @@ amdrdna_a2_memory(
 	int error;
 
 	/* Says the stage starts. */
-	amdrdna_mark("A2 begin");
+	amdrdna_note("A2 begin");
 
 	/* The blocks the stage writes must all be listed. */
 	error = memory_blocks(device);
@@ -266,7 +266,7 @@ amdrdna_a2_memory(
 	device->underflow_after = memory_underflow(device);
 
 	/* Marks the result. */
-	amdrdna_mark("A2 ok bar0=%lluMiB pool=2 cpu=%lluMiB gpu=%lluMiB fb=0x%llx-0x%llx gart=0x%llx+%lluMiB table=+0x%llx ih=ready underflow=%u",
+	amdrdna_note("A2 ok bar0=%lluMiB pool=2 cpu=%lluMiB gpu=%lluMiB fb=0x%llx-0x%llx gart=0x%llx+%lluMiB table=+0x%llx ih=ready underflow=%u",
 	    (unsigned long long)((device->window_from + device->window.size) >> 20),
 	    (unsigned long long)(device->cpu_pool.free_bytes >> 20),
 	    (unsigned long long)(device->gpu_pool.free_bytes >> 20),
@@ -301,7 +301,7 @@ amdrdna_a2_stop(
 	memory_restore_contexts(device);
 
 	/* Marks the undo, for the log of the reboot. */
-	amdrdna_mark("shutdown: A2 undone, interrupt ring off, hub contexts restored");
+	amdrdna_note("shutdown: A2 undone, interrupt ring off, hub contexts restored");
 }
 
 /*
@@ -357,7 +357,7 @@ amdrdna_a2_restart(
 	int error;
 
 	/* Says the setup starts. */
-	amdrdna_mark("A2 again after the reset, %llu table entries kept", (unsigned long long)entries);
+	amdrdna_note("A2 again after the reset, %llu table entries kept", (unsigned long long)entries);
 
 	/* The table's entries, from the copy or unused. */
 	table = memory_cpu(device, device->gart_table);
@@ -423,7 +423,7 @@ amdrdna_a2_restart(
 
 	/* Marks the result. */
 	word = memory_underflow(device);
-	amdrdna_mark("A2 ok again gart=0x%llx table=+0x%llx underflow=%u",
+	amdrdna_note("A2 ok again gart=0x%llx table=+0x%llx underflow=%u",
 	    (unsigned long long)device->gart_start,
 	    (unsigned long long)device->gart_table,
 	    (unsigned)word);
@@ -1182,7 +1182,8 @@ memory_grow(
 
 	/* The layout for the larger window. */
 	error = amdrdna_plan_layout(device);
-	amdrdna_mark("A2 window grown %lluMiB -> %lluMiB at 0x%llx, doorbells at 0x%llx, layout cpu=0-%lluMiB gpu=%llu-%lluMiB (%d)",
+	amdrdna_mark_if(error != 0,
+	    "A2 window grown %lluMiB -> %lluMiB at 0x%llx, doorbells at 0x%llx, layout cpu=0-%lluMiB gpu=%llu-%lluMiB (%d)",
 	    (unsigned long long)(before >> 20),
 	    (unsigned long long)(device->vram_window_bytes >> 20),
 	    (unsigned long long)device->vram_bus,
@@ -1280,7 +1281,7 @@ memory_windows(
 	}
 
 	/* Marks the windows. */
-	amdrdna_mark("A2 window +0x%llx-0x%llx at 0x%llx, doorbells %uKiB at 0x%llx",
+	amdrdna_note("A2 window +0x%llx-0x%llx at 0x%llx, doorbells %uKiB at 0x%llx",
 	    (unsigned long long)from,
 	    (unsigned long long)window,
 	    (unsigned long long)device->window.physical_address,
@@ -1338,7 +1339,7 @@ memory_pools(
 	amdrdna_pool_hold(&device->gart_space, 0U, MEMORY_GART_GUARD_BYTES);
 
 	/* Marks the pools. */
-	amdrdna_mark("A2 pools cpu=%lluMiB in %u runs, gpu=%lluMiB in %u runs",
+	amdrdna_note("A2 pools cpu=%lluMiB in %u runs, gpu=%lluMiB in %u runs",
 	    (unsigned long long)(device->cpu_pool.free_bytes >> 20),
 	    device->cpu_pool.span_count,
 	    (unsigned long long)(device->gpu_pool.free_bytes >> 20),
@@ -1446,7 +1447,7 @@ memory_table(
 	}
 
 	/* Marks the table. */
-	amdrdna_mark("A2 table vram=+0x%llx entries=%llu gart=0x%llx-0x%llx scratch=+0x%llx dummy=0x%llx",
+	amdrdna_note("A2 table vram=+0x%llx entries=%llu gart=0x%llx-0x%llx scratch=+0x%llx dummy=0x%llx",
 	    (unsigned long long)device->gart_table,
 	    (unsigned long long)entries,
 	    (unsigned long long)device->gart_start,
@@ -1488,7 +1489,7 @@ memory_mark_hubs(
 			device->context_before[hub][context] = hub_read(device, hub, AMDRDNA_HUB_CONTEXT_CONTROL, context);
 
 		/* Marks the hub's words. */
-		amdrdna_mark("A2 %s hub before: l1=0x%08x l2=0x%08x ctx0=0x%08x ctx1=0x%08x aperture=0x%x-0x%x bypass=0x%x/0x%x fault=0x%08x",
+		amdrdna_note("A2 %s hub before: l1=0x%08x l2=0x%08x ctx0=0x%08x ctx1=0x%08x aperture=0x%x-0x%x bypass=0x%x/0x%x fault=0x%08x",
 		    hub_names[hub],
 		    (unsigned)hub_read(device, hub, AMDRDNA_HUB_TRANSLATION_CONTROL, 0U),
 		    (unsigned)hub_read(device, hub, AMDRDNA_HUB_CACHE_CONTROL, 0U),
@@ -1691,7 +1692,7 @@ memory_hub_check(
 	}
 
 	/* Marks the hub's new main words. */
-	amdrdna_mark("A2 %s hub: l1=0x%08x l2=0x%08x ctx0=0x%08x ctx1=0x%08x base=0x%08x%08x",
+	amdrdna_note("A2 %s hub: l1=0x%08x l2=0x%08x ctx0=0x%08x ctx1=0x%08x base=0x%08x%08x",
 	    hub_names[hub],
 	    (unsigned)hub_read(device, hub, AMDRDNA_HUB_TRANSLATION_CONTROL, 0U),
 	    (unsigned)hub_read(device, hub, AMDRDNA_HUB_CACHE_CONTROL, 0U),

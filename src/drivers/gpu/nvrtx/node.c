@@ -135,7 +135,7 @@ nvrtx_node_start(
 	int error;
 
 	/* The display's frames need the window and a head of the driver's own. */
-	nvrtx_stage_mark("gpu-device begin");
+	nvrtx_stage_note("gpu-device begin");
 	if (gpu->memory_state.bar1_ready == 0) {
 		nvrtx_stage_mark("gpu-device fail: no bar1 window");
 		return ENODEV;
@@ -293,7 +293,7 @@ nvrtx_node_stop(
 	if (error == 0) {
 		node->device = NULL;
 	} else if (error == EBUSY) {
-		nvrtx_stage_mark("unload shutdown: the GPU device is offline; opens remain until the reset");
+		nvrtx_stage_note("unload shutdown: the GPU device is offline; opens remain until the reset");
 	} else {
 		nvrtx_stage_mark("unload shutdown: the GPU device was not withdrawn (%d)", error);
 	}

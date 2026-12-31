@@ -956,6 +956,10 @@ texture_copy_device(
 	int in_place;
 	int status;
 
+	/* A rectangle of no pixels has nothing for the device, which makes no image of no size. */
+	if (width == 0 || height == 0)
+		return 0;
+
 	/* A framebuffer object is read (the surface's rows run the other way) into a colour texture of one sample, not another's. */
 	state = gles_state(context);
 	if (state == NULL ||

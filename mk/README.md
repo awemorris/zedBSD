@@ -440,6 +440,7 @@ This defines how the project's LLVM (clang, lld, llvm-ar and so on) is fetched a
 The extracted source is judged by the archive and patch hashes recorded in `.patched`, and is used as it is when they
 match. The install location (`build/llvm/`), the source (`build/llvm-source/`) and the work directory
 (`build/llvm-build/`) are directly under the repository's `build/`, not under `BUILD`, and are shared between platforms.
+A `BUILD` that is one of these directories or lies in one, also through a symbolic link, stops the make with an error.
 `KERNEL_LTO_CFLAGS` is derived from the value of `KERNEL_LTO`, but the current platform `vmunix.mk` files do not use it.
 
 ### 5.2 `mk/toolchain-gcc/`

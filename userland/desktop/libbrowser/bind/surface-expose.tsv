@@ -1739,6 +1739,20 @@ M	GPUAdapterInfo	description	native:bind_webgpu_get
 M	GPUAdapterInfo	subgroupMinSize	native:bind_webgpu_get
 M	GPUAdapterInfo	subgroupMaxSize	native:bind_webgpu_get
 M	GPUAdapterInfo	isFallbackAdapter	native:bind_webgpu_get
+X	GPUBuffer	lazy	illegal	wrap
+R	GPUBuffer	object
+M	GPUBuffer	size	native:bind_webgpu_get
+M	GPUBuffer	usage	native:bind_webgpu_get
+M	GPUBuffer	mapState	native:bind_webgpu_get
+M	GPUBuffer	label	native:bind_webgpu_get,bind_webgpu_set
+M	GPUBuffer	destroy	native:bind_webgpu_call
+M	GPUBuffer	getMappedRange	native:bind_webgpu_call
+M	GPUBuffer	mapAsync	native:bind_webgpu_call
+M	GPUBuffer	unmap	native:bind_webgpu_call
+X	GPUBufferUsage	lazy	illegal	none
+R	GPUBufferUsage	object
+X	GPUMapMode	lazy	illegal	none
+R	GPUMapMode	object
 X	GPUDevice	lazy	illegal	wrap
 R	GPUDevice	bind:BIND_EVENT_TARGET
 M	GPUDevice	features	native:bind_webgpu_get
@@ -1750,7 +1764,7 @@ M	GPUDevice	onuncapturederror	absent
 M	GPUDevice	label	native:bind_webgpu_get,bind_webgpu_set
 M	GPUDevice	createBindGroup	absent
 M	GPUDevice	createBindGroupLayout	absent
-M	GPUDevice	createBuffer	absent
+M	GPUDevice	createBuffer	native:bind_webgpu_call
 M	GPUDevice	createCommandEncoder	absent
 M	GPUDevice	createComputePipeline	absent
 M	GPUDevice	createComputePipelineAsync	absent
@@ -1774,9 +1788,9 @@ X	GPUQueue	lazy	illegal	wrap
 R	GPUQueue	object
 M	GPUQueue	label	native:bind_webgpu_get,bind_webgpu_set
 M	GPUQueue	copyExternalImageToTexture	absent
-M	GPUQueue	onSubmittedWorkDone	absent
+M	GPUQueue	onSubmittedWorkDone	native:bind_webgpu_call
 M	GPUQueue	submit	absent
-M	GPUQueue	writeBuffer	absent
+M	GPUQueue	writeBuffer	native:bind_webgpu_call
 M	GPUQueue	writeTexture	absent
 X	GPUSupportedFeatures	lazy	illegal	wrap
 R	GPUSupportedFeatures	object

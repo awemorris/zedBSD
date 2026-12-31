@@ -273,7 +273,8 @@ arm64_boot_parameter_given(
  * board.h names one; "<board>.framebuffer.phys", ".size", ".width",
  * ".height", ".pitch" and ".format" are the console's framebuffer, each a
  * 64-bit word, all present or all absent.  <board> is board.h's
- * ARM64_BOARD_HANDOFF.
+ * ARM64_BOARD_HANDOFF.  "early.text" is the copy of the early console's
+ * screen (drivers/generic/early-text.h).
  */
 void *
 hal_get_arch_handoff(
@@ -321,6 +322,11 @@ hal_get_arch_handoff(
 				return &framebuffer_values[index];
 		}
 	}
+
+	/* Exposes what the early console shows, for the kernel's console to go on from. */
+	match = handoff_name_is(name, "early.text");
+	if (match)
+		return (void *)arm64_cons_early_text();
 
 	/* Reports an unavailable or unknown architecture handoff. */
 	return NULL;
