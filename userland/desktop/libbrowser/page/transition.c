@@ -105,9 +105,6 @@ page_view_transition(
 	int step)
 {
 	struct page *page;
-	struct layout_transition_name *entry;
-	const struct layout_box *box;
-	size_t index;
 	int changed;
 	int error;
 
@@ -130,16 +127,8 @@ page_view_transition(
 		/* A page that shows nothing has no old state to capture. */
 		if (page->layout.root != NULL)
 			error = layout_transition_measure(&page->layout, &page->transition, 1);
-		for (index = 0; error == 0 && index < page->transition.count; index++) {
-			entry = &page->transition.names[index];
-			box = NULL;
-			if (!entry->is_root) {
-				box = layout_transition_box(&page->transition, page->layout.root, entry->name, 0);
-				if (box == NULL)
-					continue;
-			}
-			error = paint_transition_capture(&page->layout, &page->transition, box, &entry->old_image);
-		}
+		if (error == 0)
+			error = page_view_transition_capture(page, &page->layout, &page->transition);
 		if (error == 0 && page->layout.root != NULL)
 			error = page_view_transition_look(page->document, &page->transition, page->layout.root, 1, &changed);
 		if (error != 0) {
@@ -170,6 +159,48 @@ page_view_transition(
 	page->transition_ticked = page->now;
 	page->transition_generation++;
 	return 1;
+}
+
+/*
+ * Takes the pictures of a transition's old state from its laid out tree (the page's own or a frame's): the root's and
+ * each named box's, with the latest scenes of the frames of other agents they show.  Reports 0, E2BIG (more names or
+ * memory than a transition takes, which is then to be skipped), ENOMEM or the painting's error.
+ */
+int
+page_view_transition_capture(
+	struct page *page,
+	const struct layout_tree *tree,
+	struct layout_transition *transition)
+{
+	struct layout_transition_name *entry;
+	const struct layout_box *box;
+	paint_frame_lookup lookup;
+	size_t room;
+	size_t index;
+	int error;
+
+	if (transition->count > PAGE_TRANSITION_NAMES_MAX)
+		return E2BIG;
+	lookup = NULL;
+	if (page->frame_calls != NULL)
+		lookup = page->frame_calls->remote_scene;
+
+	/* Each name's picture, of what is left of the memory a transition takes. */
+	room = PAGE_TRANSITION_BYTES_MAX;
+	for (index = 0; index < transition->count; index++) {
+		entry = &transition->names[index];
+		box = NULL;
+		if (!entry->is_root) {
+			box = layout_transition_box(transition, tree->root, entry->name, 0);
+			if (box == NULL)
+				continue;
+		}
+		error = paint_transition_capture(tree, transition, box, lookup, page->frame_calls_context, room, &entry->old_image);
+		if (error != 0)
+			return error;
+		room -= entry->old_image->bytes;
+	}
+	return 0;
 }
 
 /* Sets what a script's animation of a pseudo-element of a name gives now (empty text: nothing), and has the page laid out again. */

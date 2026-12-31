@@ -209,7 +209,11 @@ struct paint_item {
 	layout_unit radius[4][2];
 	/* A rounded rectangle's ring: it covers only this far in from its edge (a border of one width and color); 0: the whole. */
 	layout_unit ring;
-	/* A frame item's frame number (PAINT_FRAME). */
+	/*
+	 * A frame item's frame number (PAINT_FRAME), or with PAINT_FRAME_HELD the address of a scene the list holds.  The
+	 * scene's rectangle (fill_x, fill_y, fill_width, fill_height) is then drawn over the item's, scaled to it, and
+	 * faded by fade when faded is set.
+	 */
 	uint64_t frame;
 	/* A video item's layer number, whether a layer may show it, and the video's size in pixels (PAINT_VIDEO). */
 	uint32_t layer;
@@ -241,7 +245,8 @@ struct paint_item {
 	/*
 	 * A text item whose glyphs show an image (image set) in place of its color: one tile of the image, its top left
 	 * (fill_x, fill_y) from the item's (x, y) and its size, repeated on both axes (a clip around the item bounds an
-	 * axis that does not repeat).  The color's alpha fades it.
+	 * axis that does not repeat).  The color's alpha fades it.  A frame item that holds a scene (PAINT_FRAME_HELD):
+	 * the rectangle of the scene drawn over the item's, which a scale of the list leaves as it is.
 	 */
 	layout_unit fill_x;
 	layout_unit fill_y;
@@ -456,8 +461,9 @@ struct paint_box {
  * item points to them: they live in the list's arena, or in the arena of a
  * frame's list, which the list keeps (frames) as long as its items.  Scaling
  * or copying a group makes its own copy in the arena of the list it goes
- * into, and a snapshot keeps its own (struct paint_snapshot), so nothing of
- * a list released is pointed to by another list or a drawing.
+ * into, and a view transition's picture is a scene of its own, which each list
+ * that draws it keeps, so nothing of a list released is pointed to by another
+ * list or a drawing.
  */
 struct paint_list {
 	struct wb_arena arena;
@@ -642,6 +648,17 @@ struct paint_scene_live {
  */
 typedef struct paint_scene *(*paint_frame_lookup)(void *context, uint64_t frame, layout_unit *scroll_x, layout_unit *scroll_y);
 
+/* A frame item whose frame is a scene the list holds (a view transition's picture): the rest of the number is its address. */
+#define PAINT_FRAME_HELD	(UINT64_C(1) << 63)
+
+/*
+ * Takes a picture of what is painted of a box (NULL: the page's live content without its named boxes), with the latest
+ * scenes of the frames of other agents it shows (lookup, NULL: none), which may hold at most room bytes.  Reports 0,
+ * E2BIG (more than room), ENOMEM or the painting's error.
+ */
+int paint_transition_capture(const struct layout_tree *tree, const struct layout_transition *transition, const struct layout_box *box, paint_frame_lookup lookup, void *context, size_t room, struct paint_picture **out);
+void paint_picture_release(struct paint_picture *picture);
+
 /*
  * What one drawing of a scene draws (paint_frames_resolve): when the
  * scene has frame items (resolved), a list of its items with each frame
@@ -795,29 +812,19 @@ struct paint_clips {
 };
 
 /*
- * What was painted of an element (or of the page without its named elements) for a view transition: the items
- * with their glyphs, where they were and the size of the border box they belong to.  The items point only at
- * what the snapshot owns: every image record is one of images (items that showed the same bitmap share one) and
- * keeps its pixels by a hold (a record without a hold has no pixels either: a video's stand-in), every filter
- * list is a part of filters, every filter's program is a block of programs, every blurred shadow is one of
- * shadows.
+ * A picture of what was painted of an element (or of the page without its named elements) for a view transition,
+ * which outlives the page it was taken of: a scene of its own (held), the border box it is of and the rectangle
+ * its items cover (ink, which may reach past the box: shadows, blurs), in the coordinates it was painted in, and
+ * the memory it holds.  A list draws it by a frame item whose frame is the scene (PAINT_FRAME_HELD).
  */
-struct paint_snapshot {
-	struct paint_item *items;
-	size_t count;
-	struct paint_glyph *glyphs;
-	size_t glyph_count;
-	struct img_bitmap *images;
-	size_t image_count;
-	struct css_filter *filters;
-	size_t filter_count;
-	unsigned char *programs;
-	struct paint_shadow *shadows;
-	size_t shadow_count;
+struct paint_picture {
+	struct paint_scene *scene;
 	layout_unit x;
 	layout_unit y;
 	layout_unit width;
 	layout_unit height;
+	struct layout_rect ink;
+	size_t bytes;
 };
 
 /*
@@ -974,8 +981,6 @@ struct paint_mask_area {
 };
 /* Finds that area: the border box grown to where its shadows and outline reach; 0 for an inline box whose spans are not found. */
 int paint_mask_area(const struct layout_box *box, struct paint_mask_area *area);
-int paint_transition_capture(const struct layout_tree *tree, const struct layout_transition *transition, const struct layout_box *box, struct paint_snapshot **out);
-void paint_snapshot_release(struct paint_snapshot *snapshot);
 int paint_build(struct paint_list *list, const struct layout_tree *tree);
 void paint_release(struct paint_list *list);
 void paint_list_init(struct paint_list *list);
@@ -1033,8 +1038,12 @@ void paint_scene_retain(struct paint_scene *scene);
 void paint_scene_release(struct paint_scene *scene);
 void paint_drawing_init(struct paint_drawing *drawing);
 int paint_frames_resolve(const struct paint_scene *scene, paint_frame_lookup lookup, void *context, struct paint_drawing *drawing);
+/* Resolves the pictures a list holds into a drawing (its faces text's and the pictures'); a list holding none is left as it is (not resolved). */
+int paint_list_open_held(const struct paint_list *list, const struct text_system *text, struct paint_drawing *drawing);
 const struct paint_list *paint_drawing_list(const struct paint_scene *scene, const struct paint_drawing *drawing);
 void paint_drawing_release(struct paint_drawing *drawing);
+/* Scales a list's items from an index on about a point, as a box's scale does (what it changes copied into the list's arena). */
+int paint_list_scale(struct paint_list *list, size_t first, float scale_x, float scale_y, layout_unit origin_x, layout_unit origin_y);
 int paint_add_ring(struct paint_list *list, layout_unit x, layout_unit y, layout_unit width, layout_unit height, layout_unit thickness, uint32_t color);
 int paint_add_rect(struct paint_list *list, layout_unit x, layout_unit y, layout_unit width, layout_unit height, uint32_t color);
 int paint_add_round_rect(struct paint_list *list, layout_unit x, layout_unit y, layout_unit width, layout_unit height, layout_unit radius, uint32_t color);

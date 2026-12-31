@@ -1297,7 +1297,7 @@ struct layout_highlights {
 	struct wb_vector styles;
 };
 
-struct paint_snapshot;
+struct paint_picture;
 
 /*
  * One name of a view transition (https://drafts.csswg.org/css-view-transitions-1/): the root or an element, what
@@ -1321,7 +1321,7 @@ struct layout_transition_name {
 	/* The elements captured (only their addresses are compared, no node is kept alive; NULL: none). */
 	const struct dom_node *old_node;
 	const struct dom_node *new_node;
-	struct paint_snapshot *old_image;
+	struct paint_picture *old_image;
 	/*
 	 * The declarations of the captured properties the group's rule takes (the new state's, or the old one's without one), and the
 	 * old state's backdrop-filter, which the group's animation starts from; allocated, NULL before the capture.

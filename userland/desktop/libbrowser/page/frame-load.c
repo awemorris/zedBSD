@@ -9763,14 +9763,11 @@ frame_view_transition_held(
 	int step)
 {
 	struct frame_cache_entry *entry;
-	struct layout_transition_name *name;
 	struct page_child_tree *record;
 	struct layout_tree *tree;
 	struct bind_window *window;
 	struct bind_window *window0;
-	const struct layout_box *box;
 	uint64_t epoch0;
-	size_t index;
 	int changed;
 	int error;
 
@@ -9819,16 +9816,8 @@ frame_view_transition_held(
 		entry->transition.heap = page->heap;
 		entry->transition.serials = &page->transition_serial;
 		error = layout_transition_measure(tree, &entry->transition, 1);
-		for (index = 0; error == 0 && index < entry->transition.count; index++) {
-			name = &entry->transition.names[index];
-			box = NULL;
-			if (!name->is_root) {
-				box = layout_transition_box(&entry->transition, tree->root, name->name, 0);
-				if (box == NULL)
-					continue;
-			}
-			error = paint_transition_capture(tree, &entry->transition, box, &name->old_image);
-		}
+		if (error == 0)
+			error = page_view_transition_capture(page, tree, &entry->transition);
 
 		/* What the rules take of the old state, read while its boxes are held. */
 		if (error == 0)
