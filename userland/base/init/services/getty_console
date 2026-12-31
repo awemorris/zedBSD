@@ -5,3 +5,6 @@ after=syslogd,networking
 restart=always
 required=YES
 last=yes
+options=swap_ctrl_caps,swap_alt_super
+option-swap_ctrl_caps=switch off Swap the left Ctrl and Caps Lock keys of the text console
+option-swap_alt_super=switch off Swap the Alt and Super keys of the text console
