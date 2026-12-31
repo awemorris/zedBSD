@@ -31,6 +31,12 @@
 /* About the most work, in pixels drawn, left in the recording before it is submitted: within the time a device may take. */
 #define CONTEXT_MOST_WORK	(UINT64_C(1) << 26)
 
+/* A name of OpenGL ES's list that an extension of the page needs, and its bit of device_extensions. */
+struct context_device_name {
+	const char *name;
+	unsigned bit;
+};
+
 /* The uses of the process's contexts, which order them (webgl_context_used). */
 static uint64_t context_uses;
 
@@ -664,17 +670,27 @@ static void
 context_device_ask(
 	struct webgl_context *context)
 {
+	static const struct context_device_name names[] = {
+		{ "GL_EXT_texture_filter_anisotropic", WEBGL_DEVICE_ANISOTROPY },
+		{ "GL_OES_texture_float", WEBGL_DEVICE_FLOAT },
+		{ "GL_OES_texture_float_linear", WEBGL_DEVICE_FLOAT_LINEAR },
+		{ "GL_OES_texture_half_float", WEBGL_DEVICE_HALF },
+		{ "GL_OES_texture_half_float_linear", WEBGL_DEVICE_HALF_LINEAR }
+	};
 	const char *extensions;
+	size_t index;
 	int listed;
 
 	/* The list of the current context. */
 	extensions = (const char *)glGetString(GL_EXTENSIONS);
 
-	/* Anisotropic filtering. */
+	/* The bit of each name it lists. */
 	context->device_extensions = 0U;
-	listed = context_extension_listed(extensions, "GL_EXT_texture_filter_anisotropic");
-	if (listed)
-		context->device_extensions |= WEBGL_DEVICE_ANISOTROPY;
+	for (index = 0U; index < sizeof(names) / sizeof(names[0]); index++) {
+		listed = context_extension_listed(extensions, names[index].name);
+		if (listed)
+			context->device_extensions |= names[index].bit;
+	}
 }
 
 /* Asks OpenGL ES for the limits once, holding the units and the attributes to what a page is told of. */

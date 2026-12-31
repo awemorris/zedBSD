@@ -125,8 +125,12 @@ struct webgl_dead {
 	uint64_t bytes;
 };
 
-/* The bits of device_extensions: anisotropic filtering. */
-#define WEBGL_DEVICE_ANISOTROPY	0x1U
+/* The bits of device_extensions: anisotropic filtering, float and half float textures and their linear filtering. */
+#define WEBGL_DEVICE_ANISOTROPY		0x01U
+#define WEBGL_DEVICE_FLOAT		0x02U
+#define WEBGL_DEVICE_FLOAT_LINEAR	0x04U
+#define WEBGL_DEVICE_HALF		0x08U
+#define WEBGL_DEVICE_HALF_LINEAR	0x10U
 
 /* The most levels a texture has (a side of 16384), and the faces. */
 #define WEBGL_LEVELS	15
@@ -429,6 +433,12 @@ struct webgl_context {
 	int anisotropic;
 	int renderer_info;
 
+	/* Whether WebGL 1's extensions of float and half float textures, and those of their linear filtering, are on. */
+	int float_textures;
+	int float_linear;
+	int half_textures;
+	int half_linear;
+
 	/* What the device's OpenGL ES lists that an extension of the page needs (WEBGL_DEVICE_*), read once when the context is made. */
 	unsigned device_extensions;
 
@@ -717,12 +727,15 @@ void webgl_memory_give(struct webgl_context *context, uint64_t bytes);
 uint64_t webgl_memory_held(void);
 void webgl_memory_refused(struct webgl_context *context, const char *function, const char *message);
 
+/* The bytes OpenGL ES keeps of a texel of a type, 4, 8 or 16 (texture-pixels.c). */
+uint64_t webgl_texel_kept(GLenum type);
+
 /*
  * A texture's count of memory (texture.c): bytes_with is what it would hold
  * with a level of a size, reserve counts that many before OpenGL ES is given
  * the level (0 or ENOMEM), and settle gives back what the levels do not use.
  */
-uint64_t webgl_texture_bytes_with(const struct webgl_texture *texture, GLenum target, GLint level, GLsizei width, GLsizei height);
+uint64_t webgl_texture_bytes_with(const struct webgl_texture *texture, GLenum target, GLint level, GLsizei width, GLsizei height, GLenum type);
 int webgl_texture_reserve(struct webgl_context *context, struct webgl_texture *texture, uint64_t bytes);
 void webgl_texture_settle(struct webgl_context *context, struct webgl_texture *texture);
 

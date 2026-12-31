@@ -13,7 +13,9 @@
  * bytes are read once into that copy.  Without either, OpenGL ES reads the
  * page's bytes itself, by the page's row alignment.  A picture is written as
  * bytes of the format and type, turned over and multiplied as it asks, and
- * then given like the page's bytes.
+ * then given like the page's bytes.  Floats and half floats are taken once
+ * the page asked for their extensions; a picture's channels are then parts
+ * of 255 as floats.
  */
 
 #include "webgl/internal.h"
@@ -21,11 +23,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The most bytes one level may take in OpenGL ES, which keeps four a texel. */
+/* The most bytes one level may take in OpenGL ES (webgl_texel_kept a texel). */
 #define PIXELS_MOST_LEVEL_BYTES		(UINT64_C(1) << 30)
-
-/* The bytes of a texel OpenGL ES keeps of the unsized formats. */
-#define PIXELS_KEPT_BYTES		4U
 
 static void pixels_image(struct webgl_context *context, GLenum target, GLint level, GLint internal_format, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const struct webgl_bytes *bytes, int settled);
 static void pixels_sub_image(struct webgl_context *context, GLenum target, GLint level, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, const struct webgl_bytes *bytes, int settled);
@@ -33,8 +32,10 @@ static unsigned char *pixels_convert(const struct webgl_context *context, GLenum
 static void pixels_texel_write(unsigned char *texel, uint32_t colour, GLenum format, GLenum type, int multiply);
 static int pixels_format_check(struct webgl_context *context, const char *function, GLenum format, GLenum type);
 static int pixels_format_valid(GLenum format);
-static int pixels_type_valid(GLenum type);
+static int pixels_type_valid(const struct webgl_context *context, GLenum type);
+static int pixels_floating(GLenum type);
 static int pixels_pair_valid(GLenum format, GLenum type);
+static size_t pixels_channels(GLenum format);
 static size_t pixels_texel_bytes(GLenum format, GLenum type);
 static uint64_t pixels_required(GLsizei width, GLsizei height, size_t texel, GLint alignment);
 static int pixels_view_check(struct webgl_context *context, const char *function, GLenum type, const struct webgl_bytes *bytes, uint64_t required);
@@ -43,6 +44,12 @@ static unsigned char *pixels_copy(const struct webgl_context *context, GLenum fo
 static void pixels_premultiply(unsigned char *pixels, size_t texels, GLenum format, GLenum type);
 static void pixels_premultiply_bytes(unsigned char *texel, GLenum format);
 static void pixels_premultiply_short(unsigned char *texel, GLenum type);
+static void pixels_premultiply_float(unsigned char *texel, GLenum format, GLenum type);
+static float pixels_channel_read(const unsigned char *at, GLenum type);
+static void pixels_channel_write(unsigned char *at, GLenum type, float value);
+static void pixels_texel_write_float(unsigned char *texel, uint32_t colour, GLenum format, GLenum type, int multiply);
+static float pixels_half_to_float(uint16_t half);
+static uint16_t pixels_float_to_half(float value);
 static unsigned pixels_scale(unsigned colour, unsigned alpha, unsigned largest);
 
 /*
@@ -160,6 +167,24 @@ webgl_tex_sub_image_picture(
 }
 
 /*
+ * The bytes OpenGL ES keeps of a texel of a type: four channels of floats or
+ * of half floats, else four bytes (the packed shorts are kept as bytes).
+ */
+uint64_t
+webgl_texel_kept(
+	GLenum type)
+{
+	/* The float types keep their precision. */
+	if (type == GL_FLOAT)
+		return 16U;
+	if (type == GL_HALF_FLOAT_OES)
+		return 8U;
+
+	/* Succeeded: RGBA8. */
+	return 4U;
+}
+
+/*
  * Makes a level of the page's bytes, or of bytes already turned over and
  * multiplied as they are to be (settled).
  */
@@ -243,7 +268,7 @@ pixels_image(
 	}
 
 	/* A level that OpenGL ES could keep. */
-	kept = (uint64_t)width * (uint64_t)height * PIXELS_KEPT_BYTES;
+	kept = (uint64_t)width * (uint64_t)height * webgl_texel_kept(type);
 	if (kept > PIXELS_MOST_LEVEL_BYTES) {
 		webgl_error(context, "texImage2D", GL_OUT_OF_MEMORY, "the level is too large");
 		return;
@@ -283,7 +308,7 @@ pixels_image(
 	}
 
 	/* The level's memory, counted before OpenGL ES lets the old level go. */
-	wanted = webgl_texture_bytes_with(texture, target, level, width, height);
+	wanted = webgl_texture_bytes_with(texture, target, level, width, height, type);
 	error = webgl_texture_reserve(context, texture, wanted);
 	if (error != 0) {
 		free(copy);
@@ -441,7 +466,7 @@ pixels_sub_image(
 	}
 
 	/* What was given stays in the recording until a submit. */
-	webgl_context_spend(context, (uint64_t)width * (uint64_t)height * PIXELS_KEPT_BYTES, 0U);
+	webgl_context_spend(context, (uint64_t)width * (uint64_t)height * webgl_texel_kept(type), 0U);
 }
 
 /* Records INVALID_ENUM for a format or a type WebGL 1 has not, and tells whether both are known. */
@@ -461,8 +486,8 @@ pixels_format_check(
 		return 0;
 	}
 
-	/* The four types. */
-	valid = pixels_type_valid(type);
+	/* The types the context takes. */
+	valid = pixels_type_valid(context, type);
 	if (!valid) {
 		webgl_error(context, function, GL_INVALID_ENUM, "type is not a type");
 		return 0;
@@ -493,21 +518,39 @@ pixels_format_valid(
 	return 0;
 }
 
-/* Tells whether a value is one of the types of pixels of WebGL 1. */
+/* Tells whether a value is a type of pixels the context takes: WebGL 1's, and those of the extensions the page asked for. */
 static int
 pixels_type_valid(
+	const struct webgl_context *context,
 	GLenum type)
 {
-	/* The bytes and the three packed shorts. */
+	/* The bytes and the three packed shorts, then the extensions'. */
 	switch (type) {
 	case GL_UNSIGNED_BYTE:
 	case GL_UNSIGNED_SHORT_5_6_5:
 	case GL_UNSIGNED_SHORT_4_4_4_4:
 	case GL_UNSIGNED_SHORT_5_5_5_1:
 		return 1;
+	case GL_FLOAT:
+		return context->float_textures;
+	case GL_HALF_FLOAT_OES:
+		return context->half_textures;
 	default:
 		break;
 	}
+
+	/* Not one. */
+	return 0;
+}
+
+/* Tells whether a type is one of floats or half floats. */
+static int
+pixels_floating(
+	GLenum type)
+{
+	/* The two. */
+	if (type == GL_FLOAT || type == GL_HALF_FLOAT_OES)
+		return 1;
 
 	/* Not one. */
 	return 0;
@@ -519,9 +562,11 @@ pixels_pair_valid(
 	GLenum format,
 	GLenum type)
 {
-	/* The bytes go with every format. */
+	/* The bytes, floats and half floats go with every format. */
 	switch (type) {
 	case GL_UNSIGNED_BYTE:
+	case GL_FLOAT:
+	case GL_HALF_FLOAT_OES:
 		return 1;
 	case GL_UNSIGNED_SHORT_5_6_5:
 		if (format == GL_RGB)
@@ -537,17 +582,12 @@ pixels_pair_valid(
 	return 0;
 }
 
-/* The bytes one texel of the page's takes. */
+/* The channels of a format. */
 static size_t
-pixels_texel_bytes(
-	GLenum format,
-	GLenum type)
+pixels_channels(
+	GLenum format)
 {
-	/* A packed short. */
-	if (type != GL_UNSIGNED_BYTE)
-		return 2U;
-
-	/* One byte a channel. */
+	/* More than one. */
 	switch (format) {
 	case GL_RGBA:
 		return 4U;
@@ -561,6 +601,27 @@ pixels_texel_bytes(
 
 	/* Succeeded: one channel. */
 	return 1U;
+}
+
+/* The bytes one texel of the page's takes. */
+static size_t
+pixels_texel_bytes(
+	GLenum format,
+	GLenum type)
+{
+	size_t channels;
+
+	/* A byte, a half or a float a channel. */
+	channels = pixels_channels(format);
+	if (type == GL_UNSIGNED_BYTE)
+		return channels;
+	if (type == GL_HALF_FLOAT_OES)
+		return channels * 2U;
+	if (type == GL_FLOAT)
+		return channels * 4U;
+
+	/* Succeeded: a packed short. */
+	return 2U;
 }
 
 /* The bytes a rectangle of pixels takes from the first byte to the last: every row but the last is aligned. */
@@ -599,10 +660,12 @@ pixels_view_check(
 {
 	GLenum element;
 
-	/* Bytes are read from bytes, packed shorts from shorts. */
+	/* Bytes are read from bytes, packed shorts and half floats from shorts, floats from floats. */
 	element = GL_UNSIGNED_BYTE;
 	if (type != GL_UNSIGNED_BYTE)
 		element = GL_UNSIGNED_SHORT;
+	if (type == GL_FLOAT)
+		element = GL_FLOAT;
 	if (bytes->element != element) {
 		webgl_error(context, function, GL_INVALID_OPERATION, "the view does not hold the type");
 		return 0;
@@ -703,6 +766,8 @@ pixels_premultiply(
 	for (index = 0U; index < texels; index++) {
 		if (type == GL_UNSIGNED_BYTE)
 			pixels_premultiply_bytes(pixels + index * texel, format);
+		else if (type == GL_FLOAT || type == GL_HALF_FLOAT_OES)
+			pixels_premultiply_float(pixels + index * texel, format, type);
 		else
 			pixels_premultiply_short(pixels + index * texel, type);
 	}
@@ -760,6 +825,160 @@ pixels_premultiply_short(
 	texel[1] = (unsigned char)(value >> 8);
 }
 
+/* Multiplies the colour of a texel of floats or half floats, whose alpha is its last channel. */
+static void
+pixels_premultiply_float(
+	unsigned char *texel,
+	GLenum format,
+	GLenum type)
+{
+	size_t colours;
+	size_t channel;
+	size_t width;
+	float alpha;
+	float value;
+
+	/* Three colours before the alpha, or one. */
+	colours = 3U;
+	if (format == GL_LUMINANCE_ALPHA)
+		colours = 1U;
+	width = 4U;
+	if (type == GL_HALF_FLOAT_OES)
+		width = 2U;
+	alpha = pixels_channel_read(texel + colours * width, type);
+
+	/* Each colour times it, neither rounded to a byte nor clamped. */
+	for (channel = 0U; channel < colours; channel++) {
+		value = pixels_channel_read(texel + channel * width, type);
+		pixels_channel_write(texel + channel * width, type, value * alpha);
+	}
+}
+
+/* Reads a float or half float channel, wherever it is aligned. */
+static float
+pixels_channel_read(
+	const unsigned char *at,
+	GLenum type)
+{
+	uint16_t half;
+	float value;
+
+	/* A half float is widened. */
+	if (type == GL_HALF_FLOAT_OES) {
+		memcpy(&half, at, sizeof(half));
+		value = pixels_half_to_float(half);
+		return value;
+	}
+
+	/* Succeeded: the float. */
+	memcpy(&value, at, sizeof(value));
+	return value;
+}
+
+/* Writes a float or half float channel, wherever it is aligned. */
+static void
+pixels_channel_write(
+	unsigned char *at,
+	GLenum type,
+	float value)
+{
+	uint16_t half;
+
+	/* A half float is narrowed. */
+	if (type == GL_HALF_FLOAT_OES) {
+		half = pixels_float_to_half(value);
+		memcpy(at, &half, sizeof(half));
+		return;
+	}
+
+	memcpy(at, &value, sizeof(value));
+}
+
+/* The float a half float's bits stand for: subnormals, infinities and NaN included. */
+static float
+pixels_half_to_float(
+	uint16_t half)
+{
+	uint32_t sign;
+	uint32_t exponent;
+	uint32_t mantissa;
+	uint32_t bits;
+	float value;
+
+	/* The three parts. */
+	sign = (uint32_t)(half & 0x8000U) << 16;
+	exponent = ((uint32_t)half >> 10) & 31U;
+	mantissa = (uint32_t)half & 0x3ffU;
+
+	/* Infinity and NaN, a normal number, a subnormal one made normal, or zero. */
+	bits = sign;
+	if (exponent == 31U) {
+		bits |= 0x7f800000U | (mantissa << 13);
+	} else if (exponent != 0U) {
+		bits |= ((exponent + 112U) << 23) | (mantissa << 13);
+	} else if (mantissa != 0U) {
+		for (exponent = 113U; (mantissa & 0x400U) == 0U; exponent--)
+			mantissa <<= 1;
+		bits |= (exponent << 23) | ((mantissa & 0x3ffU) << 13);
+	}
+
+	/* Succeeded: the float of those bits. */
+	memcpy(&value, &bits, sizeof(value));
+	return value;
+}
+
+/* The half float nearest a float, ties to the even one: too large a one is infinity, too small a one zero. */
+static uint16_t
+pixels_float_to_half(
+	float value)
+{
+	uint32_t bits;
+	uint32_t sign;
+	uint32_t exponent;
+	uint32_t mantissa;
+	uint32_t half;
+	uint32_t rest;
+	uint32_t middle;
+	uint32_t shift;
+
+	/* The three parts. */
+	memcpy(&bits, &value, sizeof(bits));
+	sign = (bits >> 16) & 0x8000U;
+	exponent = (bits >> 23) & 0xffU;
+	mantissa = bits & 0x7fffffU;
+
+	/* Infinity and NaN, then what is past the largest half. */
+	if (exponent == 0xffU) {
+		half = 0x7c00U;
+		if (mantissa != 0U)
+			half = 0x7e00U;
+		return (uint16_t)(sign | half);
+	}
+	if (exponent >= 143U)
+		return (uint16_t)(sign | 0x7c00U);
+
+	/* A normal half drops 13 bits of mantissa; a subnormal one more, from the mantissa with its leading 1. */
+	if (exponent >= 113U) {
+		shift = 13U;
+		half = ((exponent - 112U) << 10) | (mantissa >> shift);
+	} else {
+		if (exponent < 102U)
+			return (uint16_t)sign;
+		mantissa |= 0x800000U;
+		shift = 126U - exponent;
+		half = mantissa >> shift;
+	}
+
+	/* The dropped bits round it, a carry going into the exponent. */
+	rest = mantissa & ((1U << shift) - 1U);
+	middle = 1U << (shift - 1U);
+	if (rest > middle || (rest == middle && (half & 1U) != 0U))
+		half++;
+
+	/* Succeeded: the half. */
+	return (uint16_t)(sign | half);
+}
+
 /* A colour as a part of the largest, multiplied by an alpha of the same range and rounded. */
 static unsigned
 pixels_scale(
@@ -811,6 +1030,8 @@ pixels_convert(
 	texel = pixels_texel_bytes(format, type);
 	unit = (size_t)context->state.unpack_alignment;
 	stride = ((size_t)picture->width * texel + unit - 1U) / unit * unit;
+	if (picture->height > 0 && stride > (SIZE_MAX - 1U) / (size_t)picture->height)
+		return NULL;
 	size = stride * (size_t)picture->height;
 	copy = calloc(size + 1U, 1U);
 	if (copy == NULL)
@@ -820,6 +1041,8 @@ pixels_convert(
 	bytes->element = GL_UNSIGNED_BYTE;
 	if (type != GL_UNSIGNED_BYTE)
 		bytes->element = GL_UNSIGNED_SHORT;
+	if (type == GL_FLOAT)
+		bytes->element = GL_FLOAT;
 	if (picture->pixels == NULL)
 		return copy;
 
@@ -840,7 +1063,8 @@ pixels_convert(
 
 /*
  * Writes one texel of an 0xAARRGGBB colour: the channels the format has, the
- * upper bits of each for a packed short (its low byte first).
+ * upper bits of each for a packed short (its low byte first), or each as a
+ * part of 255 for floats and half floats.
  */
 static void
 pixels_texel_write(
@@ -855,6 +1079,14 @@ pixels_texel_write(
 	unsigned green;
 	unsigned blue;
 	unsigned value;
+	int floating;
+
+	/* Floats and half floats are written apart, so that their products are not rounded to bytes. */
+	floating = pixels_floating(type);
+	if (floating) {
+		pixels_texel_write_float(texel, colour, format, type, multiply);
+		return;
+	}
 
 	/* The channels, multiplied by alpha when asked. */
 	alpha = (colour >> 24) & 255U;
@@ -904,4 +1136,52 @@ pixels_texel_write(
 		texel[0] = (unsigned char)red;
 		break;
 	}
+}
+
+/* Writes one texel of floats or half floats of an 0xAARRGGBB colour, each channel a part of 255; luminance takes the red. */
+static void
+pixels_texel_write_float(
+	unsigned char *texel,
+	uint32_t colour,
+	GLenum format,
+	GLenum type,
+	int multiply)
+{
+	float values[4];
+	float alpha;
+	float red;
+	float green;
+	float blue;
+	size_t channels;
+	size_t index;
+	size_t width;
+
+	/* The channels, multiplied by alpha when asked. */
+	alpha = (float)((colour >> 24) & 255U) / 255.0f;
+	red = (float)((colour >> 16) & 255U) / 255.0f;
+	green = (float)((colour >> 8) & 255U) / 255.0f;
+	blue = (float)(colour & 255U) / 255.0f;
+	if (multiply) {
+		red *= alpha;
+		green *= alpha;
+		blue *= alpha;
+	}
+
+	/* The channels of the format, in its order. */
+	channels = pixels_channels(format);
+	values[0] = red;
+	values[1] = green;
+	values[2] = blue;
+	values[3] = alpha;
+	if (format == GL_LUMINANCE_ALPHA)
+		values[1] = alpha;
+	if (format == GL_ALPHA)
+		values[0] = alpha;
+
+	/* Each written. */
+	width = 4U;
+	if (type == GL_HALF_FLOAT_OES)
+		width = 2U;
+	for (index = 0U; index < channels; index++)
+		pixels_channel_write(texel + index * width, type, values[index]);
 }
