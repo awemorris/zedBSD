@@ -1,0 +1,175 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The inside of the IndexedDB engine (storage/indexed-engine.h), shared by the
+ * files that make it up.
+ *
+ * There is one lock, engine->lock.  It guards only the members that are marked
+ * "under the lock"; everything else belongs to the engine's thread (and, once
+ * that thread has been joined or before it started, to the thread that closes
+ * the engine or sends the first request).  No function of a store, a
+ * transaction or the queue is called while it is held; the ring of a client is
+ * the one call made under it.
+ *
+ * The objects and their lives:
+ *
+ *  - A client is made by the thread of a window and freed by the engine's
+ *    thread, once it has left and has no connection and no request left at a
+ *    door.
+ *  - A door (a store, a storage key and a name) orders the opens and deletes
+ *    of one database.  It is made by the first of them and freed when it holds
+ *    no request, no connection and no transaction.
+ *  - A connection is made by an open that succeeds (or begins a change of
+ *    version); it holds one use of its database and goes once it is closed
+ *    and has no transaction.
+ *  - A session is one transaction as the client sees it, from BEGIN (or the
+ *    change of version) to the ENDED answer.
+ */
+
+#ifndef KEILAND_BROWSER_STORAGE_INDEXED_ENGINE_INTERNAL_H
+#define KEILAND_BROWSER_STORAGE_INDEXED_ENGINE_INTERNAL_H
+
+#include "base/base.h"
+#include "base/thread.h"
+#include "storage/indexed-engine.h"
+#include "storage/indexed-io.h"
+#include "storage/indexed-message.h"
+#include "storage/indexed-site.h"
+#include "storage/indexed-transaction.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* One request on its way, with who sent it.  A mail with no request says that its client left. */
+struct idb_mail {
+	struct idb_mail *next;		/* in the arrived list (under the lock), the backlog, a door or a session */
+	struct wb_idb_client *client;
+	struct wb_idb_request *request;	/* owned by the mail; NULL: the client left */
+	size_t bytes;			/* counted against the client until the request is done */
+};
+
+/* One connection of a client to a database (the engine's thread only). */
+struct idb_connection {
+	struct idb_connection *next;		/* in its door */
+	struct idb_connection *client_next;	/* in its client */
+	struct wb_idb_client *client;
+	struct idb_door *door;
+	uint64_t number;			/* given by the client */
+	struct wb_idb_site *site;
+	struct wb_idb_database *database;	/* one use of it */
+	size_t sessions;			/* its transactions not yet ended */
+	int closing;				/* goes when sessions is 0 */
+	int told;				/* it was told of the change of version that waits */
+};
+
+/* One transaction of a connection (the engine's thread only). */
+struct idb_session {
+	struct idb_session *next;		/* in its door, in the order of BEGIN */
+	struct idb_connection *connection;
+	uint64_t number;			/* given by the client */
+	int write;
+	struct wb_vector scope;			/* uint32_t, the ids of the stores */
+	struct idb_mail *waiting_head;		/* the requests not yet carried out */
+	struct idb_mail *waiting_tail;
+	struct wb_idb_transaction *transaction;	/* NULL until it starts, and once committed or aborted */
+	struct wb_idb_answer *ended;		/* the ENDED answer, made before it was needed */
+	int finished;				/* the commit is done: result says how */
+	enum wb_idb_result result;
+};
+
+/* The door of one database (the engine's thread only). */
+struct idb_door {
+	struct idb_door *next;			/* in the engine */
+	struct wb_idb_store *store;		/* the engine's kept or memory store */
+	struct wb_buffer key;			/* the storage key */
+	struct wb_units name;			/* of the database */
+	struct idb_mail *waiting_head;		/* the opens and deletes, in order */
+	struct idb_mail *waiting_tail;
+	struct idb_connection *connections;
+	struct idb_session *sessions_head;	/* in the order of BEGIN */
+	struct idb_session *sessions_tail;
+};
+
+/* One client of the engine. */
+struct wb_idb_client {
+	struct wb_idb_engine *engine;		/* never changes */
+	struct wb_buffer key;			/* the storage key; never changes */
+	int memory;				/* never written to the disk; never changes */
+
+	/* Under the lock. */
+	struct wb_idb_client *next;		/* in the engine */
+	int (*ring)(void *context);		/* NULL once it left */
+	void *context;
+	struct wb_idb_answer *answers_head;	/* not yet taken */
+	struct wb_idb_answer *answers_tail;
+	size_t answer_bytes;			/* of those */
+	size_t request_bytes;			/* of the requests sent and not yet done */
+	struct idb_mail *leave;			/* the mail that says it left, made with the client; NULL once sent */
+	int ended;				/* it left: nothing more is told */
+	int rung;				/* a ring told of the answers, and no take found none since */
+	int ring_again;				/* a ring failed: try again at ring_at */
+	uint64_t ring_at;
+
+	/* The engine's thread only. */
+	int left;				/* the leave was read */
+	struct idb_connection *connections;
+	size_t waiting;				/* requests the doors still hold */
+};
+
+/* One engine. */
+struct wb_idb_engine {
+	struct wb_idb_io_calls given;		/* what the program or the test gave; NULL members: the real ones */
+	struct wb_idb_io_calls calls;		/* what the kept store is given; its context is the engine */
+	struct wb_mutex lock;
+	struct wb_cond work;			/* the engine's thread sleeps on it */
+
+	/* Under the lock. */
+	struct wb_thread thread;		/* started by the first send */
+	struct idb_mail *arrived_head;		/* sent and not yet read by the thread */
+	struct idb_mail *arrived_tail;
+	struct wb_idb_client *clients;
+	int woken;				/* something happened that no list shows */
+	int closing;
+
+	/* The engine's thread only. */
+	struct wb_idb_store *kept;		/* the ordinary clients': on disk, or in memory without a queue */
+	struct wb_idb_store *memory;		/* the memory clients'; NULL until the first of them */
+	struct idb_mail *backlog_head;		/* read and not yet handled */
+	struct idb_mail *backlog_tail;
+	struct idb_door *doors;
+};
+
+/* The engine's monotonic clock, in ms. */
+uint64_t idb_engine_now_ms(const struct wb_idb_engine *engine);
+
+/*
+ * The store a client's databases are kept in; NULL when the memory store could
+ * not be made.  The engine's thread only.
+ */
+struct wb_idb_store *idb_engine_store(struct wb_idb_client *client);
+
+/*
+ * Gives a client an answer and rings when it is the first one.  Takes the
+ * answer; NULL does nothing.  An answer for a client that left is freed.
+ * Nothing is allocated.
+ */
+void idb_engine_post(struct wb_idb_client *client, struct wb_idb_answer *answer);
+
+/*
+ * Answers a mail with a failure, when its request has an answer left (ENDED
+ * for BEGIN, RESULT for the others), and finishes it as idb_engine_done does.
+ */
+void idb_engine_fail(struct idb_mail *mail, int failure);
+
+/* Finishes a mail: its bytes no longer count against the client, and the request and the mail are freed. */
+void idb_engine_done(struct idb_mail *mail);
+
+/* Tells whether a client left too many bytes of answers untaken (1) or not (0). */
+int idb_engine_client_full(struct wb_idb_client *client);
+
+#endif

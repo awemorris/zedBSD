@@ -2,16 +2,16 @@
 # Checks the WebAssembly object of scripts (libbrowser/wasm/api.c and the
 # other api-*.c) on the Linux host: without BROWSER_WASM it is not there; with
 # BROWSER_WASM=1 the checks of tests/browser-wasm/api-module.js,
-# api-instance.js, api-async.js, api-memory.js, api-table.js and api-global.js
-# pass in "browser --js", and tests/browser-wasm/api-page.html passes in a
+# api-instance.js, api-async.js, api-memory.js, api-table.js, api-global.js,
+# api-tag.js and api-exception.js pass in "browser --js", and tests/browser-wasm/api-page.html passes in a
 # window, a Worker and a frame, served on 127.0.0.1.  tests/browser-wasm/clone.js
 # checks a Module's structured clone, whose memory is weighed last as well.  tests/browser-wasm/later.js
 # checks the compiling of a module away from the page's thread, and
 # tests/browser-wasm/later-end.js ends what waits for it (frames, Workers and
 # pages that go, WASM_LEAVE_ROUNDS of the last).  When WPT_JSAPI names the
 # directory wasm/jsapi of the web platform tests, the pages of Module, Instance,
-# Table, Memory, Global, validate, compile, instantiate and the error classes
-# are run too and must pass as many tests as they are known to pass.  When clang has the wasm32
+# Table, Memory, Global, Tag, Exception, validate, compile, instantiate and the
+# error classes are run too and must pass as many tests as they are known to pass.  When clang has the wasm32
 # target, SHA-256 written in C is built for it, instantiated with the script's
 # functions and compared with the same C built for the host.  Last, scripts make and
 # let go of modules of 1 MiB, of instances whose imports hold their exports, of
@@ -76,6 +76,8 @@ script api-async.js 10 11 12 13 14 15 16 17 18 19
 script api-memory.js 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 share stale convert outlive many
 script api-table.js 1 2 3 4 5 6 7 8 9 10 11 12 13 call share during reenter keep subclass
 script api-global.js 14 15 16 17 18 19 20 21 22 23 24 25 share during reenter keep subclass
+script api-tag.js 1 2 3 4 5 6 7
+script api-exception.js 1 2 3 4 5 6 7 8 9
 
 # The memory of 2 GiB is checked unless the machine refuses it.
 if grep -q '^SKIP large' "$work/api-memory.log"; then
@@ -99,7 +101,7 @@ fi
 cat >"$work/run.py" <<'PY'
 import functools, http.server, subprocess, sys, threading
 
-browser, pages, page = sys.argv[1], sys.argv[2], sys.argv[3]
+browser, pages, page, more = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 
 class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):
@@ -113,7 +115,7 @@ class Server(http.server.ThreadingHTTPServer):
 server = Server(('127.0.0.1', 0), functools.partial(Handler, directory=pages))
 threading.Thread(target=server.serve_forever, daemon=True).start()
 url = 'http://127.0.0.1:%d/%s' % (server.server_address[1], page)
-run = subprocess.run([browser, '--run', '--settle-ms=60000', '--threads', url], capture_output=True, text=True, errors='replace', timeout=600)
+run = subprocess.run([browser, '--run', '--settle-ms=60000', '--threads'] + more + [url], capture_output=True, text=True, errors='replace', timeout=600)
 sys.stdout.write(run.stdout)
 sys.stderr.write(run.stderr)
 sys.exit(run.returncode)
@@ -139,7 +141,7 @@ page() {
 env -u BROWSER_WASM timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-hidden.log" 2>"$work/page-hidden.err"
 page hidden 3 $?
 BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-shown.log" 2>"$work/page-shown.err"
-page shown 59 $?
+page shown 74 $?
 
 # Judges a run of a page of later.js or later-end.js: its log, the prefix of its lines, the status of the run and the
 # number of checks that must pass.
@@ -166,9 +168,13 @@ status=$?
 later "$work/later.log" WASMLATER "$status" 40
 
 # What waits for a module that compiles is ended again and again (later-end.js): a frame removed, a Worker ended by
-# its owner and by itself, and the page leaving for another address.
+# its owner and by itself, and the page leaving for another address.  The rounds of frames take close to a minute when
+# the collector moves things on a loaded machine, past the longest settle limit there is (60 s): shown again at the
+# scale it has (--rescale=1), the page settles until twice that limit.
 for way in frame:3 terminate:1 close:1; do
-	BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" "later-end.html?${way%:*}" \
+	more=
+	[ "${way%:*}" = frame ] && more=--rescale=1
+	BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" "later-end.html?${way%:*}" $more \
 	    >"$work/later-${way%:*}.log" 2>"$work/later-${way%:*}.err"
 	status=$?
 	later "$work/later-${way%:*}.log" WASMEND "$status" "${way#*:}"
@@ -218,7 +224,9 @@ wpt_run() {
 if [ -n "${WPT_JSAPI:-}" ] && [ -d "$WPT_JSAPI" ]; then
 	wpt=$(cd "$WPT_JSAPI/../.." && pwd)
 
-	# The pages that must pass as many tests as they are known to pass.
+	# The pages that must pass as many tests as they are known to pass.  Exception's basic page needs the
+	# instructions that throw and catch, and one test of its getArg page asks a RangeError for an index that Web
+	# IDL (and Chromium) refuse with a TypeError.
 	for entry in module/constructor:10:10 module/customSections:9:9 module/exports:11:11 module/imports:11:11 \
 	    module/toString:2:2 constructor/validate:62:62 constructor/toStringTag:4:4 \
 	    error-interfaces-no-symbol-tostringtag:3:3 instance/exports:4:4 instance/toString:2:2 \
@@ -227,7 +235,10 @@ if [ -n "${WPT_JSAPI:-}" ] && [ -d "$WPT_JSAPI" ]; then
 	    memory/constructor:24:24 memory/grow:18:19 memory/buffer:4:4 memory/toString:2:2 \
 	    table/constructor:32:32 table/get-set:32:32 table/grow:18:18 table/length:4:4 table/toString:2:2 \
 	    global/constructor:60:60 global/value-get-set:68:68 global/valueOf:2:2 global/toString:2:2 \
-	    interface:72:72 instance/constructor-bad-imports:106:106 constructor/instantiate-bad-imports:212:212; do
+	    interface:72:72 instance/constructor-bad-imports:106:106 constructor/instantiate-bad-imports:212:212 \
+	    exception/basic.tentative:0:5 exception/constructor.tentative:6:6 exception/getArg.tentative:4:5 \
+	    exception/identity.tentative:1:1 exception/is.tentative:3:3 exception/toString.tentative:2:2 \
+	    tag/constructor.tentative:6:6 tag/toString.tentative:2:2; do
 		page_name=${entry%%:*}
 		count=${entry#*:}
 		total=${count#*:}

@@ -133,6 +133,8 @@ wasm_api_intrinsic(
 	case VM_INTRINSIC_WASM_MEMORY_PROTOTYPE:
 	case VM_INTRINSIC_WASM_TABLE_PROTOTYPE:
 	case VM_INTRINSIC_WASM_GLOBAL_PROTOTYPE:
+	case VM_INTRINSIC_WASM_TAG_PROTOTYPE:
+	case VM_INTRINSIC_WASM_EXCEPTION_PROTOTYPE:
 		break;
 	default:
 		return 0;
@@ -194,6 +196,8 @@ wasm_api_kind(
 	struct wasm_memory *memory;
 	struct wasm_table *table;
 	struct wasm_variable *variable;
+	struct wasm_tag_body *tag;
+	struct wasm_exception *exception;
 	struct wasm_instance *instance;
 	int is_object;
 
@@ -226,6 +230,16 @@ wasm_api_kind(
 	variable = wasm_variable_of_object(value);
 	if (variable != NULL)
 		return "Global";
+
+	/* A Tag, JSTag among them. */
+	tag = wasm_tag_of_object(value);
+	if (tag != NULL)
+		return "Tag";
+
+	/* An Exception. */
+	exception = wasm_exception_of_object(value);
+	if (exception != NULL)
+		return "Exception";
 
 	/* Succeeded: the value is none of WebAssembly's. */
 	return NULL;
@@ -311,7 +325,7 @@ wasm_api_add_function(
 	return 0;
 }
 
-/* Makes the namespace object with its tag, its functions, Module, Instance, Table, Memory, Global and its error classes. */
+/* Makes the namespace object with its tag, its functions, its classes (Module to Exception), JSTag and its error classes. */
 static int
 api_make_space(
 	struct vm_realm *realm,
@@ -364,8 +378,14 @@ api_make_space(
 	status = api_store_prototype(realm, VM_INTRINSIC_WASM_GLOBAL_PROTOTYPE, "WebAssembly.Global");
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
+	status = api_store_prototype(realm, VM_INTRINSIC_WASM_TAG_PROTOTYPE, "WebAssembly.Tag");
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = api_store_prototype(realm, VM_INTRINSIC_WASM_EXCEPTION_PROTOTYPE, "WebAssembly.Exception");
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
 
-	/* Table, Memory and Global, whose prototypes are those just made. */
+	/* Table, Memory, Global, Tag with JSTag and Exception, whose prototypes are those just made. */
 	status = wasm_api_install_table(realm, &space);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
@@ -373,6 +393,12 @@ api_make_space(
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 	status = wasm_api_install_global(realm, &space);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = wasm_api_install_tag(realm, &space);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = wasm_api_install_exception(realm, &space);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
