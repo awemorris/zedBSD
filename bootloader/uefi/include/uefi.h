@@ -606,6 +606,59 @@ typedef struct {
 } EFI_EDID_PROTOCOL;
 
 /*
+ * A network interface the firmware offers, up to its permanent address and
+ * type; the loader calls none of its functions.
+ *
+ * Value referenced: UEFI Specification 2.10, Protocols - Network,
+ * EFI_SIMPLE_NETWORK_PROTOCOL and EFI_SIMPLE_NETWORK_MODE.
+ */
+typedef struct {
+	uint8_t Addr[32];
+} EFI_MAC_ADDRESS;
+
+/* What an interface says of itself; the fields after the type are not declared. */
+typedef struct {
+	UINT32 State;
+	UINT32 HwAddressSize;
+	UINT32 MediaHeaderSize;
+	UINT32 MaxPacketSize;
+	UINT32 NvRamSize;
+	UINT32 NvRamAccessSize;
+	UINT32 ReceiveFilterMask;
+	UINT32 ReceiveFilterSetting;
+	UINT32 MaxMCastFilterCount;
+	UINT32 MCastFilterCount;
+	EFI_MAC_ADDRESS MCastFilter[16];
+	EFI_MAC_ADDRESS CurrentAddress;
+	EFI_MAC_ADDRESS BroadcastAddress;
+	EFI_MAC_ADDRESS PermanentAddress;
+	uint8_t IfType;
+} EFI_SIMPLE_NETWORK_MODE;
+
+_Static_assert(offsetof(EFI_SIMPLE_NETWORK_MODE, PermanentAddress) == 616U, "EFI_SIMPLE_NETWORK_MODE permanent address");
+_Static_assert(offsetof(EFI_SIMPLE_NETWORK_MODE, IfType) == 648U, "EFI_SIMPLE_NETWORK_MODE interface type");
+
+/* The interface's services, none of which is called, and its mode. */
+typedef struct {
+	UINT64 Revision;
+	void *Start;
+	void *Stop;
+	void *Initialize;
+	void *Reset;
+	void *Shutdown;
+	void *ReceiveFilters;
+	void *StationAddress;
+	void *Statistics;
+	void *MCastIpToMac;
+	void *NvData;
+	void *GetStatus;
+	void *Transmit;
+	void *Receive;
+	EFI_EVENT WaitForPacket;
+	EFI_SIMPLE_NETWORK_MODE *Mode;
+} EFI_SIMPLE_NETWORK_PROTOCOL;
+
+/*
  * The identifiers of the protocols and tables the loader asks the firmware
  * for.  Each translation unit that includes this header has its own copy;
  * they are constants and never change.
@@ -665,6 +718,31 @@ static const EFI_GUID EFI_ACPI_20_TABLE_GUID = {
     0xe4f1,
     0x11d3,
     {0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81}};
+
+/*
+ * The configuration tables that hold the SMBIOS entry points, 3.0 and 2.x,
+ * and the protocol of a network interface.
+ *
+ * Values referenced: UEFI Specification 2.10, EFI Configuration Table and
+ * Protocols - Network.
+ */
+static const EFI_GUID EFI_SMBIOS3_TABLE_GUID = {
+    0xf2fd1544,
+    0x9794,
+    0x4a2c,
+    {0x99, 0x2e, 0xe5, 0xbb, 0xcf, 0x20, 0xe3, 0x94}};
+
+static const EFI_GUID EFI_SMBIOS_TABLE_GUID = {
+    0xeb9d2d31,
+    0x2d88,
+    0x11d3,
+    {0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d}};
+
+static const EFI_GUID EFI_SIMPLE_NETWORK_PROTOCOL_GUID = {
+    0xa19832b9,
+    0xac25,
+    0x11d3,
+    {0x9a, 0x2d, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d}};
 
 static const EFI_GUID EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID = {
     0x9042a9de,

@@ -1742,7 +1742,9 @@ enum bind_csp_kind {
 	/* A string given to a sink that takes a trusted value: the text is the string. */
 	BIND_CSP_TRUSTED_SINK,
 	/* The script of a worker the window makes. */
-	BIND_CSP_WORKER
+	BIND_CSP_WORKER,
+	/* A WebAssembly module compiled from bytes. */
+	BIND_CSP_WASM
 };
 
 /*

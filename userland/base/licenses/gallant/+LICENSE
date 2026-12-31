@@ -1,0 +1,5 @@
+# The Gallant 12x22 console font in the UEFI loader, under its authors' three-clause BSD license.
+name=Gallant 12x22 console font
+license=BSD-3-Clause
+www=https://www.openbsd.org/
+files=LICENSE
