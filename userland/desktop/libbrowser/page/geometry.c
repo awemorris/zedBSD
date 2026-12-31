@@ -3918,6 +3918,12 @@ page_scroll_restore(
 	if (!page->restore_pending)
 		return 0;
 
+	/* A document that asked to load at its top stays there. */
+	if (bind_window_loads_at_top(page->window)) {
+		page->restore_pending = 0;
+		return 0;
+	}
+
 	/* The document's scripts restore it themselves. */
 	manual = bind_window_history_manual(page->window);
 	if (manual) {

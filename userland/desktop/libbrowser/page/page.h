@@ -2299,6 +2299,8 @@ enum page_opener_policy page_policy_opener(const char *headers, size_t headers_l
 int page_policy_attachment(const char *headers, size_t headers_length);
 /* Tells whether a response's X-Content-Type-Options forbids telling its type from its bytes (frame-policy.c). */
 int page_policy_nosniff(const char *headers, size_t headers_length);
+/* Tells whether the response's Document-Policy asks for the document to load at its top (force-load-at-top). */
+int page_policy_load_at_top(const char *headers, size_t headers_length);
 /*
  * Asks the img-src policy of a window (asker; NULL: the page's) whether it refuses a picture's location, or the URL
  * redirects reached from it (reached; NULL: none), and tells the violation unless quiet is set.  *refused is 1 when it
