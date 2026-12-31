@@ -127,6 +127,9 @@ webgpu_run_device_open(
 	run->compatibility = offer.compatibility;
 	run_names(run);
 
+	/* The batches are numbered from 1. */
+	run->recording = 1U;
+
 	/* The most memory the sessions may hold comes from the GPU's largest heap. */
 	gpu_memory_limit(facts.heap);
 
@@ -135,15 +138,16 @@ webgpu_run_device_open(
 }
 
 /*
- * Frees the run's memory and destroys its device and instance; a zeroed or
- * closed run does nothing.  The work on the device is over.
+ * Waits for the work sent, frees what the run made and its memory, and destroys
+ * its device and instance; a zeroed or closed run does nothing.
  */
 void
 webgpu_run_device_close(
 	struct webgpu_run *run)
 {
-	/* The memory before the device it belongs to. */
+	/* The batches and what they used, then the memory, before the device they belong to. */
 	if (run->device != VK_NULL_HANDLE) {
+		webgpu_run_submit_close(run);
 		webgpu_memory_close(run);
 		vkDestroyDevice(run->device, NULL);
 		run->device = VK_NULL_HANDLE;

@@ -13,6 +13,7 @@
 		truetype_set_pixel_size;
 		truetype_set_bold;
 		truetype_set_slant;
+		truetype_set_shift;
 		truetype_open_companions;
 		truetype_glyph_bold_face;
 		truetype_metrics;

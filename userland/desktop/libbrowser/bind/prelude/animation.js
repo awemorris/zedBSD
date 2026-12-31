@@ -2661,6 +2661,11 @@
       native.numberExact(1);
       try { return cs.getPropertyValue(prop); } finally { native.numberExact(0); }
     }
+    function scriptAnimated(el) {
+      var found = false;
+      SET_FOR_EACH(all, function (x) { if (x._target === el && effectPseudo(x) === null) found = true; });
+      return found;
+    }
     function animatedValue(el, prop, unused, cs) {
       var display = TYPE_OF[prop] === 'tracks' ? cs.getPropertyValue('display') : '', st, value, list = [], v, a, base, shown = null, moved = null, named, held, unshown = false, engine = false;
       // A grid container's tracks are the ones the layout gave them, which has the animations and the transitions in it.
@@ -2673,6 +2678,9 @@
       if (named) {
         if (ENGINE_ANIMATED[prop] === 1) shown = cs.getPropertyValue(prop);
         if (ENGINE_TRANSITIONED[prop] === 1) moved = cs.getPropertyValue(prop);
+        // The grid tracks have the engine's transitions too, but the engine does not compose a script's animations of them: its
+        // value is taken only where no script animation is of the element.
+        if (TYPE_OF[prop] === 'tracks' && !scriptAnimated(el)) moved = cs.getPropertyValue(prop);
         // An element whose display without the animations is none runs no CSS animation (the style engine gives it none either).
         unshown = cs.getPropertyValue('display') === 'none';
         native.animationOff(1);
@@ -2683,8 +2691,9 @@
       } else {
         base = baseValue(cs, prop);
       }
-      // The engine runs the transitions of the colors itself (the page tells none of their changes, and its value has them).
-      value = transitionValue(el, prop, base, st, cs);
+      // The engine runs the transitions of the colors itself (the page tells none of their changes, and its value has them), and
+      // every transition of the grid tracks.
+      value = TYPE_OF[prop] === 'tracks' ? base : transitionValue(el, prop, base, st, cs);
       // An !important declaration of the property comes after the animations in the cascade: they leave it (their clocks still run).
       held = (named || SET_SIZE(all) !== 0) && native.animationHeld(cs, prop);
       v = unshown ? null : shown !== null ? (shown !== base ? shown : null) : cssAnimationValue(el, prop, value, st, cs);
