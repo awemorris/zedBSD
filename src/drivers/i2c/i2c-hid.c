@@ -21,12 +21,19 @@
  * is published as an evdev node that speaks multitouch protocol B (the
  * pad's mouse collection is not).
  *
- * The device's interrupt line (its GpioInt) is taken as an interrupt when
- * it is on an Intel PCH GPIO pad that can interrupt (intel-gpio.c): the
- * thread sleeps until the pad fires, reads the input register while the
- * line stays asserted, and turns the pad's interrupt on again; it also
- * wakes every I2C_HID_IRQ_CHECK_MS to read a line that is asserted without
- * a firing, and goes back to watching the line if the controller's
+ * The device's interrupt line (its GpioInt), when it is on an Intel PCH
+ * GPIO pad that can be read (intel-gpio.c), is first proven: the thread
+ * samples the input register as below and looks at the line before each
+ * read, which should find it asserted when a report comes and not when none
+ * does.  A line that disagrees with the reads I2C_HID_PROVE_WRONG times is a
+ * wrong pad's, and the device stays sampled: a wrong line taken on trust
+ * would leave the pad silent.  A proven line is taken as an interrupt when
+ * the pad can interrupt: the thread sleeps until the pad fires, reads the
+ * input register while the line stays asserted, and turns the pad's
+ * interrupt on again; it also wakes every I2C_HID_IRQ_CHECK_MS to read a
+ * line that is asserted without a firing, then looks every LINE_POLL_MS
+ * until a firing comes, and goes back to watching the line after
+ * I2C_HID_IRQ_MISSED_MAX such looks without one, or if the controller's
  * interrupt was given up.  A pad that cannot interrupt is watched instead:
  * the thread looks at it every LINE_POLL_MS and reads the input register
  * only while the line is asserted, so a still pad costs no I2C transfer.
@@ -124,6 +131,17 @@
 /* With the pad's interrupt, how long the thread sleeps at most before it looks at the line itself. */
 #define I2C_HID_IRQ_CHECK_MS		1000U
 
+/* With the pad's interrupt, how many looks that find the line asserted without a firing, with none between, give the interrupt up. */
+#define I2C_HID_IRQ_MISSED_MAX		8U
+
+/*
+ * A line is proven by this many reports read while it was asserted and at
+ * least one empty read while it was not; this many reads it disagreed with
+ * give it up first.
+ */
+#define I2C_HID_PROVE_REPORTS		4U
+#define I2C_HID_PROVE_WRONG		16U
+
 /* With an APIC line: the most reports read at one firing, and the firings in a row with nothing to read that give the line up. */
 #define I2C_HID_IRQ_READS_MAX		16U
 #define I2C_HID_IRQ_EMPTY_MAX		200U
@@ -220,7 +238,7 @@ static void irq_interrupt(int irq, kern_irq_ack_t acknowledge, void *argument);
 #if CONFIG_DRIVER_PCI_LPSS_GPIO
 static void read_while_asserted(struct i2c_hid_device *device);
 #endif
-static void sample(struct i2c_hid_device *device);
+static bool sample(struct i2c_hid_device *device, bool prove);
 #if CONFIG_DRIVER_PCI_LPSS_GPIO
 static bool line_asserted(const struct i2c_hid_device *device);
 #endif
@@ -585,14 +603,18 @@ descriptor_register(
 
 /*
  * Brings one device up and reads it for as long as the kernel runs: when
- * its interrupt line is an Intel GPIO pad, while the line is asserted;
- * otherwise often while fingers move and less often while the pad is still.
+ * its interrupt line is an Intel GPIO pad that follows its reports, while
+ * the line is asserted; otherwise often while fingers move and less often
+ * while the pad is still.
  */
 static void
 worker(
 	void *argument)
 {
 	struct i2c_hid_device *device;
+#if CONFIG_DRIVER_PCI_LPSS_GPIO
+	bool proven;
+#endif
 	int error;
 	int irq_error;
 
@@ -637,11 +659,19 @@ worker(
 		}
 
 		/* Sampling, for as long as the kernel runs. */
-		sample(device);
+		(void)sample(device, false);
 		return;
 	}
 
 #if CONFIG_DRIVER_PCI_LPSS_GPIO
+	/* Samples until the line has followed the reports, or has not, and only then trusts it. */
+	proven = sample(device, true);
+	if (!proven) {
+		kern_logf("i2c-hid: %s: its line (%s pin %u) does not follow its reports; samples its input\n", device->path, device->line_path, device->line_pin);
+		(void)sample(device, false);
+		return;
+	}
+
 	/* The pad's interrupt, when it can interrupt; until the interrupt is given up, if ever. */
 	error = drv_intel_gpio_pad_irq_enable(device->line, line_interrupt, device);
 	if (error == 0) {
@@ -665,7 +695,8 @@ worker(
 /*
  * Reads the device each time its pad fires, and when the line is found
  * asserted without a firing; returns when the controller's interrupt was
- * given up.
+ * given up, or after I2C_HID_IRQ_MISSED_MAX looks that found the line
+ * asserted without one.
  */
 static void
 wait_interrupt(
@@ -675,13 +706,19 @@ wait_interrupt(
 	uint64_t observed;
 	uint64_t deadline;
 	uint64_t now;
+	unsigned interval;
+	unsigned missed;
+	uint32_t fired;
+	bool asserted;
 	int alive;
 	int error;
 
 	/* For as long as the interrupt comes. */
+	interval = I2C_HID_IRQ_CHECK_MS;
+	missed = 0;
 	for (;;) {
 		/* Sleeps until the pad fires, or the time to look comes. */
-		deadline = clock_ticks() + kern_ms_to_ticks(I2C_HID_IRQ_CHECK_MS) + 1U;
+		deadline = clock_ticks() + kern_ms_to_ticks(interval) + 1U;
 		state = spin_lock_irqsave(&device->irq_lock);
 
 		while (device->irq_fired == 0U) {
@@ -697,9 +734,22 @@ wait_interrupt(
 		}
 
 		/* The firing is taken. */
+		fired = device->irq_fired;
 		device->irq_fired = 0U;
 
 		spin_unlock_irqrestore(&device->irq_lock, state);
+
+		/* A line asserted without a firing is looked at more often, until a firing comes. */
+		if (fired != 0U) {
+			missed = 0;
+			interval = I2C_HID_IRQ_CHECK_MS;
+		} else {
+			asserted = line_asserted(device);
+			if (asserted) {
+				missed++;
+				interval = I2C_HID_LINE_POLL_MS;
+			}
+		}
 
 		/* The reports while the line is asserted, then the pad's interrupt on again. */
 		read_while_asserted(device);
@@ -708,6 +758,10 @@ wait_interrupt(
 		/* The controller's interrupt given up: the caller watches the line. */
 		alive = drv_intel_gpio_pad_irq_alive(device->line);
 		if (!alive)
+			return;
+
+		/* The pad's firings do not come: the caller watches the line. */
+		if (missed >= I2C_HID_IRQ_MISSED_MAX)
 			return;
 	}
 }
@@ -971,23 +1025,49 @@ line_asserted(
 
 /*
  * Reads the device without its line: often while fingers move, less often
- * while the pad is still.
+ * while the pad is still.  Without prove it never returns.  With prove it
+ * also checks the line against each read, and returns true once the line has
+ * followed the reports and false once it has not.
  */
-static void
+static bool
 sample(
-	struct i2c_hid_device *device)
+	struct i2c_hid_device *device,
+	bool prove)
 {
 	uint64_t last_report_ms;
 	uint64_t now;
 	unsigned interval;
 	unsigned errors;
+#if CONFIG_DRIVER_PCI_LPSS_GPIO
+	unsigned heard;
+	unsigned quiet;
+	unsigned wrong;
+	bool asserted;
+#endif
 	bool reported;
 	int error;
 
-	/* For as long as the kernel runs. */
+#if !CONFIG_DRIVER_PCI_LPSS_GPIO
+	/* Without the GPIO driver there is no line to prove. */
+	(void)prove;
+#else
+	/* What the reads have shown of the line. */
+	heard = 0;
+	quiet = 0;
+	wrong = 0;
+#endif
+
+	/* Reads until the line is proven or given up, or for as long as the kernel runs. */
 	last_report_ms = 0;
 	errors = 0;
 	for (;;) {
+#if CONFIG_DRIVER_PCI_LPSS_GPIO
+		/* The line before the read, which the read should answer. */
+		asserted = false;
+		if (prove)
+			asserted = line_asserted(device);
+#endif
+
 		/* One read of the input register. */
 		reported = false;
 		error = poll_input(device, &reported);
@@ -1008,6 +1088,26 @@ sample(
 		/* A report keeps the reads frequent for a while. */
 		if (reported)
 			last_report_ms = now;
+
+#if CONFIG_DRIVER_PCI_LPSS_GPIO
+		/* Counts whether the line agreed with a read that succeeded, while it is proven. */
+		if (prove && error == 0) {
+			if (reported && asserted)
+				heard++;
+			else if (!reported && !asserted)
+				quiet++;
+			else
+				wrong++;
+
+			/* A line that followed the reports, seen both asserted and not, is trusted. */
+			if (heard >= I2C_HID_PROVE_REPORTS && quiet >= 1U)
+				return true;
+
+			/* One that disagreed too often is not the device's. */
+			if (wrong >= I2C_HID_PROVE_WRONG)
+				return false;
+		}
+#endif
 
 		/* Reads often while fingers move, less often when the pad is still. */
 		interval = I2C_HID_POLL_IDLE_MS;
