@@ -15,6 +15,10 @@
  * server->capabilities) do not take it for a keyboard.  A real keyboard
  * that comes or goes beside such a node changes that at once.
  *
+ * A touch screen gives the clients a wl_keyboard as well, for the keys of
+ * the on-screen keyboard: with no device that sends keys, the client's
+ * keyboard still hears its keymap, its repeat, the focus and the keys.
+ *
  * Built and run by wayland-keyboard-presence-host-test.sh.
  */
 
@@ -51,14 +55,90 @@ static struct kwl_object test_seat;
 static uint32_t test_heard;
 static unsigned test_events;
 
+/* wl_keyboard's events, and the size the faked keymap has. */
+#define KEYBOARD_EVENT_KEYMAP		0U
+#define KEYBOARD_EVENT_ENTER		1U
+#define KEYBOARD_EVENT_KEY		3U
+#define KEYBOARD_EVENT_MODIFIERS	4U
+#define KEYBOARD_EVENT_REPEAT		5U
+#define TEST_KEYMAP_SIZE		77U
+
+/* The focused surface, the client's keyboard, and the events that keyboard heard. */
+static struct kwl_object test_surface;
+static struct kwl_object test_keyboard;
+static unsigned test_told;
+static unsigned test_opcodes[8];
+static uint32_t test_words[8][5];
+
 /* The checks done and failed. */
 static unsigned test_checks;
 static unsigned test_failures;
 
-/* No secret is typed (input-secret.c). */
+/* No secret is typed (input-secret.c), and the time stands. */
 int kwl_input_secret(struct kwl_server *server) { (void)server; return 0; }
+int kwl_input_key_hidden(struct kwl_server *server, uint32_t key) { (void)server; (void)key; return 0; }
+uint64_t kwl_milliseconds(void) { return 1U; }
 
-/* The client's connection: the seat's capabilities event is kept. */
+/* The compositor's keymap, whose text the client does not read here. */
+int
+kwl_keymap_descriptor(
+	uint32_t *size)
+{
+	*size = TEST_KEYMAP_SIZE;
+	return open("/dev/null", O_RDONLY | O_CLOEXEC);
+}
+
+/* Makes the client's one keyboard. */
+struct kwl_object *
+kwl_create(
+	struct kwl_client *client,
+	uint32_t id,
+	enum kwl_kind kind,
+	uint32_t version)
+{
+	memset(&test_keyboard, 0, sizeof(test_keyboard));
+	test_keyboard.client = client;
+	test_keyboard.id = id;
+	test_keyboard.kind = kind;
+	test_keyboard.version = version;
+	test_keyboard.next = client->objects;
+	client->objects = &test_keyboard;
+	return &test_keyboard;
+}
+
+/* Keeps an event the client's keyboard heard. */
+static void
+keyboard_heard(
+	uint32_t opcode,
+	const void *body,
+	size_t size)
+{
+	if (test_told >= 8U || size > sizeof(test_words[0]))
+		return;
+	memset(test_words[test_told], 0, sizeof(test_words[0]));
+	memcpy(test_words[test_told], body, size);
+	test_opcodes[test_told] = opcode;
+	test_told++;
+}
+
+/* The client's connection, for an event with a descriptor (the keymap). */
+int
+kwl_emit_fd(
+	struct kwl_client *client,
+	uint32_t object,
+	uint32_t opcode,
+	const void *body,
+	size_t size,
+	int descriptor)
+{
+	(void)client;
+	(void)object;
+	close(descriptor);
+	keyboard_heard(opcode, body, size);
+	return 0;
+}
+
+/* The client's connection: the seat's capabilities event and the keyboard's events are kept. */
 int
 kwl_emit(
 	struct kwl_client *client,
@@ -68,7 +148,10 @@ kwl_emit(
 	size_t size)
 {
 	(void)client;
-	(void)object;
+	if (object != test_seat.id) {
+		keyboard_heard(opcode, body, size);
+		return 0;
+	}
 	if (opcode == 0U && size == sizeof(test_heard)) {
 		memcpy(&test_heard, body, sizeof(test_heard));
 		test_events++;
@@ -181,14 +264,14 @@ machines(void)
 {
 	static const struct test_machine all[] = {
 		{ "nothing", 0U, 0U, 0U, 0U },
-		{ "touch alone", 0U, 1U, TEST_POINTER | TEST_TOUCH, TEST_POINTER | TEST_TOUCH },
+		{ "touch alone", 0U, 1U, 7U, TEST_POINTER | TEST_TOUCH },
 		{ "volume", NODE_VOLUME, 0U, TEST_KEYBOARD, 0U },
 		{ "light", NODE_LIGHT, 0U, TEST_KEYBOARD, 0U },
 		{ "touch, volume", NODE_VOLUME, 1U, 7U, TEST_POINTER | TEST_TOUCH },
 		{ "touch, light", NODE_LIGHT, 1U, 7U, TEST_POINTER | TEST_TOUCH },
 		{ "touch, volume and home", NODE_BUTTONS, 1U, 7U, TEST_POINTER | TEST_TOUCH },
 		{ "touch, volume, light", NODE_VOLUME | NODE_LIGHT, 1U, 7U, TEST_POINTER | TEST_TOUCH },
-		{ "touch, power", NODE_POWER, 1U, TEST_POINTER | TEST_TOUCH, TEST_POINTER | TEST_TOUCH },
+		{ "touch, power", NODE_POWER, 1U, 7U, TEST_POINTER | TEST_TOUCH },
 		{ "letters", NODE_LETTERS, 0U, TEST_KEYBOARD, TEST_KEYBOARD },
 		{ "touch, letters", NODE_LETTERS, 1U, 7U, 7U },
 		{ "touch, letters with media keys", NODE_FULL, 1U, 7U, 7U },
@@ -248,10 +331,57 @@ detachable(void)
 	check(test_server.dirty != 0U, "detachable", "drawn when put on");
 	check(test_events == events, "detachable", "clients untouched when put on");
 
-	/* The volume buttons and the keyboard gone: the clients hear it. */
+	/* The volume buttons and the keyboard gone: the on-screen keyboard is still one. */
 	unplug(NODE_LETTERS);
 	unplug(NODE_VOLUME);
-	check(test_heard == (TEST_POINTER | TEST_TOUCH), "detachable", "no keys left");
+	check(test_events == events && test_server.seat_capabilities == 7U, "detachable", "clients untouched with no keys left");
+
+	/* Without a touch screen the clients hear that the last keys went. */
+	ready(0U);
+	(void)plug(NODE_VOLUME);
+	unplug(NODE_VOLUME);
+	check(test_heard == 0U && test_events == 2U, "no touch screen", "no keys left");
+}
+
+/* A client's keyboard on a tablet with no device that sends keys: introduced whole, and typed at by the on-screen keyboard. */
+static void
+touch_types(void)
+{
+	static const unsigned order[] = { KEYBOARD_EVENT_KEYMAP, KEYBOARD_EVENT_REPEAT, KEYBOARD_EVENT_ENTER, KEYBOARD_EVENT_MODIFIERS };
+	uint32_t id;
+	unsigned index;
+	int error;
+
+	/* The client has the focus and binds the keyboard it was offered. */
+	ready(1U);
+	test_server.repeat_rate = 25;
+	test_server.repeat_delay_ms = 400;
+	memset(&test_surface, 0, sizeof(test_surface));
+	test_surface.client = &test_client;
+	test_surface.kind = KWL_SURFACE;
+	test_surface.id = 9U;
+	test_server.focus = &test_surface;
+	test_seat.version = 4U;
+	test_told = 0U;
+	id = 11U;
+	error = kwl_seat_request(&test_seat, 1U, (const unsigned char *)&id, sizeof(id));
+	check(error == 0, "touch types", "the keyboard is made");
+
+	/* Its keymap with the keymap's size, the repeat, enter and the modifiers, in this order. */
+	check(test_told == sizeof(order) / sizeof(order[0]), "touch types", "four events");
+	for (index = 0U; index < sizeof(order) / sizeof(order[0]); index++)
+		check(test_opcodes[index] == order[index], "touch types", "the events' order");
+	check(test_words[0][0] == 1U && test_words[0][1] == TEST_KEYMAP_SIZE, "touch types", "the XKB keymap");
+	check(test_words[1][0] == 25U && test_words[1][1] == 400U, "touch types", "the repeat");
+	check(test_words[2][1] == 9U, "touch types", "enter names the surface");
+
+	/* The on-screen keyboard's Enter key, down and up. */
+	test_told = 0U;
+	kwl_seat_key_deliver(&test_server, 1U, 28U, 1U);
+	kwl_seat_key_deliver(&test_server, 2U, 28U, 0U);
+	check(test_told == 2U && test_opcodes[0] == KEYBOARD_EVENT_KEY && test_opcodes[1] == KEYBOARD_EVENT_KEY, "touch types", "the key arrives");
+	check(test_words[0][2] == 28U && test_words[0][3] == 1U && test_words[1][3] == 0U, "touch types", "the key's code and state");
+	test_server.focus = NULL;
 }
 
 int
@@ -259,6 +389,7 @@ main(void)
 {
 	machines();
 	detachable();
+	touch_types();
 
 	/* The count, and failure when a check failed. */
 	fprintf(stderr, "wayland-keyboard-presence: %u checks, %u failures\n", test_checks, test_failures);

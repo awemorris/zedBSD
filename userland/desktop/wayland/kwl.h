@@ -1809,7 +1809,8 @@ struct kwl_server {
 	 * capability bits (input.c).  The keyboard's bit here says that one
 	 * types letters, which the screens' keypads ask; seat_capabilities is
 	 * what the clients are told, whose keyboard's bit any device that sends
-	 * keys sets, volume buttons alone too.
+	 * keys sets, volume buttons alone too, and a touch screen, for the keys
+	 * of the on-screen keyboard.
 	 */
 	unsigned capabilities;
 	unsigned seat_capabilities;

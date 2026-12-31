@@ -2865,7 +2865,9 @@ reaches every printable ASCII character, it shows by itself only where the seat
 has a touch screen and no keyboard. With a keyboard, a finger on the field
 brings it and the next key typed takes it away. A keyboard here is a device
 with letter keys: a tablet's volume or brightness buttons are read, and
-clients get a `wl_keyboard` for them, but they do not count as one.
+clients get a `wl_keyboard` for them, but they do not count as one. Clients get
+a `wl_keyboard` wherever there is a touch screen too, since the desktop's
+on-screen keyboard sends its letters, Enter and Delete as that keyboard's keys.
 
 ## Files reading folders
 

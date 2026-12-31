@@ -1523,6 +1523,10 @@ update_capabilities(
 		/* The clients need a wl_keyboard for any key, a media button's too. */
 		if (server->inputs[index].keyboard)
 			seat_capabilities |= 2U;
+
+		/* And for the on-screen keyboard's keys (keyboard.c), which a touch screen types with no device's help. */
+		if (server->inputs[index].touch)
+			seat_capabilities |= 2U;
 	}
 
 	/* Bound seats learn a new set; unchanged capabilities need no event. */
