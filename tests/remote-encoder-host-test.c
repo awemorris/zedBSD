@@ -575,10 +575,11 @@ test_time(void)
 
 /*
  * T8: the NV12 samples of one colour, and of a 2 by 2 mean.  The values are
- * those of BT.601 in limited range:
- * Y = ((66 R + 129 G + 25 B + 128) >> 8) + 16,
- * Cb = ((-38 R - 74 G + 112 B + 128) >> 8) + 128,
- * Cr = ((112 R - 94 G - 18 B + 128) >> 8) + 128.
+ * those of BT.709 in full range:
+ * Y = (13933 R + 46871 G + 4732 B + 32768) >> 16,
+ * Cb = (-7509 R - 25259 G + 32768 B + (128 << 16) + 32768) >> 16,
+ * Cr = (32768 R - 29763 G - 3005 B + (128 << 16) + 32768) >> 16,
+ * each kept in 0 to 255, the chroma from the rounded mean of 2 by 2 pixels.
  */
 static void
 test_load(void)
@@ -592,12 +593,12 @@ test_load(void)
 		uint8_t cb;
 		uint8_t cr;
 	} colours[] = {
-		{ "black", 0U, 0U, 0U, 16U, 128U, 128U },
-		{ "white", 255U, 255U, 255U, 235U, 128U, 128U },
-		{ "red", 255U, 0U, 0U, 82U, 90U, 240U },
-		{ "green", 0U, 255U, 0U, 144U, 54U, 34U },
-		{ "blue", 0U, 0U, 255U, 41U, 240U, 110U },
-		{ "gray", 128U, 128U, 128U, 126U, 128U, 128U }
+		{ "black", 0U, 0U, 0U, 0U, 128U, 128U },
+		{ "white", 255U, 255U, 255U, 255U, 128U, 128U },
+		{ "red", 255U, 0U, 0U, 54U, 99U, 255U },
+		{ "green", 0U, 255U, 0U, 182U, 30U, 12U },
+		{ "blue", 0U, 0U, 255U, 18U, 255U, 116U },
+		{ "gray", 128U, 128U, 128U, 128U, 128U, 128U }
 	};
 	struct kwl_remote_encoder remote;
 	uint8_t picture[4U * 2U * 3U / 2U];
@@ -642,7 +643,7 @@ test_load(void)
 
 	/*
 	 * A checkerboard of red and blue: each 2 by 2 block has two of each, so
-	 * its mean is R 127, G 0, B 127, which is Cb 165 and Cr 175.
+	 * its mean is R 128, G 0, B 128 (rounded), which is Cb 177 and Cr 186.
 	 */
 	for (at = 0U; at < 4U * 2U; at++) {
 		is_red = ((at % 4U) + (at / 4U)) % 2U == 0U;
@@ -656,8 +657,8 @@ test_load(void)
 	}
 	memset(picture, 0, sizeof(picture));
 	kwl_remote_encoder_load(&remote, pixels, 0);
-	check("T8 checker luma", picture[0] == 82U && picture[1] == 41U && picture[4] == 41U && picture[5] == 82U);
-	check("T8 checker chroma", picture[8] == 165U && picture[9] == 175U && picture[10] == 165U && picture[11] == 175U);
+	check("T8 checker luma", picture[0] == 54U && picture[1] == 18U && picture[4] == 18U && picture[5] == 54U);
+	check("T8 checker chroma", picture[8] == 177U && picture[9] == 186U && picture[10] == 177U && picture[11] == 186U);
 }
 
 /* A size no encoder takes: the open fails and leaves nothing. */
