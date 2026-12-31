@@ -38,6 +38,7 @@
 #include "storage/indexed-disk.h"
 #include "storage/indexed-log.h"
 #include "storage/indexed-name.h"
+#include "storage/indexed-room.h"
 #include "storage/indexed-upgrade.h"
 
 #include <errno.h>
@@ -64,6 +65,7 @@ static enum wb_idb_result commit_write(struct wb_idb_database *database);
 static enum wb_idb_result commit_build(struct wb_idb_database *database, struct wb_buffer *record);
 static void commit_name(const struct wb_idb_database *database, uint64_t number, char *out);
 static void commit_succeed(struct wb_idb_database *database);
+static void commit_press(struct wb_idb_database *database);
 static void commit_fail(struct wb_idb_database *database, enum wb_idb_result result, int given);
 static void commit_tell(struct wb_idb_transaction *transaction, enum wb_idb_result result, int freeing);
 static void commit_append(struct wb_idb_transaction **list, struct wb_idb_transaction *transaction);
@@ -118,9 +120,10 @@ wb_idb_transaction_commit(
 		return;
 	}
 
-	/* A database in memory only takes the changes at once. */
+	/* A database in memory only takes the changes at once, and is counted again. */
 	if (database->io == NULL) {
 		wb_idb_changes_merge(&database->live, &transaction->changes);
+		wb_idb_database_recount(database);
 		wb_idb_transaction_free(transaction);
 		if (done != NULL)
 			done(context, WB_IDB_OK);
@@ -562,11 +565,21 @@ commit_succeed(
 	struct wb_idb_transaction *transaction;
 	struct wb_idb_transaction *group;
 	struct wb_idb_transaction *next;
+	int shrinks;
 
-	/* The changes are on the disk: they are what the database holds now. */
+	/* The changes are on the disk: they are what the database holds now, and their bytes settled. */
 	commits = &database->commits;
-	for (transaction = commits->writing; transaction != NULL; transaction = transaction->next)
+	shrinks = 0;
+	for (transaction = commits->writing; transaction != NULL; transaction = transaction->next) {
 		wb_idb_changes_merge(&database->live, &transaction->changes);
+		if (database->room != NULL) {
+			wb_idb_room_land(database->room, transaction->taken);
+			database->counted = wb_idb_room_add(database->counted, transaction->taken);
+			transaction->taken = 0;
+		}
+		if (transaction->shrinks != 0)
+			shrinks = 1;
+	}
 	database->log_number = commits->number;
 	database->log_checksum = commits->checksum;
 	database->log_bytes += commits->bytes;
@@ -584,11 +597,32 @@ commit_succeed(
 	}
 	commits->orphans = NULL;
 
+	/* A removal in a site close to its limit: a checkpoint should give the room back soon. */
+	if (shrinks != 0 && database->room != NULL)
+		commit_press(database);
+
 	/* Everything is in place before a done may start the next transaction. */
 	for (transaction = group; transaction != NULL; transaction = next) {
 		next = transaction->next;
 		commit_tell(transaction, WB_IDB_OK, 1);
 	}
+}
+
+/* Marks the database pressed when its site takes more than three quarters of its limit. */
+static void
+commit_press(
+	struct wb_idb_database *database)
+{
+	const struct wb_idb_room *room;
+	uint64_t taken;
+	uint64_t most;
+
+	/* What the site takes, against three quarters of what it may. */
+	room = database->room;
+	taken = wb_idb_room_add(room->settled, room->open);
+	most = room->limit - room->limit / 4U;
+	if (taken > most)
+		database->pressed = 1;
 }
 
 /*

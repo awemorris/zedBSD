@@ -78,6 +78,8 @@ struct wb_idb_transaction {
 	void (*done)(void *context, enum wb_idb_result result);
 	void *context;
 	struct wb_idb_transaction *next;	/* in one of the lists of the database */
+	uint64_t taken;				/* the bytes open in the room for it (storage/indexed-room.h) */
+	int shrinks;				/* a delete or a clear happened in it */
 };
 
 /*
@@ -91,7 +93,8 @@ enum wb_idb_result wb_idb_transaction_open(struct wb_idb_database *database, int
 /*
  * Puts one record into its store and its indexes.  Returns WB_IDB_OK,
  * WB_IDB_EXISTS (the key of an add is there, or a key of a unique index is
- * another record's), WB_IDB_FULL, WB_IDB_UNREADABLE (what the record replaces
+ * another record's), WB_IDB_FULL (also when the database's room has no space
+ * for it), WB_IDB_UNREADABLE (what the record replaces
  * cannot be read now), WB_IDB_LOST (it is certainly damaged),
  * WB_IDB_NO_MEMORY or WB_IDB_FAILED.  On failure the transaction holds what
  * it held before.

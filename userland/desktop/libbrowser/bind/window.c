@@ -5844,6 +5844,7 @@ window_release(
 		free(((struct bind_tape_item *)wb_vector_at(&window->bytes_carried, index))->bytes);
 	wb_vector_release(&window->bytes_carried);
 	wb_buffer_release(&window->embedder_origins);
+	wb_buffer_release(&window->ancestor_list);
 	bind_csp_release(window);
 	free(window->declared_policy);
 	bind_window_release_text_target(window);
@@ -5918,6 +5919,7 @@ window_trace(
 	/* The console, the location, the hyperlink follower, the listeners and the timers. */
 	VM_HEAP_VISIT_FIELD(heap, window->console);
 	VM_HEAP_VISIT_FIELD(heap, window->location);
+	VM_HEAP_VISIT_FIELD(heap, window->ancestor_strings);
 	vm_heap_visit(heap, &window->follow_hyperlink);
 	vm_heap_visit(heap, &window->submit_form);
 	vm_heap_visit(heap, &window->validate_form);
