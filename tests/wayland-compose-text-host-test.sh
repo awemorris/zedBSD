@@ -1,8 +1,9 @@
 #!/bin/sh
 # Builds and runs the host checks of the composed text the compositor draws
 # itself (userland/desktop/wayland/compose-text.c) and of what its title bar
-# field and Home's search take from the input method, under AddressSanitizer
-# and UndefinedBehaviorSanitizer.  Last line: wayland-compose: PASS or FAIL.
+# field and Home's search take from the input method, and of the window Home
+# finds of an application that runs, under AddressSanitizer and
+# UndefinedBehaviorSanitizer.  Last line: wayland-compose: PASS or FAIL.
 #
 #   sh tests/wayland-compose-text-host-test.sh [WORKDIR]
 #
@@ -22,7 +23,8 @@ status=0
 for name in text home
 do
 	$CC $FLAGS -no-pie -Wl,--unresolved-symbols=ignore-all \
-	    tests/wayland-compose-$name-host-test.c userland/desktop/wayland/compose-text.c -lm -o "$WORK/$name" ||
+	    tests/wayland-compose-$name-host-test.c userland/desktop/wayland/compose-text.c \
+	    userland/desktop/wayland/icons.c -lm -o "$WORK/$name" ||
 		{ echo "build ($name): FAIL"; status=1; continue; }
 	timeout 120 "$WORK/$name" > "$WORK/$name.log" 2>&1 || status=1
 	grep -E "^FAIL|checks|PASS|ERROR" "$WORK/$name.log"
