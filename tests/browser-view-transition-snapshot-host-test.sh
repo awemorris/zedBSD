@@ -2,7 +2,8 @@
 # Checks what a view transition shows and lists: a repeated gradient and a translucent box as they were captured, an animation of the
 # page's own at the time a script sets, the animations of all five pseudo-elements, and that a view transition's name makes a stacking
 # context and flattens preserve-3d; that the pictures are where the viewport is on a scrolled page and hold the frames' documents, and that
-# no animation frame runs while the update callback does.
+# no animation frame runs while the update callback does; that the pseudo-elements' @keyframes run as a page's own (every property, their
+# events, their order, a paused one holding the transition open, none left after it) and that their events wait with the rendering.
 # Last line: browser-view-transition-snapshot-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-view-transition-snapshot-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -23,7 +24,11 @@ START = '''<script>onload = () => requestAnimationFrame(() => requestAnimationFr
 let t = document.startViewTransition(() => { %s }); t.ready.then(() => { %s }); }));</script>'''
 HOLD = '''html::view-transition-group(*) { animation-duration: 300s; }
 html::view-transition-new(*) { animation: unset; opacity: 0; } html::view-transition-old(*) { animation: unset; opacity: 1; }'''
-# The page's name, its style, its body, what the change does, what is done at ready, the pixels looked at, and the line of the console.
+# A name's own animations only, on a box at the corner; the other names' are the user agent's rules, which the cases below take away.
+NAMED = ''':root { view-transition-name: unset; } #a { position: absolute; left: 0; top: 0; width: 100px; height: 100px; background: #00f; view-transition-name: a; }
+html::view-transition-old(*), html::view-transition-new(*) { animation: unset; } '''
+ORDER = '::view-transition,::view-transition-group(a),::view-transition-image-pair(a),::view-transition-old(a),::view-transition-new(a)'
+# The page's name, its style, its body, what the change does, what is done at ready, the pixels looked at, and the lines of the console.
 CASES = [
     ('gradient', HOLD + 'html { overflow: hidden; background: #ffc0cb; } div { width: 400px; height: 400px; background: linear-gradient(45deg, transparent 75%, #000 75%) 0 0 / 200px 200px; }',
      '<div></div>', '', '', [(110, 150, 'ffc0cb'), (160, 30, '000000'), (360, 230, '000000'), (310, 350, 'ffc0cb')], ''),
@@ -49,6 +54,23 @@ div div { background: #0f0; transform: translateZ(-500px); view-transition-name:
      [(50, 50, '00ff00'), (150, 50, 'ffffff')], ''),
     ('waits', HOLD, '', 'requestAnimationFrame(() => console.log("frame " + window.isReady)); return new Promise(r => setTimeout(r, 100));',
      'window.isReady = 1;', [], 'frame 1'),
+    ('author', NAMED + 'html::view-transition-group(a) { animation: shift 300s; } @keyframes shift { from, to { margin-left: 100px; color: rgb(1, 2, 3); } }',
+     '<div id=a></div><script>document.documentElement.addEventListener("animationstart", e => console.log("start " + e.pseudoElement + " " + e.animationName));</script>',
+     '', 'const s = getComputedStyle(document.documentElement, "::view-transition-group(a)"); console.log("style " + s.marginLeft + " " + s.color);',
+     [(150, 50, '0000ff'), (50, 50, 'ffffff')], ['style 100px rgb(1, 2, 3)', 'start ::view-transition-group(a) shift']),
+    ('order', NAMED + ''':root::view-transition, :root::view-transition-group(a), :root::view-transition-image-pair(a), :root::view-transition-old(a),
+:root::view-transition-new(a) { animation: fade 300s; } @keyframes fade { to { opacity: 0.5; } }''', '<div id=a></div>', '',
+     'console.log("order " + document.documentElement.getAnimations({ subtree: true }).map(a => a.effect.pseudoElement));', [], 'order ' + ORDER),
+    ('paused', '', '<p>x</p>', '',
+     'let done = "waiting"; t.finished.then(() => { done = "done"; }); document.getAnimations().forEach(a => { a.pause(); a.currentTime = 1000; }); setTimeout(() => console.log("state " + done), 350);',
+     [], 'state waiting'),
+    ('ends', '', '<p>x</p>', '', 't.finished.then(() => console.log("left " + document.getAnimations().length));', [], 'left 0'),
+    # The root's group has one of the user agent's animations, and each of its two images has two (its fade and its blending).
+    ('again', '', '<p>x</p>', '',
+     'const u = document.startViewTransition(() => {}); u.ready.then(() => console.log("count " + document.getAnimations().length));', [], 'count 5'),
+    ('blocked', '@keyframes s { from { opacity: 0; } }', '''<div id=a></div><script>let held = 1; onload = () => requestAnimationFrame(() => {
+document.startViewTransition(() => new Promise(r => setTimeout(() => { held = 0; r(); }, 150))); a.style.animation = "s 0.01s";
+a.onanimationend = () => console.log("end held " + held); });</script>''', None, '', [], 'end held 0'),
 ]
 failed = 0
 for case, style, body, change, ready, points, line in CASES:
@@ -59,7 +81,8 @@ for case, style, body, change, ready, points, line in CASES:
     picture = os.path.join(work, case + '.ppm')
     ran = subprocess.run([browser, '--run', '--settle-ms=400', '--width=800', '--height=600', '--output=' + picture, page],
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, text=True)
-    if ran.returncode != 0 or line not in ran.stdout:
+    lines = line if isinstance(line, list) else [line]
+    if ran.returncode != 0 or any(want not in ran.stdout for want in lines):
         failed = 1
         print('FAIL %s: status %d, %r' % (case, ran.returncode, ran.stdout[-300:]))
         continue

@@ -108,6 +108,14 @@ struct css_filter {
 #define CSS_PSEUDO_ELEMENT_VT_PAIR 6
 #define CSS_PSEUDO_ELEMENT_VT_OLD 7
 #define CSS_PSEUDO_ELEMENT_VT_NEW 8
+/*
+ * A view transition's pseudo-element of a name, as the motions know it: the kind (above) and the number of the name (0: ::view-transition),
+ * which is above the kind so that the animations of two names, and of two transitions, are apart.
+ */
+#define CSS_PSEUDO_NAMED(pseudo, serial)	((pseudo) | (int)((serial) << 8))
+#define CSS_PSEUDO_KIND(pseudo)		((pseudo) & 0xff)
+/* The largest number of a name (it and the kind are a part of an event's number, which is a 32-bit integer with 4 bits more). */
+#define CSS_PSEUDO_SERIAL_MAX		0x7ffffU
 /* The box around a details element's content (everything but its first summary). */
 #define CSS_PSEUDO_ELEMENT_DETAILS_CONTENT 9
 /* The first letter and the first formatted line of a block container. */
@@ -144,10 +152,9 @@ struct css_filter {
 #define CSS_HIGHLIGHT_SHADOW 0x08u
 #define CSS_HIGHLIGHT_STROKE 0x10u
 #define CSS_HIGHLIGHT_FILL 0x20u
-/* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child), and whether a script set the time of its animations. */
+/* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child). */
 #define CSS_VT_FIRST 1
 #define CSS_VT_LAST 2
-#define CSS_VT_TIMED 4
 /* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
 #define CSS_VT_TRANSLATE_PENDING (-12345.5f)
 
@@ -3877,6 +3884,15 @@ int css_motions_apply(struct css_motions *motions, struct css_intern *intern, st
     int starting, int *started);
 /* Forgets the record of a pseudo-element (CSS_PSEUDO_ELEMENT_*) of an element that has no box: what ran of it ends. */
 void css_motions_forget_pseudo(struct css_motions *motions, const struct dom_element *element, int pseudo);
+/* Forgets every record of the view transition's pseudo-elements of an element (its transition ended); their cancels are told as any other's. */
+void css_motions_forget_transition(struct css_motions *motions, const struct dom_element *element);
+/*
+ * Has a table leave the elements alone as animations of view transition pseudo-elements run: the page's update of the transition lays its
+ * tree out again at every frame, so their marks would only lay the whole page out again.
+ */
+void css_motions_transition_framed(struct css_motions *motions);
+/* The time the first animation of an element's pseudo-element has run, in seconds; 0 (seconds untouched) when it has no clock. */
+int css_motions_pseudo_elapsed(const struct css_motions *motions, const struct dom_element *element, int pseudo, float *seconds);
 /* Forgets the elements of a subtree that went out of the document (the node and its descendants, shadow trees included). */
 void css_motions_drop_tree(struct css_motions *motions, const struct dom_node *node);
 /*
@@ -4298,7 +4314,14 @@ int css_engine_selection_seen(const struct css_engine *engine);
 /* The mix-blend-mode keywords after normal and plus-lighter, in the order of the style's mix_blend_mode numbers from 2. */
 extern const char *const css_blend_names[];
 int css_engine_apply_text(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const char *text);
-int css_engine_compute_vt_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct vm_string *name, const struct vm_string *classes, int siblings, float elapsed, const struct css_style *parent, struct css_style *style);
+/* The time the first animation of a view transition's pseudo-element has run (css_motions_pseudo_elapsed, of the engine's motions). */
+int css_engine_pseudo_elapsed(const struct css_engine *engine, const struct dom_element *element, int pseudo, float *seconds);
+/*
+ * The style of a view transition's pseudo-element of an element (of a name and its classes, with the places it has among its siblings).
+ * serial is the name's number (0 for ::view-transition); its animations run by the motions' clocks, but with -1 (the tree is not shown,
+ * or the document is a frame's and the style is only asked for) no clock is made or read.
+ */
+int css_engine_compute_vt_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct vm_string *name, const struct vm_string *classes, int siblings, int serial, const struct css_style *parent, struct css_style *style);
 void css_initial_style(struct css_style *style);
 
 /* The matrices of transforms (css/transform.c); width and height are the border box in pixels, for the percentages. */
