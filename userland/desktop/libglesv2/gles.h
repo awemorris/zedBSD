@@ -1940,6 +1940,9 @@ struct gles_state {
 	int texel_buffers;
 	int texel_rgb32;
 
+	/* glGetString's list of the extensions the context offers, made with the state and freed with it. */
+	char *extensions;
+
 	/*
 	 * OpenGL ES 3.1's compute (ws101-p009): whether the context offers it
 	 * (gles_state decides from the device), the buffers bound to

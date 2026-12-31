@@ -11,8 +11,9 @@
  * (OpenGL ES 3.0, 4.2.3), the sample coverage (4.1.3) and the other ways
  * to leave samples out, a destination alpha of a buffer that has none
  * (4.1.7), what a blit writes for that alpha (4.3.3), a clear depth
- * outside [0, 1], and the channels a copy of the framebuffer gives a
- * texture of OpenGL ES 2's formats (3.8.5).  It draws into framebuffer
+ * outside [0, 1], the channels a copy of the framebuffer gives a texture
+ * of OpenGL ES 2's formats (3.8.5), and the list of extensions, which
+ * glGetString, glGetStringi and GL_NUM_EXTENSIONS give alike.  It draws into framebuffer
  * objects and pbuffers over the host's Vulkan (lavapipe) and prints one
  * line a case.
  */
@@ -139,6 +140,7 @@ static void test_destination_alpha(void);
 static void test_blit_alpha(void);
 static void test_surface_alpha(EGLDisplay display, EGLSurface surface);
 static void test_copy_channels(void);
+static void test_extension_list(void);
 static int texel_is(const struct buffers *target, GLuint texture, int column, int row, const unsigned wanted[4]);
 
 /*
@@ -178,6 +180,9 @@ main(void)
 
 	/* The channels copies of a framebuffer into textures give. */
 	test_copy_channels();
+
+	/* The three ways to ask for the extensions. */
+	test_extension_list();
 
 	/* No case left an error. */
 	error = glGetError();
@@ -1135,6 +1140,74 @@ test_copy_channels(void)
 	glDeleteProgram(sampled);
 	buffers_close(&source);
 	buffers_close(&target);
+}
+
+/* The extensions glGetString, glGetStringi and GL_NUM_EXTENSIONS give are one list. */
+static void
+test_extension_list(void)
+{
+	static const char first[] =
+		"GL_OES_element_index_uint GL_OES_texture_npot GL_EXT_texture_format_BGRA8888 GL_EXT_blend_minmax "
+		"GL_EXT_color_buffer_float";
+	static const char last[] = " GL_ZEDBSD_web_shader";
+	const char *listed;
+	const char *name;
+	char joined[1024];
+	size_t length;
+	size_t used;
+	size_t whole;
+	GLint count;
+	GLint index;
+	GLenum error;
+	int differs;
+	int same;
+
+	/* The string, and the count of the indexed names. */
+	listed = (const char *)glGetString(GL_EXTENSIONS);
+	count = 0;
+	glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+	check("the extensions' string and count", listed != NULL && count > 0);
+	if (listed == NULL)
+		return;
+
+	/* The indexed names joined with spaces. */
+	used = 0U;
+	same = 1;
+	for (index = 0; index < count; index++) {
+		name = (const char *)glGetStringi(GL_EXTENSIONS, (GLuint)index);
+		if (name == NULL) {
+			same = 0;
+			break;
+		}
+		length = strlen(name);
+		if (used + length + 2U > sizeof(joined)) {
+			same = 0;
+			break;
+		}
+		if (used != 0U) {
+			joined[used] = ' ';
+			used++;
+		}
+		memcpy(joined + used, name, length);
+		used += length;
+	}
+	joined[used] = '\0';
+	differs = strcmp(joined, listed);
+	check("the indexed names are the string's", same && differs == 0);
+
+	/* The names every device has come first (lavapipe draws into float formats), a web page's shaders last. */
+	whole = strlen(listed);
+	differs = strncmp(listed, first, sizeof(first) - 1U);
+	check("the list begins with every device's names", differs == 0);
+	differs = 1;
+	if (whole >= sizeof(last) - 1U)
+		differs = strcmp(listed + whole - (sizeof(last) - 1U), last);
+	check("the list ends with the web page's shaders", differs == 0);
+
+	/* No name past the count. */
+	name = (const char *)glGetStringi(GL_EXTENSIONS, (GLuint)count);
+	error = glGetError();
+	check("no name past the count", name == NULL && error == GL_INVALID_VALUE);
 }
 
 /* Whether a texel of a 4 by 4 texture, drawn into the target, is a colour. */
