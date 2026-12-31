@@ -801,6 +801,7 @@ emacs_key(
 {
 	enum line_result result;
 	enum edit_key key;
+	size_t start;
 	char character;
 	int done;
 
@@ -851,6 +852,17 @@ emacs_key(
 	/* Ctrl-U erases everything before the cursor. */
 	if (byte == 21) {
 		line_delete(edit, 0, *edit->point);
+		return LINE_CONTINUE;
+	}
+
+	/* Ctrl-W erases the word before the cursor, back to a blank, and the blanks after it. */
+	if (byte == 23) {
+		start = *edit->point;
+		while (start > 0 && (*edit->text)[start - 1] == ' ')
+			start--;
+		while (start > 0 && (*edit->text)[start - 1] != ' ')
+			start--;
+		line_delete(edit, start, *edit->point);
 		return LINE_CONTINUE;
 	}
 

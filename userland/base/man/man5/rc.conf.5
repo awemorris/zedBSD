@@ -133,8 +133,23 @@ says nothing if the definition of the service is missing.
 .B settings:
 Values for the service, at depth 6 as
 .IB name ": " value .
-Each value is a string of up to 511 bytes and a service has at most four.
-Only two settings are accepted:
+Each value is text of up to 511 bytes, in quotes when it has a character that
+a bare string may not hold, and a service has at most eight.
+A setting that no program reads does nothing: it is no error, so that a file
+written for another release can still be read.
+A setting that switches something is on with
+.BR on ,
+.BR yes ,
+.B true
+or
+.B 1
+and off with
+.BR off ,
+.BR no ,
+.B false
+or
+.BR 0 .
+The settings are:
 .RS
 .TP
 .B servers
@@ -148,14 +163,10 @@ reports that no server is configured and fails.
 .B wait
 For the service
 .BR networking :
-when it is
-.BR true ,
-.B yes
-or
-.BR 1 ,
+when it is on,
 .B "net startup"
 waits until an address is configured.
-Otherwise it does not wait.
+Otherwise, and by default, it does not wait.
 .RE
 .SS When the file cannot be read
 .BR init (8)

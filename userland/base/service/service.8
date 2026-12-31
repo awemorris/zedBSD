@@ -23,6 +23,8 @@ service \- control the services of the system
 \fBservice\fR
 .SH DESCRIPTION
 Show and control the services that \fBinit\fR manages, by sending requests to it. Without operands, the command reads commands, one per line, from standard input, as an interactive console.
+.PP
+At a terminal the console edits the line as \fBsh\fR(1) does by default: the arrows, Home, End and Delete, backspace, and Ctrl-A, Ctrl-E, Ctrl-K, Ctrl-U and Ctrl-W. The up and down arrows call back the commands typed before. Ctrl-C drops the line, and Ctrl-D on an empty line, \fBexit\fR or \fBquit\fR leaves the console. From a pipe or a file each line is taken as it is.
 .SH OPTIONS
 .TP
 \fBlist\fR
