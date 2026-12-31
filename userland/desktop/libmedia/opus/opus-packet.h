@@ -7,8 +7,9 @@
 
 /*
  * An Opus packet: the byte that says how it is coded and how its frames are
- * packed, and the frames themselves (RFC 6716 3).  The self-delimited form
- * of Appendix B is not read.
+ * packed, and the frames themselves (RFC 6716 3).  Both the usual form and
+ * the self-delimited form of Appendix B, in which a packet tells where it
+ * ends, are read.
  */
 
 #ifndef LIBMEDIA_OPUS_PACKET_H
@@ -50,5 +51,13 @@ struct media_opus_packet {
  * sound was to be, or is 0 when that cannot be told.
  */
 int media_opus_packet_read(const unsigned char *data, size_t size, struct media_opus_packet *packet);
+
+/*
+ * Splits a self-delimited packet, whose last frame's length is written too,
+ * from the start of data; bytes may follow it.  As media_opus_packet_read;
+ * *used is how many bytes the packet takes, its padding included, or 0 for
+ * one that is refused.
+ */
+int media_opus_packet_delimited(const unsigned char *data, size_t size, struct media_opus_packet *packet, size_t *used);
 
 #endif
