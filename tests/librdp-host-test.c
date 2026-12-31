@@ -96,6 +96,8 @@ static void test_resize_before_display_control(void);
 static void test_license_refusals(void);
 static void test_reactivation(void);
 static void test_dynvc_commands(void);
+static const uint8_t *next_dynvc(const struct rdp_buf *tx, size_t *at, size_t *length);
+static void test_graphics_plain_client(void);
 static void test_fastpath_output(void);
 static void test_nla_negotiation_and_mcs(void);
 
@@ -140,6 +142,7 @@ main(
 	test_license_refusals();
 	test_reactivation();
 	test_dynvc_commands();
+	test_graphics_plain_client();
 	test_fastpath_output();
 	test_nla_negotiation_and_mcs();
 	printf("librdp-host-test: all tests passed\n");
@@ -1282,6 +1285,85 @@ test_dynvc_commands(void)
 	assert(length == sizeof(close_disp) && memcmp(answer, close_disp, sizeof(close_disp)) == 0);
 	(void)feed_dynvc(&x, close_disp, sizeof(close_disp), &length);
 	assert(length == 0U);
+	scripted_close(&x);
+}
+
+/*
+ * Takes the next DRDYNVC PDU the client sent from offset *at of its bytes, or
+ * returns NULL at their end.
+ */
+static const uint8_t *
+next_dynvc(
+	const struct rdp_buf *tx,
+	size_t *at,
+	size_t *length)
+{
+	const uint8_t *packet;
+	size_t total;
+	size_t head;
+
+	/* Stops at the end of the bytes. */
+	*length = 0U;
+	if (*at >= tx->len)
+		return NULL;
+
+	/* Takes the TPKT packet and its length. */
+	packet = tx->data + *at;
+	assert(tx->len - *at >= 22U);
+	total = ((size_t)packet[2] << 8) | (size_t)packet[3];
+	assert(total >= 22U && total <= tx->len - *at);
+
+	/* The SendDataRequest length takes one byte below 128 and two above. */
+	head = 22U;
+	if ((packet[13] & 0x80U) != 0U)
+		head = 23U;
+
+	/* Moves past the packet and hands back the DRDYNVC PDU inside it. */
+	*at += total;
+	*length = total - head;
+	return packet + head;
+}
+
+/*
+ * A client that does not take the graphics pipeline answers the graphics
+ * channel as before: the acceptance, then the capabilities of the old path.
+ */
+static void
+test_graphics_plain_client(void)
+{
+	static const uint8_t create_gfx[] = "\x10\x09" RDP_DYNVC_NAME_GFX;
+	struct rdp_buf response;
+	struct rdp_buf advertise;
+	struct rdp_buf data;
+	struct scripted x;
+	const uint8_t *answer;
+	size_t at;
+	size_t length;
+
+	scripted_open(&x);
+	feed_demand_active(x.c, 1280U, 720U);
+	feed_font_map(x.c);
+	(void)feed_dynvc(&x, create_gfx, sizeof(create_gfx), &length);
+
+	rdp_buf_init(&response);
+	rdp_buf_init(&advertise);
+	rdp_buf_init(&data);
+	assert(rdp_dynvc_encode_create_rsp(&response, 9U, 0U) == RDP_OK);
+	assert(rdp_gfx_encode_caps_advertise(&advertise) == RDP_OK);
+	assert(rdp_dynvc_encode_data(&data, 9U, advertise.data, advertise.len) == RDP_OK);
+
+	at = 0U;
+	answer = next_dynvc(&x.cp.tx, &at, &length);
+	assert(answer != NULL && length == response.len);
+	assert(memcmp(answer, response.data, response.len) == 0);
+	answer = next_dynvc(&x.cp.tx, &at, &length);
+	assert(answer != NULL && length == data.len);
+	assert(memcmp(answer, data.data, data.len) == 0);
+	assert(next_dynvc(&x.cp.tx, &at, &length) == NULL);
+
+	rdp_buf_free(&response);
+	rdp_buf_free(&advertise);
+	rdp_buf_free(&data);
 	scripted_close(&x);
 }
 
