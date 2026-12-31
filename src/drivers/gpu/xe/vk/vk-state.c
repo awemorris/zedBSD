@@ -639,6 +639,7 @@ drv_xe_gfx_emit_vertex_input(
 	uint32_t index;
 	uint32_t other;
 	uint32_t count;
+	uint32_t elements;
 	uint32_t binding;
 	uint32_t attribute;
 	uint32_t component_y;
@@ -651,11 +652,21 @@ drv_xe_gfx_emit_vertex_input(
 	uint64_t va;
 	int error;
 
-	/* A draw needs at least one input: an attribute, or a generated index. */
+	/*
+	 * The fetcher needs at least one vertex element, so a kernel that reads
+	 * no input is given one of zeros, as for a generated index, which it
+	 * does not read.
+	 *
+	 * Procedure referenced: Mesa 25.0.7 src/gallium/drivers/iris/iris_state.c
+	 * (iris_create_vertex_elements).
+	 */
 	pipeline = state->pipeline;
 	count = kernels->vs_input_count;
-	if (count == 0U)
-		return EINVAL;
+	elements = count;
+	if (count == 0U) {
+		elements = 1U;
+		order[0] = XE_GFX_NO_ATTRIBUTE;
+	}
 
 	/* Finds the pipeline attribute of every location the kernel reads; a generated index has none. */
 	sgvs = 0U;
@@ -733,8 +744,8 @@ drv_xe_gfx_emit_vertex_input(
 	}
 
 	/* Emits one VERTEX_ELEMENT_STATE for each attribute, in payload order. */
-	drv_xe_batch_emit(batch, XE2_3D_HEADER(XE2_CMD_VERTEX_ELEMENTS, 1U + count * XE2_VERTEX_ELEMENT_STATE_DWORDS));
-	for (index = 0U; index < count; index++) {
+	drv_xe_batch_emit(batch, XE2_3D_HEADER(XE2_CMD_VERTEX_ELEMENTS, 1U + elements * XE2_VERTEX_ELEMENT_STATE_DWORDS));
+	for (index = 0U; index < elements; index++) {
 		/* A generated index: an element of zeros the fetcher writes the index into. */
 		attribute = order[index];
 		if (attribute == XE_GFX_NO_ATTRIBUTE) {
@@ -810,7 +821,7 @@ drv_xe_gfx_emit_vertex_input(
 	 * VK_VERTEX_INPUT_RATE_INSTANCE (instancing enable, step rate 1); every
 	 * other element steps per vertex.
 	 */
-	for (index = 0U; index < count; index++) {
+	for (index = 0U; index < elements; index++) {
 		instanced = 0U;
 		attribute = order[index];
 		if (attribute != XE_GFX_NO_ATTRIBUTE)
