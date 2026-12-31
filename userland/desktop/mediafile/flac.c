@@ -105,6 +105,8 @@ mf_flac_detect(
 	/* The four bytes of the marker. */
 	if (length < 4U)
 		return 0;
+
+	/* The marker is "fLaC". */
 	compared = memcmp(head, "fLaC", 4);
 	if (compared != 0)
 		return 0;
@@ -132,12 +134,16 @@ flac_open(
 	state = calloc(1, sizeof(*state));
 	if (state == NULL)
 		return ENOMEM;
+
+	/* Kept from here, so that closing the file frees it. */
 	file->state = state;
 
 	/* STREAMINFO, the seek table and where the frames begin. */
 	error = flac_metadata(file, state);
 	if (error != 0)
 		return error;
+
+	/* The reading starts at the first frame. */
 	state->position = state->first;
 
 	/* The one track of sound. */
@@ -191,21 +197,29 @@ flac_read(
 		file->tracks[0].dropped_count++;
 		state->position = file->size;
 	}
+
+	/* A read's error or the end. */
 	if (error != 0)
 		return error;
 
 	/* A stretch that was passed over counts as dropped. */
 	if (found != state->position)
 		file->tracks[0].dropped_count++;
+
+	/* The reading is at the frame found. */
 	state->position = found;
 
 	/* Its bytes, copied into the packet buffer. */
 	error = mf_packet_room(file, size);
 	if (error != 0)
 		return error;
+
+	/* Reads the frame's bytes. */
 	error = flac_window(file, state, found, size, &bytes);
 	if (error != 0)
 		return error;
+
+	/* Copies them out of the window. */
 	memcpy(file->buffer, bytes, size);
 
 	/* The packet, timed by the number in the header. */
@@ -257,12 +271,16 @@ flac_seek(
 	index = 0U;
 	while (index < state->point_count && state->points[index].sample <= target)
 		index++;
+
+	/* Without a seek point the whole file is searched. */
 	low = state->first;
 	high = file->size;
 	if (index > 0U) {
 		error = flac_point_at(file, state, &state->points[index - 1U], &offset, &good);
 		if (error != 0)
 			return error;
+
+		/* A point that names a frame bounds the search from below. */
 		if (good)
 			low = offset;
 	}
@@ -272,6 +290,8 @@ flac_seek(
 		error = flac_point_at(file, state, &state->points[index], &offset, &good);
 		if (error != 0)
 			return error;
+
+		/* A point that names a frame bounds the search from above. */
 		if (good && offset > low)
 			high = offset;
 	}
@@ -280,10 +300,14 @@ flac_seek(
 	for (round = 0U; round < FLAC_BISECT_MAX; round++) {
 		if (high <= low || high - low <= FLAC_CHUNK)
 			break;
+
+		/* Looks from the middle. */
 		middle = low + (high - low) / 2U;
 		error = flac_next(file, state, middle, high, &found, &header, &size);
 		if (error != 0 && error != ENODATA)
 			return error;
+
+		/* A frame not past the target narrows from below, else from above. */
 		if (error == 0 && header.number <= target)
 			low = found;
 		else
@@ -297,10 +321,16 @@ flac_seek(
 			state->position = file->size;
 			return 0;
 		}
+
+		/* A read's error stops the walk. */
 		if (error != 0)
 			return error;
+
+		/* The frame that holds the target ends the walk. */
 		if (header.number + header.samples > target)
 			break;
+
+		/* On to the next frame. */
 		low = found + size;
 	}
 
@@ -349,9 +379,13 @@ flac_metadata(
 	error = mf_read_at(file, offset, block, sizeof(block));
 	if (error != 0)
 		return error;
+
+	/* The bytes must be the marker. */
 	detected = mf_flac_detect(block, sizeof(block));
 	if (!detected)
 		return EINVAL;
+
+	/* The metadata blocks follow it. */
 	offset += sizeof(block);
 
 	/* Each block, until the one marked as the last. */
@@ -359,6 +393,8 @@ flac_metadata(
 		error = mf_read_at(file, offset, block, sizeof(block));
 		if (error != 0)
 			return error;
+
+		/* The block's header: whether it is the last, its kind and length. */
 		last = block[0] >> 7;
 		type = block[0] & 0x7fU;
 		length = ((uint32_t)block[1] << 16) | ((uint32_t)block[2] << 8) | block[3];
@@ -372,12 +408,18 @@ flac_metadata(
 		if (count == 0U) {
 			if (type != FLAC_BLOCK_STREAMINFO || length != FLAC_STREAMINFO_SIZE)
 				return EINVAL;
+
+			/* Reads STREAMINFO. */
 			error = mf_read_at(file, offset, info, sizeof(info));
 			if (error != 0)
 				return error;
+
+			/* Takes the stream's description from it. */
 			error = flac_stream_read(info, &state->stream);
 			if (error != 0)
 				return error;
+
+			/* Keeps it for the decoder. */
 			error = mf_keep_private(&file->tracks[0], info, sizeof(info));
 			if (error != 0)
 				return error;
@@ -429,17 +471,24 @@ flac_points(
 	count = length / FLAC_POINT_SIZE;
 	if (count > FLAC_POINTS_MAX)
 		count = FLAC_POINTS_MAX;
+
+	/* A block too short for one point has none. */
 	if (count == 0U)
 		return 0;
 
-	/* Their bytes. */
+	/* Room for their bytes. */
 	table = malloc(count * FLAC_POINT_SIZE);
+	if (table == NULL)
+		return ENOMEM;
+
+	/* Room for the points kept from them. */
 	points = malloc(count * sizeof(*points));
-	if (table == NULL || points == NULL) {
+	if (points == NULL) {
 		free(table);
-		free(points);
 		return ENOMEM;
 	}
+
+	/* Their bytes. */
 	error = mf_read_at(file, offset, table, count * FLAC_POINT_SIZE);
 	if (error != 0) {
 		free(table);
@@ -454,12 +503,19 @@ flac_points(
 		place = mf_be64(table + index * FLAC_POINT_SIZE + 8U);
 		if (sample == UINT64_MAX || place > file->size)
 			continue;
-		if (kept != 0U && (sample <= points[kept - 1U].sample || place < points[kept - 1U].offset))
+
+		/* A point out of order is left out. */
+		if (kept != 0U &&
+		    (sample <= points[kept - 1U].sample || place < points[kept - 1U].offset))
 			continue;
+
+		/* Keeps the point. */
 		points[kept].sample = sample;
 		points[kept].offset = place;
 		kept++;
 	}
+
+	/* The table is no longer needed. */
 	free(table);
 
 	/* Succeeded: the points are kept. */
@@ -499,8 +555,12 @@ flac_last(
 		error = flac_next(file, state, from, file->size, &found, &header, &size);
 		if (error == ENODATA)
 			break;
+
+		/* A read's error. */
 		if (error != 0)
 			return error;
+
+		/* The frame's end is the length so far. */
 		*samples = header.number + header.samples;
 		from = found + size;
 	}
@@ -530,14 +590,20 @@ flac_point_at(
 	*good = 0;
 	if (point->offset >= file->size - state->first)
 		return 0;
+
+	/* The place the point names. */
 	place = state->first + point->offset;
 
 	/* The header there. */
 	error = flac_find(file, state, place, place + 1U, &found, &header);
 	if (error == ENODATA)
 		return 0;
+
+	/* A read's error. */
 	if (error != 0)
 		return error;
+
+	/* A header of another sample is not the point's frame. */
 	if (header.number != point->sample)
 		return 0;
 
@@ -584,6 +650,8 @@ flac_window(
 		keep = state->window_length - skip;
 		memmove(state->window, state->window + skip, keep);
 	}
+
+	/* The window now starts at offset. */
 	state->window_offset = offset;
 	state->window_length = keep;
 
@@ -591,12 +659,18 @@ flac_window(
 	length = size;
 	if (length < FLAC_CHUNK)
 		length = FLAC_CHUNK;
+
+	/* No more than what is left of the file. */
 	if (length > file->size - offset)
 		length = file->size - offset;
+
+	/* Grows the window to hold the chunk. */
 	if (length > state->window_room) {
 		window = realloc(state->window, (size_t)length);
 		if (window == NULL)
 			return ENOMEM;
+
+		/* The larger window is kept. */
 		state->window = window;
 		state->window_room = (size_t)length;
 	}
@@ -606,6 +680,8 @@ flac_window(
 		error = mf_read_at(file, offset + keep, state->window + keep, (size_t)length - keep);
 		if (error != 0)
 			return error;
+
+		/* The window holds the whole chunk now. */
 		state->window_length = (size_t)length;
 	}
 
@@ -664,11 +740,17 @@ flac_find(
 		size = FLAC_HEADER_MAX;
 		if (file->size - offset < size)
 			size = (size_t)(file->size - offset);
+
+		/* Reads the bytes a header there would take. */
 		error = flac_window(file, state, offset, size, &bytes);
 		if (error != 0)
 			return error;
+
+		/* A header starts with all ones. */
 		if (bytes[0] != 0xffU)
 			continue;
+
+		/* Reads it and checks it against the stream. */
 		error = flac_header_read(bytes, size, &state->stream, header);
 		if (error != 0)
 			continue;
@@ -725,11 +807,17 @@ flac_frame_at(
 			want = loaded + FLAC_CHUNK;
 			if (want < end + FLAC_HEADER_MAX)
 				want = end + FLAC_HEADER_MAX;
+
+			/* No more than what is left of the file. */
 			if (want > available)
 				want = (size_t)available;
+
+			/* Reads that much of the frame. */
 			error = flac_window(file, state, offset, want, &bytes);
 			if (error != 0)
 				return error;
+
+			/* That much is loaded. */
 			loaded = want;
 		}
 
@@ -737,6 +825,8 @@ flac_frame_at(
 		if (end < available) {
 			if (bytes[end] != 0xffU)
 				continue;
+
+			/* Reads the header there. */
 			error = flac_header_read(bytes + end, loaded - end, &state->stream, &next);
 			if (error != 0 || next.number != header->number + header->samples)
 				continue;
@@ -786,11 +876,15 @@ flac_next(
 		error = flac_find(file, state, offset, limit, &offset, header);
 		if (error != 0)
 			return error;
+
+		/* Looks for the frame's end. */
 		error = flac_frame_at(file, state, offset, header, size);
 		if (error == 0) {
 			*found = offset;
 			return 0;
 		}
+
+		/* A read's error. */
 		if (error != EINVAL)
 			return error;
 

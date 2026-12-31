@@ -7,6 +7,7 @@
 
 #ifndef LIBMEDIA_DOWNMIX_H
 #define LIBMEDIA_DOWNMIX_H
+
 #include <stdint.h>
 
 /* Where a channel is heard from. */
@@ -26,4 +27,5 @@
  * channel is heard on both sides as it is.
  */
 void media_downmix_gains(const uint8_t *places, unsigned channels, float gains[8][2]);
+
 #endif
