@@ -11,6 +11,7 @@
 #   pcm/    PCM
 #   sbc/    SBC
 #   video/  what the video codecs share
+#   vp9/    VP9 frame headers and references
 # Its operating-system layer on a POSIX system (the Windows build has media-os-win32.c in its place).
 LIBMEDIA_OS_SOURCES := userland/desktop/libmedia/media-os-posix.c
 LIBMEDIA_SOURCES := $(LIBMEDIA_OS_SOURCES) userland/desktop/libmedia/engine.c userland/desktop/libmedia/decoder.c \
@@ -66,4 +67,5 @@ LIBMEDIA_SOURCES := $(LIBMEDIA_OS_SOURCES) userland/desktop/libmedia/engine.c us
 	userland/desktop/libmedia/flac/flac-frame.c userland/desktop/libmedia/flac/flac-decoder.c \
 	userland/desktop/libmedia/mp3/mp3-header.c userland/desktop/libmedia/mp3/mp3-tables.c \
 	userland/desktop/libmedia/mp3/mp3-frame.c userland/desktop/libmedia/mp3/mp3-lines.c \
-	userland/desktop/libmedia/mp3/mp3-synth.c userland/desktop/libmedia/mp3/mp3-decoder.c
+	userland/desktop/libmedia/mp3/mp3-synth.c userland/desktop/libmedia/mp3/mp3-decoder.c \
+	userland/desktop/libmedia/vp9/vp9-header.c userland/desktop/libmedia/vp9/vp9-references.c
