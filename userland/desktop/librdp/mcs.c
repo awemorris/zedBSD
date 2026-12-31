@@ -52,6 +52,7 @@ static int append_cs_core(struct rdp_buf *buf, uint32_t width, uint32_t height, 
 static int append_cs_security(struct rdp_buf *buf);
 static int append_cs_net(struct rdp_buf *buf, uint32_t channels);
 static int append_channel_def(struct rdp_buf *buf, const uint8_t *name, uint32_t options);
+static int channel_name_is(const uint8_t *name, const char *wanted);
 static int parse_user_data_blocks(const uint8_t *data, size_t len, struct rdp_mcs_connect_info *info);
 
 /*
@@ -1350,6 +1351,7 @@ parse_user_data_blocks(
 	uint16_t io_ch;
 	uint16_t sc_count;
 	uint16_t ch_id;
+	int clipboard;
 	int error;
 	rdp_reader_init(&r, data, len);
 
@@ -1399,6 +1401,14 @@ parse_user_data_blocks(
 					info->drdynvc_channel = (uint16_t)(
 					    RDP_MCS_DRDYNVC_CHANNEL + i);
 				}
+
+				/* The clipboard's name is accepted in either case. */
+				clipboard = channel_name_is(cname, "cliprdr");
+				if (clipboard != 0) {
+					info->has_cliprdr = 1;
+					info->cliprdr_channel = (uint16_t)(
+					    RDP_MCS_DRDYNVC_CHANNEL + i);
+				}
 			}
 		} else if (btype == UDATA_SC_CORE && blen >= 12U) {
 			/* Optional clientRequestedProtocols field at offset 8 of SC_CORE (MS-RDPBCGR 2.2.1.4.2). */
@@ -1436,4 +1446,31 @@ parse_user_data_blocks(
 		}
 	}
 	return RDP_OK;
+}
+
+/*
+ * Compares the eight bytes of a channel definition's name with wanted (small
+ * letters, at most seven), without regard to case.  Returns 1 when they match.
+ */
+static int
+channel_name_is(
+	const uint8_t *name,
+	const char *wanted)
+{
+	size_t i;
+	uint8_t letter;
+
+	/* The name ends with a zero byte where wanted ends. */
+	for (i = 0U; i < 8U; i++) {
+		letter = name[i];
+		if (letter >= 'A' && letter <= 'Z')
+			letter = (uint8_t)(letter + ('a' - 'A'));
+		if (letter != (uint8_t)wanted[i])
+			return 0;
+		if (letter == 0U)
+			return 1;
+	}
+
+	/* Succeeded: a name of eight bytes without a zero is no name. */
+	return 0;
 }
