@@ -10,8 +10,8 @@
 # tests/browser-wasm/later-end.js ends what waits for it (frames, Workers and
 # pages that go, WASM_LEAVE_ROUNDS of the last).  When WPT_JSAPI names the
 # directory wasm/jsapi of the web platform tests, the pages of Module, Instance,
-# Table, Memory, Global, validate, compile, instantiate and the error classes
-# are run too and must pass as many tests as they are known to pass.  When clang has the wasm32
+# Table, Memory, Global, Tag, Exception, validate, compile, instantiate and the
+# error classes are run too and must pass as many tests as they are known to pass.  When clang has the wasm32
 # target, SHA-256 written in C is built for it, instantiated with the script's
 # functions and compared with the same C built for the host.  Last, scripts make and
 # let go of modules of 1 MiB, of instances whose imports hold their exports, of
@@ -224,7 +224,9 @@ wpt_run() {
 if [ -n "${WPT_JSAPI:-}" ] && [ -d "$WPT_JSAPI" ]; then
 	wpt=$(cd "$WPT_JSAPI/../.." && pwd)
 
-	# The pages that must pass as many tests as they are known to pass.
+	# The pages that must pass as many tests as they are known to pass.  Exception's basic page needs the
+	# instructions that throw and catch, and one test of its getArg page asks a RangeError for an index that Web
+	# IDL (and Chromium) refuse with a TypeError.
 	for entry in module/constructor:10:10 module/customSections:9:9 module/exports:11:11 module/imports:11:11 \
 	    module/toString:2:2 constructor/validate:62:62 constructor/toStringTag:4:4 \
 	    error-interfaces-no-symbol-tostringtag:3:3 instance/exports:4:4 instance/toString:2:2 \
@@ -233,7 +235,10 @@ if [ -n "${WPT_JSAPI:-}" ] && [ -d "$WPT_JSAPI" ]; then
 	    memory/constructor:24:24 memory/grow:18:19 memory/buffer:4:4 memory/toString:2:2 \
 	    table/constructor:32:32 table/get-set:32:32 table/grow:18:18 table/length:4:4 table/toString:2:2 \
 	    global/constructor:60:60 global/value-get-set:68:68 global/valueOf:2:2 global/toString:2:2 \
-	    interface:72:72 instance/constructor-bad-imports:106:106 constructor/instantiate-bad-imports:212:212; do
+	    interface:72:72 instance/constructor-bad-imports:106:106 constructor/instantiate-bad-imports:212:212 \
+	    exception/basic.tentative:0:5 exception/constructor.tentative:6:6 exception/getArg.tentative:4:5 \
+	    exception/identity.tentative:1:1 exception/is.tentative:3:3 exception/toString.tentative:2:2 \
+	    tag/constructor.tentative:6:6 tag/toString.tentative:2:2; do
 		page_name=${entry%%:*}
 		count=${entry#*:}
 		total=${count#*:}
