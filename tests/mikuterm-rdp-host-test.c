@@ -7,7 +7,9 @@
 
 /*
  * Host unit tests for mikuterm's RDP configuration, terminal_view_ops tab,
- * and librdp + h264sw decoder integration.
+ * and librdp + h264sw decoder integration, including the colour: the factors
+ * of each matrix and range, and a picture encoded in BT.709 full range that
+ * the software decoder gives back.
  */
 
 #include "apps/terminal/common/launch.h"
@@ -15,9 +17,12 @@
 #include "apps/terminal/common/rdp-decoder.h"
 #include "apps/terminal/common/rdp-hosts.h"
 #include "apps/terminal/common/rdp-tab.h"
+#include "userland/desktop/libmedia/media-private.h"
 #include "userland/desktop/librdp/rdp.h"
+#include "userland/desktop/wayland/remote-encoder.h"
 
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +30,32 @@
 static void test_rdp_hosts_and_conf(void);
 static void test_rdp_tab_view(void);
 static void test_rdp_h264sw_decoder(void);
+static void test_rdp_colour_factors(void);
+static void test_rdp_colour_stream(void);
+static void test_rdp_colour_unmarked(void);
+static int colour_near(uint32_t pixel, uint32_t wanted);
+static int fake_query(unsigned codec, struct media_encoder_info *infos, unsigned capacity, unsigned *count);
+static int fake_open(const struct media_encoder_config *config, void **state);
+static int fake_send(void *state, const struct media_encoder_picture *picture, int64_t time_us, unsigned flags);
+static int fake_receive(void *state, unsigned flags, struct media_encoded *packet);
+static int fake_set_quantizer(void *state, unsigned qp);
+static int fake_parameter_sets(const void *state, const uint8_t **data, size_t *size);
+static void fake_stats(const void *state, struct media_encoder_stats *stats);
+static void fake_close(void *state);
+
+/* The hardware back end libmedia's table names, which this host has none of. */
+const struct media_encoder_ops media_vkvideo_encoder_ops = {
+	.name = "no-vkvideo",
+	.kind = MEDIA_ENCODER_HARDWARE,
+	.query = fake_query,
+	.open = fake_open,
+	.send = fake_send,
+	.receive = fake_receive,
+	.set_quantizer = fake_set_quantizer,
+	.parameter_sets = fake_parameter_sets,
+	.stats = fake_stats,
+	.close = fake_close
+};
 static void test_rdp_launch_screen(void);
 
 /* Stand-in for monotonic microsecond clock in host unit test. */
@@ -67,6 +98,9 @@ main(
 	test_rdp_hosts_and_conf();
 	test_rdp_tab_view();
 	test_rdp_h264sw_decoder();
+	test_rdp_colour_factors();
+	test_rdp_colour_stream();
+	test_rdp_colour_unmarked();
 	test_rdp_launch_screen();
 	printf("mikuterm-rdp-host-test: all tests passed\n");
 	return 0;
@@ -234,6 +268,294 @@ test_rdp_h264sw_decoder(
 					   pixels, 64U, 64U, &dw, &dh);
 	assert(rc == 0 || rc == 11);
 	rdp_h264sw_decoder_ops.destroy(ctx);
+}
+
+/* The factors of each matrix and range, and the ends of the limited range. */
+static void
+test_rdp_colour_factors(
+	void)
+{
+	struct rdp_colour colour;
+	uint32_t pixel;
+
+	/* BT.709 full range. */
+	rdp_colour_choose(1U, 1, &colour);
+	assert(colour.luma_offset == 0 && colour.luma == 65536);
+	assert(colour.red_cr == 103206 && colour.green_cb == -12276);
+	assert(colour.green_cr == -30679 && colour.blue_cb == 121609);
+
+	/* BT.709 limited range. */
+	rdp_colour_choose(1U, 0, &colour);
+	assert(colour.luma_offset == 16 && colour.luma == 76309);
+	assert(colour.red_cr == 117489 && colour.green_cb == -13975);
+	assert(colour.green_cr == -34925 && colour.blue_cb == 138438);
+
+	/* BT.601 full range, as matrix 5 or 6. */
+	rdp_colour_choose(5U, 1, &colour);
+	assert(colour.luma_offset == 0 && colour.luma == 65536);
+	assert(colour.red_cr == 91881 && colour.green_cb == -22553);
+	assert(colour.green_cr == -46802 && colour.blue_cb == 116130);
+
+	/* BT.601 limited range, and its black and white. */
+	rdp_colour_choose(6U, 0, &colour);
+	assert(colour.luma_offset == 16 && colour.luma == 76309);
+	assert(colour.red_cr == 104597 && colour.green_cb == -25675);
+	assert(colour.green_cr == -53279 && colour.blue_cb == 132201);
+	pixel = rdp_colour_pixel(&colour, 16U, 128U, 128U);
+	assert(pixel == 0xFF000000U);
+	pixel = rdp_colour_pixel(&colour, 235U, 128U, 128U);
+	assert(pixel == 0xFFFFFFFFU);
+
+	/* A matrix not known here is BT.709. */
+	rdp_colour_choose(2U, 1, &colour);
+	assert(colour.red_cr == 103206 && colour.blue_cb == 121609);
+	rdp_colour_choose(9U, 1, &colour);
+	assert(colour.red_cr == 103206 && colour.blue_cb == 121609);
+}
+
+/* A picture the compositor's encoder marks and sends comes back in its colours. */
+static void
+test_rdp_colour_stream(
+	void)
+{
+	static const uint32_t wanted[4] = {
+		0xFFFF0000U, 0xFF00FF00U, 0xFF0000FFU, 0xFF404040U
+	};
+	static uint8_t drawn[64U * 64U * 4U];
+	static uint32_t pixels[64U * 64U];
+	struct kwl_remote_encoder remote;
+	struct media_encoded packet;
+	uint32_t colour;
+	void *ctx;
+	uint32_t dw;
+	uint32_t dh;
+	unsigned x;
+	unsigned y;
+	unsigned quadrant;
+	int rc;
+
+	/* Four flat quadrants, BGRA. */
+	for (y = 0U; y < 64U; y++) {
+		for (x = 0U; x < 64U; x++) {
+			quadrant = y / 32U * 2U + x / 32U;
+			colour = wanted[quadrant];
+			drawn[(y * 64U + x) * 4U + 0U] = (uint8_t)colour;
+			drawn[(y * 64U + x) * 4U + 1U] = (uint8_t)(colour >> 8);
+			drawn[(y * 64U + x) * 4U + 2U] = (uint8_t)(colour >> 16);
+			drawn[(y * 64U + x) * 4U + 3U] = 255U;
+		}
+	}
+
+	/*
+	 * Encodes it as the compositor does, the hardware back end being absent,
+	 * in high quality so that compression does not stand for the colour.
+	 */
+	memset(&remote, 0, sizeof(remote));
+	assert(kwl_remote_encoder_open(&remote, "RDP", 64U, 64U) == 0);
+	kwl_remote_encoder_load(&remote, drawn, 0);
+	memset(&packet, 0, sizeof(packet));
+	assert(kwl_remote_encoder_encode(&remote, 1000, MEDIA_ENCODE_FORCE_KEY | MEDIA_ENCODE_HIGH_QUALITY, &packet) == 0);
+
+	/* The software decoder reads the stream's marks and gives the colours back. */
+	ctx = NULL;
+	assert(rdp_h264sw_decoder_ops.create(&ctx) == 0);
+	dw = 0U;
+	dh = 0U;
+	rc = rdp_h264sw_decoder_ops.decode(ctx, packet.data, packet.size, pixels, 64U, 64U, &dw, &dh);
+	assert(rc == 0 && dw == 64U && dh == 64U);
+	for (quadrant = 0U; quadrant < 4U; quadrant++) {
+		x = quadrant % 2U * 32U + 16U;
+		y = quadrant / 2U * 32U + 16U;
+		colour = pixels[y * 64U + x];
+		if (!colour_near(colour, wanted[quadrant]))
+			printf("quadrant %u: 0x%08x\n", quadrant, colour);
+		assert(colour_near(colour, wanted[quadrant]));
+	}
+	rdp_h264sw_decoder_ops.destroy(ctx);
+	kwl_remote_encoder_close(&remote);
+}
+
+/* A stream that marks no colour is read as BT.601 in limited range. */
+static void
+test_rdp_colour_unmarked(
+	void)
+{
+	static uint8_t luma[64U * 64U];
+	static uint8_t chroma[64U * 32U];
+	static uint32_t pixels[64U * 64U];
+	struct media_encoder_config config;
+	struct media_encoder_picture picture;
+	struct media_encoder *encoder;
+	struct media_encoded packet;
+	void *ctx;
+	uint32_t dw;
+	uint32_t dh;
+	unsigned x;
+	int near;
+	int rc;
+
+	/* Pure red in BT.601 limited range, as NV12. */
+	memset(luma, 81, sizeof(luma));
+	for (x = 0U; x < sizeof(chroma); x += 2U) {
+		chroma[x] = 90U;
+		chroma[x + 1U] = 240U;
+	}
+	memset(&picture, 0, sizeof(picture));
+	picture.plane[0] = luma;
+	picture.plane[1] = chroma;
+	picture.stride[0] = 64U;
+	picture.stride[1] = 64U;
+
+	/* An encoder whose configuration has no colour description signals none. */
+	memset(&config, 0, sizeof(config));
+	config.codec = MEDIA_CODEC_H264;
+	config.profile = MEDIA_ENCODER_PROFILE_H264_CONSTRAINED_BASELINE;
+	config.width = 64U;
+	config.height = 64U;
+	config.rate_num = 60U;
+	config.rate_den = 1U;
+	config.input = MEDIA_ENCODER_INPUT_NV12;
+	config.allow = MEDIA_ENCODER_SOFTWARE;
+	config.purpose = MEDIA_ENCODER_LOW_LATENCY;
+	config.output = MEDIA_ENCODER_ANNEX_B;
+	config.rate_control = MEDIA_ENCODER_RATE_CQP;
+	config.qp = 10U;
+	encoder = NULL;
+	rc = media_encoder_create(&config, &encoder);
+	assert(rc == 0);
+	rc = media_encoder_send(encoder, &picture, 1000, MEDIA_ENCODE_FORCE_KEY);
+	assert(rc == 0);
+	memset(&packet, 0, sizeof(packet));
+	rc = media_encoder_receive(encoder, 0U, &packet);
+	assert(rc == 0);
+
+	/* The decoder gives the red back. */
+	ctx = NULL;
+	rc = rdp_h264sw_decoder_ops.create(&ctx);
+	assert(rc == 0);
+	dw = 0U;
+	dh = 0U;
+	rc = rdp_h264sw_decoder_ops.decode(ctx, packet.data, packet.size, pixels, 64U, 64U, &dw, &dh);
+	assert(rc == 0 && dw == 64U && dh == 64U);
+	near = colour_near(pixels[32U * 64U + 32U], 0xFFFF0000U);
+	assert(near != 0);
+	rdp_h264sw_decoder_ops.destroy(ctx);
+	media_encoder_close(encoder);
+}
+
+/* Reports whether each channel of pixel is within 3 of the wanted one. */
+static int
+colour_near(
+	uint32_t pixel,
+	uint32_t wanted)
+{
+	unsigned shift;
+	int difference;
+
+	for (shift = 0U; shift < 24U; shift += 8U) {
+		difference = (int)((pixel >> shift) & 0xFFU) - (int)((wanted >> shift) & 0xFFU);
+		if (difference < -3 || difference > 3)
+			return 0;
+	}
+
+	/* Succeeded: the pixel is the colour. */
+	return 1;
+}
+
+/* Lists no hardware encoder. */
+static int
+fake_query(
+	unsigned codec,
+	struct media_encoder_info *infos,
+	unsigned capacity,
+	unsigned *count)
+{
+	(void)codec;
+	(void)infos;
+	(void)capacity;
+	*count = 0U;
+	return 0;
+}
+
+/* Refuses to open: this host has no hardware encoder. */
+static int
+fake_open(
+	const struct media_encoder_config *config,
+	void **state)
+{
+	(void)config;
+	(void)state;
+	return MEDIA_PROBLEM_DEVICE;
+}
+
+/* Never reached, as nothing was opened. */
+static int
+fake_send(
+	void *state,
+	const struct media_encoder_picture *picture,
+	int64_t time_us,
+	unsigned flags)
+{
+	(void)state;
+	(void)picture;
+	(void)time_us;
+	(void)flags;
+	return EIO;
+}
+
+/* Never reached, as nothing was opened. */
+static int
+fake_receive(
+	void *state,
+	unsigned flags,
+	struct media_encoded *packet)
+{
+	(void)state;
+	(void)flags;
+	(void)packet;
+	return EIO;
+}
+
+/* Never reached, as nothing was opened. */
+static int
+fake_set_quantizer(
+	void *state,
+	unsigned qp)
+{
+	(void)state;
+	(void)qp;
+	return EIO;
+}
+
+/* Never reached, as nothing was opened. */
+static int
+fake_parameter_sets(
+	const void *state,
+	const uint8_t **data,
+	size_t *size)
+{
+	(void)state;
+	(void)data;
+	(void)size;
+	return EIO;
+}
+
+/* Never reached, as nothing was opened. */
+static void
+fake_stats(
+	const void *state,
+	struct media_encoder_stats *stats)
+{
+	(void)state;
+	(void)stats;
+}
+
+/* Never reached, as nothing was opened. */
+static void
+fake_close(
+	void *state)
+{
+	(void)state;
 }
 
 /* Tests RDP Hosts launch screen when rdp/hosts is empty: Connect row is default. */

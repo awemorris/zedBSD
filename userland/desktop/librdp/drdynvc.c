@@ -46,6 +46,7 @@ rdp_vc_reasm_feed(
 	uint32_t flags;
 	const uint8_t *chunk;
 	size_t chunk_len;
+	size_t room;
 	int error;
 
 	/* Clears outputs until a complete static virtual channel PDU arrives. */
@@ -71,8 +72,18 @@ rdp_vc_reasm_feed(
 	if ((flags & RDP_CHANNEL_FLAG_FIRST) != 0U) {
 		rdp_buf_clear(&reasm->buf);
 		reasm->active = 1;
+		reasm->cut = 0;
 	} else if (reasm->active == 0) {
 		return RDP_ERR_PROTO;
+	}
+
+	/* Keeps what fits under the limit and drops the rest of a longer message. */
+	if (reasm->limit != 0U) {
+		room = reasm->limit - reasm->buf.len;
+		if (chunk_len > room) {
+			chunk_len = room;
+			reasm->cut = 1;
+		}
 	}
 
 	/* Appends the chunk payload and checks the bounded PDU limit. */
@@ -113,6 +124,28 @@ rdp_vc_send_chunked(
 	const uint8_t *msg,
 	size_t msg_len)
 {
+	int error;
+
+	/* Sends the chunks with no flag beyond FIRST and LAST. */
+	error = rdp_vc_send_flagged(send_mcs, ctx, msg, msg_len, 0U);
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded: static virtual channel message sent. */
+	return RDP_OK;
+}
+
+/*
+ * Sends msg in static virtual channel chunks that all carry the given flags.
+ */
+int
+rdp_vc_send_flagged(
+	int (*send_mcs)(void *ctx, const uint8_t *chunk, size_t chunk_len),
+	void *ctx,
+	const uint8_t *msg,
+	size_t msg_len,
+	uint32_t channel_flags)
+{
 	struct rdp_buf pkt;
 	size_t offset;
 	size_t piece;
@@ -128,7 +161,7 @@ rdp_vc_send_chunked(
 		piece = msg_len - offset;
 		if (piece > RDP_VC_CHUNK_SIZE)
 			piece = RDP_VC_CHUNK_SIZE;
-		flags = 0U;
+		flags = channel_flags;
 		if (offset == 0U)
 			flags |= RDP_CHANNEL_FLAG_FIRST;
 		if (offset + piece == msg_len)

@@ -31,7 +31,7 @@ fail() {
 # translation, the builder, the entry points' inputs and outputs and the array they grow are compiled with the test's
 # allocator, so that each of a translation's allocations can be made to fail.
 directory=userland/desktop/libbrowser
-wrapped="wgsl/emit.c wgsl/emit-type.c wgsl/emit-stage.c wgsl/emit-expression.c wgsl/emit-statement.c wgsl/emit-path.c wgsl/emit-resource.c wgsl/emit-operator.c wgsl/emit-convert.c wgsl/entry.c base/vector.c"
+wrapped="wgsl/emit.c wgsl/emit-type.c wgsl/emit-stage.c wgsl/emit-expression.c wgsl/emit-statement.c wgsl/emit-path.c wgsl/emit-resource.c wgsl/emit-operator.c wgsl/emit-convert.c wgsl/emit-builtin.c wgsl/entry.c base/vector.c"
 plain="wgsl/lexer.c wgsl/number.c wgsl/template.c wgsl/tree.c wgsl/parse.c wgsl/parse-expression.c wgsl/parse-statement.c wgsl/names.c wgsl/symbols.c wgsl/predeclared.c wgsl/type.c wgsl/layout.c wgsl/declare.c wgsl/type-name.c wgsl/constant.c wgsl/expression.c wgsl/operator.c wgsl/call.c wgsl/construct.c wgsl/access.c wgsl/statement.c wgsl/value.c wgsl/scalar.c wgsl/half.c wgsl/builtin.c wgsl/builtin-texture.c wgsl/evaluate.c wgsl/evaluate-math.c wgsl/evaluate-pack.c wgsl/validate.c wgsl/flow.c wgsl/attribute.c wgsl/attribute-io.c wgsl/uses.c wgsl/shader-stage.c wgsl/memory.c wgsl/handles.c wgsl/uniform.c wgsl/uniform-expression.c wgsl/uniform-statement.c wgsl/uniform-join.c base/buffer.c base/utf.c vm/number.c js/unicode-props-table.c"
 # The effects' marking, which the test compiles under another name so that its cases can mark nodes of their own.
 effects=wgsl/emit-effect.c
@@ -52,6 +52,7 @@ if [ -n "$fuzz" ]; then
 	printf 'struct S { c: vec2f, d: u32 } struct T { a: i32, b: S } @compute @workgroup_size(2) fn m(@builtin(global_invocation_id) g: vec3u) { let t = T(5, S(vec2f(0.0, 1.0), g.x)); let a = array<i32, 3>(1, 2, -1); let m = mat2x2f(1.0, 2.0, 3.0, 4.0); _ = -t.a * 2 + a[1]; _ = t.b.c.yx; }' > "$out/corpus/c"
 	printf '@fragment fn f(@builtin(position) p: vec4f, @builtin(sample_mask) m: u32, @builtin(front_facing) r: bool) -> @builtin(frag_depth) f32 { const k = 2.0; { let q = p.wzyx / k - 1.0; return q[2]; } }' > "$out/corpus/d"
 	printf 'struct U { k: f32, v: vec3f, m: mat3x3f, a: array<vec4f, 3> } struct S { x: u32, a: array<mat3x3f, 2>, t: array<vec3f> } @group(0) @binding(0) var<uniform> u: U; @group(0) @binding(1) var<storage, read_write> s: S; @group(0) @binding(2) var<storage> i: array<i32>; const L = array<u32, 3>(1u, 2u, 3u); @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) g: vec3u) { let p = &s.a[i[0]]; (*p)[i[1]][g.x] = u.k; s.t[i[2]] = u.m[i[3]] * u.a[g.x].xyz; s.x = L[i[4]]; let q = &u.v; _ = q.xy; _ = &s.t[1000]; }' > "$out/corpus/e"
+	printf '@group(0) @binding(0) var<storage, read_write> s: array<f32>; @group(0) @binding(1) var<storage, read_write> t: array<vec4i>; @compute @workgroup_size(1) fn main() { let v = vec3f(s[0], s[1], s[2]); let w = vec3i(t[0].xyz); let m = mat3x3f(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0) * s[3]; s[4] = dot(normalize(v), reflect(v, cross(v, v))) + distance(v, v) + length(s[5]) + determinant(transpose(m)); s[6] = smoothstep(s[7], s[8], clamp(sin(s[9]), s[10], fma(s[11], mix(s[12], s[13], s[14]), pow(s[15], 2.0)))); t[1] = vec4i(clamp(w, abs(w), sign(w)), dot(w, max(w, min(w, w)))); t[2] = select(t[3], t[4], all(vec3<bool>(w)) || any(vec2<bool>(w.xy))); }' > "$out/corpus/g"
 	: > "$out/dict"
 	for word in '@vertex' '@fragment' '@compute' '@workgroup_size(1)' '@location(0)' '@location(1)' '@builtin(position)' \
 		'@builtin(vertex_index)' '@builtin(instance_index)' '@builtin(front_facing)' '@builtin(frag_depth)' \
@@ -60,6 +61,7 @@ if [ -n "$fuzz" ]; then
 		'return ' '_ = ' 'vec4f(' 'vec3u(' 'vec2i(' 'array<f32, 2>(' 'mat2x2f(' '.xyz' '.a' '[1]' 'f32' 'i32' 'u32' 'bool' 'true' \
 		'1.0' '4u' '-1' '0x1p-149f' ' + ' ' - ' ' * ' ' / ' '{' '}' '(' ')' ';' ':' ',' '=' \
 		'&&' '||' '!' '~' '<<' '>>' '%' '==' '!=' '<=' 'bool(' 'i32(' 'u32(' 'vec2<bool>(' '@group(0)' '@binding(0)' '@binding(1)' 'var<uniform> u: ' 'var<storage> r: ' 'var<storage, read_write> w: ' 'array<f32>' \
+		'abs(' 'acos(' 'all(' 'any(' 'select(' 'clamp(' 'smoothstep(' 'mix(' 'fma(' 'dot(' 'cross(' 'length(' 'distance(' 'normalize(' 'reflect(' 'refract(' 'faceForward(' 'determinant(' 'transpose(' 'sign(' 'min(' 'max(' 'round(' 'step(' 'atan2(' 'pow(' 'saturate(' 'inverseSqrt(' \
 		'array<vec3f>' 'mat3x3f' 'let p = &' '(*p)' '[i]' '.xy' '&' '*'; do
 		printf '"%s"\n' "$word" >> "$out/dict"
 	done
@@ -197,6 +199,7 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -DVM_HEAP_NEW=1 $sanitize -Wall -Wextra -Werr
 	tests/browser-wgsl-emit-core-cases.c \
 	tests/browser-wgsl-emit-memory-cases.c \
 	tests/browser-wgsl-emit-operator-cases.c \
+	tests/browser-wgsl-emit-number-cases.c \
 	tests/browser-wgsl-emit-chain.c \
 	tests/browser-wgsl-emit-device.c \
 	$objects "$out"/objects/*.o -lvulkan -lm -pthread >> "$out/test-build.log" 2>&1 ||

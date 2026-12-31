@@ -61,6 +61,7 @@ struct rdp_nla_client {
 	uint8_t client_nonce[32];
 	struct rdp_ntlm_seal seal_tx;
 	struct rdp_ntlm_seal seal_rx;
+	uint32_t server_version;	/* Of the server's last TSRequest. */
 };
 
 static char *dup_bounded(const char *src, size_t *out_cap);
@@ -236,6 +237,9 @@ rdp_nla_client_feed(
 		nla_set_failure(failure, RDP_FAIL_PROTOCOL, 0U);
 		goto fail;
 	}
+
+	/* Keeps the version the server speaks for the statistics. */
+	nla->server_version = ts.version;
 
 	/* Reports any server errorCode immediately regardless of CredSSP stage. */
 	if (ts.has_error_code != 0) {
@@ -421,6 +425,22 @@ fail:
 	nla_wipe_secrets(nla);
 	nla->state = NLA_CLI_FAILED;
 	return error;
+}
+
+/*
+ * Returns the CredSSP version of the server's last answer, or 0 before any
+ * (NULL allowed).  It is a number of the protocol, not a secret.
+ */
+uint32_t
+rdp_nla_client_server_version(
+	const struct rdp_nla_client *nla)
+{
+	/* A missing context has no answer. */
+	if (nla == NULL)
+		return 0U;
+
+	/* Succeeded: the version. */
+	return nla->server_version;
 }
 
 /*

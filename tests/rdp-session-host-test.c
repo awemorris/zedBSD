@@ -10,7 +10,11 @@
  * session ends with, the certificate check before the password is sent, stops
  * during a connect and a handshake, and no password left behind in freed
  * memory.  The server is in this program, on 127.0.0.1; the decoder is a
- * stand-in.
+ * stand-in.  Also the screen of a connection with a PIN: the surfaces and
+ * codecs of the graphics pipeline, its H.264 decoders, its resize, its time
+ * limit, and the one stream of a connection without a PIN.  And the diagnostic
+ * lines of KEILAND_RDP_LOG: their order, their silence without it, and that
+ * they hold no name, address, password or certificate.
  *
  * Built by rdp-session-host-test.sh with short time limits and with free and
  * realloc wrapped, so that every block the client gives back is searched.
@@ -21,6 +25,9 @@
 #include "userland/desktop/libmedia/media-decoder.h"
 #include "userland/desktop/librdp/rdp-internal.h"
 #include "userland/desktop/rdp/rdp-client.h"
+
+#include "librdp-codec-clear-data.h"
+#include "librdp-codec-rfx-data.h"
 
 #include <ssl/ssl.h>
 
@@ -43,6 +50,12 @@
 /* The user's name and password of the sessions; no output prints either. */
 #define TEST_USER	"zed-user-name"
 #define TEST_PASSWORD	"Pa55-Secret-Zq9"
+
+/* The domain of the sessions whose diagnostic lines are read. */
+#define TEST_DOMAIN	"zed-domain-name"
+
+/* The most of one session's diagnostic lines that the test reads. */
+#define TEST_LINES	16384U
 
 /* A fingerprint of no certificate. */
 #define TEST_OTHER_PIN	"0000000000000000000000000000000000000000000000000000000000000000"
@@ -90,8 +103,15 @@ enum server_after {
 	AFTER_RESET_SIZE,	/* Sends RESET_GRAPHICS with custom width and height, then a frame. */
 	AFTER_GROW_OOM,		/* Sends a frame, caps realloc, resizes within range, then sends a frame. */
 	AFTER_DEACTIVATE,	/* Deactivate All, and no new activation. */
-	AFTER_REACTIVATE	/* A reactivation at a custom size, then a close past its time limit. */
+	AFTER_REACTIVATE,	/* A reactivation at a custom size, then a close past its time limit. */
+	AFTER_DEACTIVATE_LATE	/* Deactivate All; the script activates again later. */
 };
+
+/* The most decoders the stand-in records. */
+#define STAND_DECODERS	32
+
+/* The DRDYNVC pieces of a long message fit one channel chunk. */
+#define TEST_PIECE	1590U
 
 /* One server, and what it saw of the client. */
 struct server {
@@ -119,6 +139,11 @@ struct server {
 	int connected;
 	int close_now;
 	int64_t step_time;	/* When the last step was taken. */
+	void (*script)(struct server *server);	/* Sends what the case shows. */
+	int mute;		/* Once connected, the client's bytes are dropped. */
+	uint32_t asked_w;	/* The size the client's monitor layout asked. */
+	uint32_t asked_h;
+	unsigned closes_seen;	/* Decoders closed when a script looked. */
 	unsigned char seen[262144];	/* Plain bytes received, before and over TLS. */
 	size_t seen_length;
 	size_t tls_bytes;		/* Bytes received over TLS. */
@@ -135,15 +160,54 @@ static pthread_cond_t post_changed = PTHREAD_COND_INITIALIZER;
 static struct post_record posts[4096];
 static size_t post_count;
 
+/* The stand-in decoder: the pictures its last packet asked for. */
+struct media_decoder {
+	unsigned number;	/* The order of opening, from 1. */
+	unsigned count;		/* Pictures of the last packet. */
+	unsigned taken;		/* Pictures handed out. */
+	uint32_t width;
+	uint32_t height;
+	uint32_t base;
+	int flat;		/* One colour at any size, for the desktop-sized stream. */
+};
+
+/* A stand-in picture: its size and the colour its pixels count from. */
+struct media_frame {
+	uint32_t width;
+	uint32_t height;
+	uint32_t base;
+	int flat;
+};
+
+/* A stand-in scaler, only so that its freeing is seen. */
+struct media_scaler {
+	int unused;
+};
+
+/* What the stand-in saw of each decoder it opened. */
+struct decoder_record {
+	uint32_t width;		/* Of the track. */
+	uint32_t height;
+	int colour_present;
+	unsigned colour_matrix;
+	int full_range;
+	unsigned closed_at;	/* The order of closing, from 1; 0 while open. */
+};
+
+static struct decoder_record decoder_records[STAND_DECODERS];
+static atomic_uint decoder_opens;
+static atomic_uint decoder_closes;
+static atomic_int scale_width;
+static atomic_int scale_height;
+
 /* Set to make the stand-in decoder fail to open. */
 static atomic_int decoder_fails;
 
 /* Controls stand-in frame production and realloc failure threshold for size tests. */
 static atomic_int decoder_produce;
-static atomic_int decoder_pending;
 static atomic_int scale_calls;
 static atomic_size_t realloc_fail_above;
-static int dummy_frame_storage;
+static int stand_in_storage;
 
 /* Freed blocks that still held the password; the server's threads are not searched. */
 static atomic_int password_left;
@@ -176,7 +240,22 @@ static int server_capture_send(void *user, const uint8_t *data, size_t length);
 static void server_deactivate(struct server *server);
 static void server_on_connected(void *user, uint32_t width, uint32_t height);
 static void server_on_frame_ack(void *user, uint32_t frame_id, uint32_t queue_depth, uint32_t total_decoded);
+static void server_send_dynvc(struct server *server, const struct rdp_buf *dyn);
 static void server_send_gfx_raw(struct server *server, const struct rdp_buf *gfx);
+static void server_on_resize(void *user, uint32_t width, uint32_t height);
+static void put_pdu(struct rdp_buf *out, uint16_t command, const struct rdp_buf *body);
+static void pdu_reset(struct rdp_buf *out, uint32_t width, uint32_t height);
+static void pdu_create(struct rdp_buf *out, uint16_t id, uint16_t width, uint16_t height);
+static void pdu_delete(struct rdp_buf *out, uint16_t id);
+static void pdu_map(struct rdp_buf *out, uint16_t id, uint32_t x, uint32_t y);
+static void pdu_start(struct rdp_buf *out, uint32_t frame_id);
+static void pdu_end(struct rdp_buf *out, uint32_t frame_id);
+static void pdu_fill(struct rdp_buf *out, uint16_t id, uint32_t colour, uint16_t width, uint16_t height);
+static void pdu_bitmap(struct rdp_buf *out, uint16_t id, uint16_t codec, uint16_t width, uint16_t height, const uint8_t *data, size_t len);
+static void pdu_surface_copy(struct rdp_buf *out, uint16_t source, uint16_t destination, uint16_t width, uint16_t height, uint16_t x, uint16_t y);
+static void pdu_to_cache(struct rdp_buf *out, uint16_t id, uint16_t slot, uint16_t width, uint16_t height);
+static void pdu_from_cache(struct rdp_buf *out, uint16_t slot, uint16_t id, uint16_t x, uint16_t y);
+static void pdu_h264(struct rdp_buf *out, uint16_t id, uint16_t width, uint16_t height, uint16_t picture_width, uint16_t picture_height, uint32_t base, uint8_t count);
 static void server_send_io_raw(struct server *server, const struct rdp_buf *io);
 static void server_send_dummy_frame(struct server *server);
 static void server_confirm(struct server *server, uint8_t type, uint32_t value, int negotiation);
@@ -198,8 +277,24 @@ static void test_logon(void);
 static void test_connected(void);
 static void test_display_sizes(void);
 static void test_server_password_wipe(void);
+static void test_screen_codecs(void);
+static void test_screen_h264(void);
+static void test_screen_resize(void);
+static void test_screen_refused_codec(void);
+static void test_screen_one_stream(void);
+static void test_screen_damage(void);
+static void test_screen_memory(void);
+static void test_screen_time_limit(void);
+static void reset_decoder_records(void);
+static struct rdp_app_session *start_script(struct server *server, int verify, const char *pin);
+static uint32_t *copy_screen(struct rdp_app_session *session, uint32_t width, uint32_t height);
 static void test_cancel(void);
 static void test_stress(void);
+static void script_lines(struct server *server);
+static void capture_lines(struct server *server, const char *value, const char *host, const char *pin, char *lines, uint16_t *port);
+static void expect_lines(const char *lines, const char *const *expected, size_t count);
+static void expect_no_secrets(const char *lines, uint16_t port);
+static void test_diagnostic_lines(void);
 
 /* Runs the cases; with "stress" only the start and stop loop. */
 int
@@ -236,6 +331,15 @@ main(
 		test_logon();
 		test_connected();
 		test_display_sizes();
+		test_screen_codecs();
+		test_screen_h264();
+		test_screen_resize();
+		test_screen_refused_codec();
+		test_screen_one_stream();
+		test_screen_damage();
+		test_screen_memory();
+		test_screen_time_limit();
+		test_diagnostic_lines();
 		test_server_password_wipe();
 		test_cancel();
 	}
@@ -337,17 +441,36 @@ widen(
 	*length = at * 2U;
 }
 
-/* Stand-in decoder: opens unless told to fail, and decodes nothing. */
+/*
+ * Stand-in decoder: opens unless told to fail.  A packet that starts with 'S'
+ * names pictures (width, height, colour, count); any other packet gives one
+ * flat picture when decoder_produce is set.  An access unit delimiter gives
+ * nothing.
+ */
 int
 media_decoder_open(
 	const struct media_track *track,
 	struct media_decoder **decoder)
 {
-	(void)track;
+	struct decoder_record *record;
+	struct media_decoder *made;
+	unsigned number;
+
 	if (atomic_load(&decoder_fails) != 0)
 		return ENOTSUP;
-	*decoder = calloc(1U, 1U);
-	assert(*decoder != NULL);
+	made = calloc(1U, sizeof(*made));
+	assert(made != NULL);
+	number = atomic_fetch_add(&decoder_opens, 1U) + 1U;
+	assert(number <= STAND_DECODERS);
+	record = &decoder_records[number - 1U];
+	memset(record, 0, sizeof(*record));
+	record->width = track->width;
+	record->height = track->height;
+	record->colour_present = track->colour_present;
+	record->colour_matrix = track->colour_matrix;
+	record->full_range = track->full_range;
+	made->number = number;
+	*decoder = made;
 	return 0;
 }
 
@@ -355,6 +478,10 @@ void
 media_decoder_close(
 	struct media_decoder *decoder)
 {
+	unsigned order;
+
+	order = atomic_fetch_add(&decoder_closes, 1U) + 1U;
+	decoder_records[decoder->number - 1U].closed_at = order;
 	free(decoder);
 }
 
@@ -363,10 +490,29 @@ media_decoder_send(
 	struct media_decoder *decoder,
 	const struct media_packet *packet)
 {
-	(void)decoder;
-	(void)packet;
-	if (atomic_load(&decoder_produce) != 0)
-		atomic_store(&decoder_pending, 1);
+	const uint8_t *data;
+
+	data = packet->data;
+	if (packet->size >= 9U && data[0] == 'S') {
+		decoder->width = (uint32_t)data[1] | ((uint32_t)data[2] << 8);
+		decoder->height = (uint32_t)data[3] | ((uint32_t)data[4] << 8);
+		decoder->base = (uint32_t)data[5] | ((uint32_t)data[6] << 8) |
+				((uint32_t)data[7] << 16);
+		decoder->count = data[8];
+		decoder->taken = 0U;
+		decoder->flat = 0;
+		return 0;
+	}
+	if (packet->size == 6U && data[4] == 0x09U)
+		return 0;
+	if (atomic_load(&decoder_produce) != 0) {
+		decoder->width = 64U;
+		decoder->height = 64U;
+		decoder->base = 0x5A5A5A5AU;
+		decoder->count = 1U;
+		decoder->taken = 0U;
+		decoder->flat = 1;
+	}
 	return 0;
 }
 
@@ -375,10 +521,8 @@ media_decoder_receive(
 	struct media_decoder *decoder,
 	int64_t *time_us)
 {
-	(void)decoder;
 	(void)time_us;
-	if (atomic_load(&decoder_produce) != 0 &&
-	    atomic_exchange(&decoder_pending, 0) != 0)
+	if (decoder->taken < decoder->count)
 		return 1;
 	return 0;
 }
@@ -387,19 +531,39 @@ struct media_frame *
 media_decoder_picture(
 	struct media_decoder *decoder)
 {
-	(void)decoder;
-	if (atomic_load(&decoder_produce) != 0)
-		return (struct media_frame *)(void *)&dummy_frame_storage;
-	return NULL;
+	struct media_frame *frame;
+
+	if (decoder->taken >= decoder->count)
+		return NULL;
+	frame = calloc(1U, sizeof(*frame));
+	assert(frame != NULL);
+	frame->width = decoder->width;
+	frame->height = decoder->height;
+	frame->base = decoder->base + decoder->taken * 0x010000U;
+	frame->flat = decoder->flat;
+	decoder->taken++;
+	return frame;
 }
 
 void
 media_frame_free(
 	struct media_frame **frame)
 {
+	free(*frame);
 	*frame = NULL;
 }
 
+void
+media_frame_size(
+	const struct media_frame *frame,
+	int *width,
+	int *height)
+{
+	*width = (int)frame->width;
+	*height = (int)frame->height;
+}
+
+/* A flat picture fills any size; a numbered one is never scaled. */
 int
 media_frame_scale(
 	const struct media_frame *frame,
@@ -409,17 +573,30 @@ media_frame_scale(
 	int width,
 	int height)
 {
-	int row;
+	uint32_t *row;
+	int x;
+	int y;
 
-	(void)frame;
-	(void)scaler;
-	if (atomic_load(&decoder_produce) == 0)
-		return ENOTSUP;
 	if (pixels == NULL || width <= 0 || height <= 0)
 		return EINVAL;
+	if (*scaler == NULL) {
+		*scaler = calloc(1U, sizeof(**scaler));
+		assert(*scaler != NULL);
+	}
 	atomic_fetch_add(&scale_calls, 1);
-	for (row = 0; row < height; row++)
-		memset((uint8_t *)pixels + (size_t)row * stride, 0x5A, (size_t)width * sizeof(uint32_t));
+	atomic_store(&scale_width, width);
+	atomic_store(&scale_height, height);
+	if (frame->flat == 0)
+		assert((uint32_t)width == frame->width && (uint32_t)height == frame->height);
+	for (y = 0; y < height; y++) {
+		row = (uint32_t *)(void *)((uint8_t *)pixels + (size_t)y * stride);
+		for (x = 0; x < width; x++) {
+			if (frame->flat != 0)
+				row[x] = frame->base;
+			else
+				row[x] = (frame->base + (uint32_t)y * 256U + (uint32_t)x) & 0xFFFFFFU;
+		}
+	}
 	return 0;
 }
 
@@ -427,7 +604,7 @@ void
 media_scaler_free(
 	struct media_scaler *scaler)
 {
-	(void)scaler;
+	free(scaler);
 }
 
 /* The display language of the session under test: the usual keyboard. */
@@ -636,6 +813,7 @@ server_run(
 	cb.on_auth_request = server_on_auth;
 	cb.on_connected = server_on_connected;
 	cb.on_frame_ack = server_on_frame_ack;
+	cb.on_resize = server_on_resize;
 	if (server->use_nla != 0) {
 		struct rdp_server_config scfg;
 
@@ -674,6 +852,10 @@ server_run(
 		    now_ms() - server->step_time > 2500)
 			server->close_now = 1;
 
+		/* The case's own messages, sent as their conditions come. */
+		if (server->script != NULL)
+			server->script(server);
+
 		/* The server ends the session when its case asks for it. */
 		if (server->close_now != 0)
 			break;
@@ -686,6 +868,8 @@ server_run(
 		got = server_receive(server, buffer, sizeof(buffer));
 		if (got <= 0)
 			return;
+		if (server->mute != 0 && server->connected != 0)
+			continue;
 		not_searched = 0;
 		error = rdp_server_feed(server->rdp, buffer, (size_t)got);
 		not_searched = 1;
@@ -1214,31 +1398,60 @@ server_send_io_raw(
 	rdp_buf_free(&tpkt);
 }
 
+/* One DRDYNVC PDU to the client over the dynamic channel. */
+static void
+server_send_dynvc(
+	struct server *server,
+	const struct rdp_buf *dyn)
+{
+	struct rdp_buf vc;
+	struct rdp_buf mcs;
+	struct rdp_buf tpkt;
+
+	rdp_buf_init(&vc);
+	rdp_buf_init(&mcs);
+	rdp_buf_init(&tpkt);
+	assert(rdp_buf_append_u32_le(&vc, (uint32_t)dyn->len) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&vc, RDP_CHANNEL_FLAG_FIRST | RDP_CHANNEL_FLAG_LAST) == RDP_OK);
+	assert(rdp_buf_append(&vc, dyn->data, dyn->len) == RDP_OK);
+	assert(rdp_mcs_encode_send_data_ind(&mcs, RDP_MCS_IO_CHANNEL, RDP_MCS_DRDYNVC_CHANNEL, vc.data, vc.len) == RDP_OK);
+	assert(rdp_x224_encode_dt(&tpkt, mcs.data, mcs.len) == RDP_OK);
+	(void)server_send(server, tpkt.data, tpkt.len);
+	rdp_buf_free(&vc);
+	rdp_buf_free(&mcs);
+	rdp_buf_free(&tpkt);
+}
+
+/* Graphics PDUs as one message, its ZGFX segment not compressed, in pieces. */
 static void
 server_send_gfx_raw(
 	struct server *server,
 	const struct rdp_buf *gfx)
 {
+	struct rdp_buf message;
 	struct rdp_buf dyn;
-	struct rdp_buf vc;
-	struct rdp_buf mcs;
-	struct rdp_buf tpkt;
+	size_t at;
+	size_t piece;
 
+	rdp_buf_init(&message);
 	rdp_buf_init(&dyn);
-	rdp_buf_init(&vc);
-	rdp_buf_init(&mcs);
-	rdp_buf_init(&tpkt);
-	assert(rdp_dynvc_encode_data(&dyn, 1U, gfx->data, gfx->len) == RDP_OK);
-	assert(rdp_buf_append_u32_le(&vc, (uint32_t)dyn.len) == RDP_OK);
-	assert(rdp_buf_append_u32_le(&vc, RDP_CHANNEL_FLAG_FIRST | RDP_CHANNEL_FLAG_LAST) == RDP_OK);
-	assert(rdp_buf_append(&vc, dyn.data, dyn.len) == RDP_OK);
-	assert(rdp_mcs_encode_send_data_ind(&mcs, RDP_MCS_IO_CHANNEL, RDP_MCS_DRDYNVC_CHANNEL, vc.data, vc.len) == RDP_OK);
-	assert(rdp_x224_encode_dt(&tpkt, mcs.data, mcs.len) == RDP_OK);
-	(void)server_send(server, tpkt.data, tpkt.len);
+	assert(rdp_buf_append_u8(&message, 0xE0U) == RDP_OK);
+	assert(rdp_buf_append_u8(&message, 0x04U) == RDP_OK);
+	assert(rdp_buf_append(&message, gfx->data, gfx->len) == RDP_OK);
+	for (at = 0U; at < message.len; at += piece) {
+		piece = message.len - at;
+		if (piece > TEST_PIECE)
+			piece = TEST_PIECE;
+		rdp_buf_clear(&dyn);
+		if (at == 0U && piece < message.len)
+			assert(rdp_dynvc_encode_data_first(&dyn, 1U, (uint32_t)message.len,
+							   message.data, piece) == RDP_OK);
+		else
+			assert(rdp_dynvc_encode_data(&dyn, 1U, message.data + at, piece) == RDP_OK);
+		server_send_dynvc(server, &dyn);
+	}
+	rdp_buf_free(&message);
 	rdp_buf_free(&dyn);
-	rdp_buf_free(&vc);
-	rdp_buf_free(&mcs);
-	rdp_buf_free(&tpkt);
 }
 
 static void
@@ -1307,8 +1520,11 @@ server_on_connected(
 		assert(rdp_server_disconnect(server->rdp, server->code) == RDP_OK);
 		server->close_now = 1;
 	}
-	if (server->after == AFTER_DEACTIVATE || server->after == AFTER_REACTIVATE)
+	if (server->after == AFTER_DEACTIVATE || server->after == AFTER_REACTIVATE ||
+	    server->after == AFTER_DEACTIVATE_LATE)
 		server_deactivate(server);
+	if (server->after == AFTER_DEACTIVATE_LATE)
+		server->step_time = now_ms();
 }
 
 static int64_t
@@ -1513,8 +1729,9 @@ test_names_and_ports(void)
 	forget_posts();
 	printf("closed port: ok\n");
 
-	/* A decoder that cannot be opened. */
+	/* A decoder that cannot be opened ends a one-stream session at once. */
 	atomic_store(&decoder_fails, 1);
+	target.verify = RDP_VERIFY_NONE;
 	session = start(&target);
 	assert(wait_end(session, 10000, &end) == 1);
 	assert(end.reason == RDP_END_DECODER);
@@ -1889,7 +2106,6 @@ test_display_sizes(void)
 
 	/* Valid resize where scratch growth fails skips scaling into the smaller buffer. */
 	atomic_store(&decoder_produce, 1);
-	atomic_store(&decoder_pending, 0);
 	atomic_store(&scale_calls, 0);
 	memset(&server, 0, sizeof(server));
 	server.mode = SERVER_SESSION;
@@ -1897,7 +2113,7 @@ test_display_sizes(void)
 	server.custom_w = 256U;
 	server.custom_h = 256U;
 	server_start(&server);
-	make_target(&target, "127.0.0.1", server.port, RDP_VERIFY_PIN, certificate_fingerprint);
+	make_target(&target, "127.0.0.1", server.port, RDP_VERIFY_NONE, NULL);
 	target.width = 64U;
 	target.height = 64U;
 	session = start(&target);
@@ -1914,7 +2130,6 @@ test_display_sizes(void)
 
 	/* Rejects out-of-range RESET_GRAPHICS dimensions before decoding. */
 	for (at = 0U; at < sizeof(reset_cases) / sizeof(reset_cases[0]); at++) {
-		atomic_store(&decoder_pending, 0);
 		atomic_store(&scale_calls, 0);
 		memset(&server, 0, sizeof(server));
 		server.mode = SERVER_SESSION;
@@ -1931,8 +2146,8 @@ test_display_sizes(void)
 	target.width = 8193U;
 	target.height = 480U;
 	session = NULL;
-	assert(rdp_app_session_start((struct kl_app *)(void *)&dummy_frame_storage,
-				     (struct kl_window *)(void *)&dummy_frame_storage,
+	assert(rdp_app_session_start((struct kl_app *)(void *)&stand_in_storage,
+				     (struct kl_window *)(void *)&stand_in_storage,
 				     &target, &session) == EINVAL);
 	assert(session == NULL);
 	printf("start size 8193x480: ok\n");
@@ -2145,6 +2360,1398 @@ test_cancel(void)
 	forget_posts();
 	assert(atomic_load(&password_left) == 0);
 	printf("cancel during handshake: ok\n");
+}
+
+/* Records the size the client's monitor layout asks for. */
+static void
+server_on_resize(
+	void *user,
+	uint32_t width,
+	uint32_t height)
+{
+	struct server *server;
+
+	server = user;
+	server->asked_w = width;
+	server->asked_h = height;
+}
+
+/* Appends one graphics PDU: its header and its body. */
+static void
+put_pdu(
+	struct rdp_buf *out,
+	uint16_t command,
+	const struct rdp_buf *body)
+{
+	assert(rdp_buf_append_u16_le(out, command) == RDP_OK);
+	assert(rdp_buf_append_u16_le(out, 0U) == RDP_OK);
+	assert(rdp_buf_append_u32_le(out, (uint32_t)(8U + body->len)) == RDP_OK);
+	if (body->len > 0U)
+		assert(rdp_buf_append(out, body->data, body->len) == RDP_OK);
+}
+
+/* A RESET_GRAPHICS to the size, with no monitor definitions. */
+static void
+pdu_reset(
+	struct rdp_buf *out,
+	uint32_t width,
+	uint32_t height)
+{
+	struct rdp_buf body;
+
+	rdp_buf_init(&body);
+	assert(rdp_buf_append_u32_le(&body, width) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&body, height) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&body, 0U) == RDP_OK);
+	put_pdu(out, 0x000EU, &body);
+	rdp_buf_free(&body);
+}
+
+/* A CREATE_SURFACE of the size, XRGB. */
+static void
+pdu_create(
+	struct rdp_buf *out,
+	uint16_t id,
+	uint16_t width,
+	uint16_t height)
+{
+	struct rdp_buf body;
+
+	rdp_buf_init(&body);
+	assert(rdp_buf_append_u16_le(&body, id) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, width) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, height) == RDP_OK);
+	assert(rdp_buf_append_u8(&body, 0x20U) == RDP_OK);
+	put_pdu(out, 0x0009U, &body);
+	rdp_buf_free(&body);
+}
+
+/* A DELETE_SURFACE. */
+static void
+pdu_delete(
+	struct rdp_buf *out,
+	uint16_t id)
+{
+	struct rdp_buf body;
+
+	rdp_buf_init(&body);
+	assert(rdp_buf_append_u16_le(&body, id) == RDP_OK);
+	put_pdu(out, 0x000AU, &body);
+	rdp_buf_free(&body);
+}
+
+/* A MAP_SURFACE_TO_OUTPUT at the origin. */
+static void
+pdu_map(
+	struct rdp_buf *out,
+	uint16_t id,
+	uint32_t x,
+	uint32_t y)
+{
+	struct rdp_buf body;
+
+	rdp_buf_init(&body);
+	assert(rdp_buf_append_u16_le(&body, id) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, 0U) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&body, x) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&body, y) == RDP_OK);
+	put_pdu(out, 0x000FU, &body);
+	rdp_buf_free(&body);
+}
+
+/* A START_FRAME. */
+static void
+pdu_start(
+	struct rdp_buf *out,
+	uint32_t frame_id)
+{
+	struct rdp_buf body;
+
+	rdp_buf_init(&body);
+	assert(rdp_buf_append_u32_le(&body, 0U) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&body, frame_id) == RDP_OK);
+	put_pdu(out, 0x000BU, &body);
+	rdp_buf_free(&body);
+}
+
+/* An END_FRAME. */
+static void
+pdu_end(
+	struct rdp_buf *out,
+	uint32_t frame_id)
+{
+	struct rdp_buf body;
+
+	rdp_buf_init(&body);
+	assert(rdp_buf_append_u32_le(&body, frame_id) == RDP_OK);
+	put_pdu(out, 0x000CU, &body);
+	rdp_buf_free(&body);
+}
+
+/* A SOLIDFILL of one rectangle from the origin with one 0x00RRGGBB colour. */
+static void
+pdu_fill(
+	struct rdp_buf *out,
+	uint16_t id,
+	uint32_t colour,
+	uint16_t width,
+	uint16_t height)
+{
+	struct rdp_buf body;
+
+	rdp_buf_init(&body);
+	assert(rdp_buf_append_u16_le(&body, id) == RDP_OK);
+	assert(rdp_buf_append_u8(&body, (uint8_t)colour) == RDP_OK);
+	assert(rdp_buf_append_u8(&body, (uint8_t)(colour >> 8)) == RDP_OK);
+	assert(rdp_buf_append_u8(&body, (uint8_t)(colour >> 16)) == RDP_OK);
+	assert(rdp_buf_append_u8(&body, 0U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, 1U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, 0U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, 0U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, width) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, height) == RDP_OK);
+	put_pdu(out, 0x0004U, &body);
+	rdp_buf_free(&body);
+}
+
+/* A WIRE_TO_SURFACE_1 of a codec, to the rectangle from the origin. */
+static void
+pdu_bitmap(
+	struct rdp_buf *out,
+	uint16_t id,
+	uint16_t codec,
+	uint16_t width,
+	uint16_t height,
+	const uint8_t *data,
+	size_t len)
+{
+	struct rdp_buf body;
+
+	rdp_buf_init(&body);
+	assert(rdp_buf_append_u16_le(&body, id) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, codec) == RDP_OK);
+	assert(rdp_buf_append_u8(&body, 0x20U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, 0U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, 0U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, width) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, height) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&body, (uint32_t)len) == RDP_OK);
+	assert(rdp_buf_append(&body, data, len) == RDP_OK);
+	put_pdu(out, 0x0001U, &body);
+	rdp_buf_free(&body);
+}
+
+/* A SURFACE_TO_SURFACE of the rectangle from the origin to one point. */
+static void
+pdu_surface_copy(
+	struct rdp_buf *out,
+	uint16_t source,
+	uint16_t destination,
+	uint16_t width,
+	uint16_t height,
+	uint16_t x,
+	uint16_t y)
+{
+	struct rdp_buf body;
+
+	rdp_buf_init(&body);
+	assert(rdp_buf_append_u16_le(&body, source) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, destination) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, 0U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, 0U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, width) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, height) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, 1U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, x) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, y) == RDP_OK);
+	put_pdu(out, 0x0005U, &body);
+	rdp_buf_free(&body);
+}
+
+/* A SURFACE_TO_CACHE of the rectangle from the origin into a slot. */
+static void
+pdu_to_cache(
+	struct rdp_buf *out,
+	uint16_t id,
+	uint16_t slot,
+	uint16_t width,
+	uint16_t height)
+{
+	struct rdp_buf body;
+
+	rdp_buf_init(&body);
+	assert(rdp_buf_append_u16_le(&body, id) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&body, 5U) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&body, 0U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, slot) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, 0U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, 0U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, width) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, height) == RDP_OK);
+	put_pdu(out, 0x0006U, &body);
+	rdp_buf_free(&body);
+}
+
+/* A CACHE_TO_SURFACE of a slot to one point. */
+static void
+pdu_from_cache(
+	struct rdp_buf *out,
+	uint16_t slot,
+	uint16_t id,
+	uint16_t x,
+	uint16_t y)
+{
+	struct rdp_buf body;
+
+	rdp_buf_init(&body);
+	assert(rdp_buf_append_u16_le(&body, slot) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, id) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, 1U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, x) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, y) == RDP_OK);
+	put_pdu(out, 0x0007U, &body);
+	rdp_buf_free(&body);
+}
+
+/*
+ * An AVC420 WIRE_TO_SURFACE_1 whose region is the whole surface and whose
+ * stream names the stand-in's pictures.
+ */
+static void
+pdu_h264(
+	struct rdp_buf *out,
+	uint16_t id,
+	uint16_t width,
+	uint16_t height,
+	uint16_t picture_width,
+	uint16_t picture_height,
+	uint32_t base,
+	uint8_t count)
+{
+	struct rdp_buf stream;
+
+	rdp_buf_init(&stream);
+	assert(rdp_buf_append_u32_le(&stream, 1U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&stream, 0U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&stream, 0U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&stream, width) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&stream, height) == RDP_OK);
+	assert(rdp_buf_append_u8(&stream, 22U) == RDP_OK);
+	assert(rdp_buf_append_u8(&stream, 100U) == RDP_OK);
+	assert(rdp_buf_append_u8(&stream, 'S') == RDP_OK);
+	assert(rdp_buf_append_u16_le(&stream, picture_width) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&stream, picture_height) == RDP_OK);
+	assert(rdp_buf_append_u8(&stream, (uint8_t)base) == RDP_OK);
+	assert(rdp_buf_append_u8(&stream, (uint8_t)(base >> 8)) == RDP_OK);
+	assert(rdp_buf_append_u8(&stream, (uint8_t)(base >> 16)) == RDP_OK);
+	assert(rdp_buf_append_u8(&stream, count) == RDP_OK);
+	pdu_bitmap(out, id, 0x000BU, width, height, stream.data, stream.len);
+	rdp_buf_free(&stream);
+}
+
+/* Forgets the records of the decoders of earlier cases. */
+static void
+reset_decoder_records(void)
+{
+	memset(decoder_records, 0, sizeof(decoder_records));
+	atomic_store(&decoder_opens, 0U);
+	atomic_store(&decoder_closes, 0U);
+	atomic_store(&scale_calls, 0);
+}
+
+/* Starts a server and a session against it. */
+static struct rdp_app_session *
+start_script(
+	struct server *server,
+	int verify,
+	const char *pin)
+{
+	struct rdp_app_target target;
+	struct rdp_app_session *session;
+
+	server_start(server);
+	make_target(&target, "127.0.0.1", server->port, verify, pin);
+	session = start(&target);
+	explicit_bzero(&target, sizeof(target));
+	return session;
+}
+
+/* Takes the screen of the session, whose size must be width x height. */
+static uint32_t *
+copy_screen(
+	struct rdp_app_session *session,
+	uint32_t width,
+	uint32_t height)
+{
+	uint32_t *pixels;
+	uint32_t got_width;
+	uint32_t got_height;
+
+	assert(rdp_app_session_frame_size(session, &got_width, &got_height) == 1);
+	assert(got_width == width && got_height == height);
+	pixels = malloc((size_t)width * height * sizeof(*pixels));
+	assert(pixels != NULL);
+	assert(rdp_app_session_copy_frame(session, pixels, width, height) == 1);
+	return pixels;
+}
+
+/* Set to send the scene of the codecs as one message. */
+static int scene_together;
+
+/* Sends the PDUs built so far as their own message, unless the scene is one. */
+static void
+scene_emit(
+	struct server *server,
+	struct rdp_buf *pdus)
+{
+	if (scene_together != 0)
+		return;
+	server_send_gfx_raw(server, pdus);
+	rdp_buf_clear(pdus);
+}
+
+/* Fills the 16 x 8 planar picture: red x*8, green y*16, blue 0x7F + x. */
+static size_t
+planar_picture(
+	uint8_t *out)
+{
+	uint32_t x;
+	uint32_t y;
+
+	out[0] = 0x20U;
+	for (y = 0U; y < 8U; y++) {
+		for (x = 0U; x < 16U; x++) {
+			out[1U + y * 16U + x] = (uint8_t)(x * 8U);
+			out[129U + y * 16U + x] = (uint8_t)(y * 16U);
+			out[257U + y * 16U + x] = (uint8_t)(0x7FU + x);
+		}
+	}
+	return 385U;
+}
+
+/* Two surfaces and three more, every codec and copy, in frame 7; a fill in frame 8. */
+static void
+script_codecs(
+	struct server *server)
+{
+	struct rdp_buf pdus;
+	uint8_t planar[385];
+	size_t planar_length;
+
+	if (rdp_server_is_gfx_ready(server->rdp) == 0)
+		return;
+	rdp_buf_init(&pdus);
+	if (server->step == 0) {
+		server->step = 1;
+		planar_length = planar_picture(planar);
+		pdu_reset(&pdus, 320U, 240U);
+		scene_emit(server, &pdus);
+		pdu_delete(&pdus, 0U);
+		pdu_create(&pdus, 1U, 64U, 48U);
+		pdu_create(&pdus, 2U, 100U, 80U);
+		pdu_create(&pdus, 3U, 150U, 70U);
+		pdu_create(&pdus, 4U, 40U, 30U);
+		scene_emit(server, &pdus);
+		pdu_map(&pdus, 1U, 0U, 0U);
+		pdu_map(&pdus, 2U, 150U, 100U);
+		pdu_map(&pdus, 3U, 0U, 170U);
+		pdu_map(&pdus, 4U, 250U, 0U);
+		scene_emit(server, &pdus);
+		pdu_start(&pdus, 7U);
+		scene_emit(server, &pdus);
+		pdu_fill(&pdus, 1U, 0x112233U, 64U, 48U);
+		scene_emit(server, &pdus);
+		pdu_fill(&pdus, 2U, 0x445566U, 100U, 80U);
+		scene_emit(server, &pdus);
+		pdu_bitmap(&pdus, 2U, 0x000AU, 16U, 8U, planar, planar_length);
+		scene_emit(server, &pdus);
+		pdu_surface_copy(&pdus, 1U, 2U, 20U, 10U, 40U, 40U);
+		scene_emit(server, &pdus);
+		pdu_to_cache(&pdus, 2U, 1U, 16U, 8U);
+		scene_emit(server, &pdus);
+		pdu_from_cache(&pdus, 1U, 1U, 30U, 30U);
+		scene_emit(server, &pdus);
+		pdu_bitmap(&pdus, 4U, 0x0008U, 40U, 30U, clear_made_0, sizeof(clear_made_0));
+		scene_emit(server, &pdus);
+		pdu_bitmap(&pdus, 3U, 0x0003U, 150U, 70U, rfx_made_rlgr3, sizeof(rfx_made_rlgr3));
+		scene_emit(server, &pdus);
+		pdu_end(&pdus, 7U);
+		server_send_gfx_raw(server, &pdus);
+	} else if (server->step == 1 && server->acks >= 1U) {
+		server->step = 2;
+		pdu_start(&pdus, 8U);
+		pdu_fill(&pdus, 1U, 0x0A0B0CU, 8U, 8U);
+		pdu_end(&pdus, 8U);
+		server_send_gfx_raw(server, &pdus);
+	} else if (server->step == 2 && server->acks >= 2U) {
+		server->close_now = 1;
+	}
+	rdp_buf_free(&pdus);
+}
+
+/* The pixel of the codec scene after frame 8. */
+static uint32_t
+codec_pixel(
+	uint32_t x,
+	uint32_t y)
+{
+	uint32_t want;
+
+	/* Surface 1 (64 x 48 at the origin): filled, pasted from the cache, then filled again. */
+	if (x < 64U && y < 48U) {
+		if (x < 8U && y < 8U)
+			return 0xFF0A0B0CU;
+		if (x >= 30U && x < 46U && y >= 30U && y < 38U) {
+			return 0xFF000000U | (((x - 30U) * 8U) << 16) |
+			       (((y - 30U) * 16U) << 8) | (0x7FU + (x - 30U));
+		}
+		return 0xFF112233U;
+	}
+
+	/* Surface 2 (100 x 80 at 150, 100): the planar picture and the copy of surface 1. */
+	if (x >= 150U && x < 250U && y >= 100U && y < 180U) {
+		if (x < 166U && y < 108U) {
+			return 0xFF000000U | (((x - 150U) * 8U) << 16) |
+			       (((y - 100U) * 16U) << 8) | (0x7FU + (x - 150U));
+		}
+		if (x >= 190U && x < 210U && y >= 140U && y < 150U)
+			return 0xFF112233U;
+		return 0xFF445566U;
+	}
+
+	/* Surface 3 (RemoteFX, 150 x 70 at 0, 170); a pixel no rectangle covers stays black. */
+	if (x < 150U && y >= 170U) {
+		want = rfx_made_pixels[(y - 170U) * 150U + x];
+		if (want == 0xFF000000U + (y - 170U) * 150U + x)
+			want = 0xFF000000U;
+		return want;
+	}
+
+	/* Surface 4 (ClearCodec, 40 x 30 at 250, 0). */
+	if (x >= 250U && x < 290U && y < 30U)
+		return clear_made_0_pixels[y * 40U + (x - 250U)];
+	return 0xFF000000U;
+}
+
+/*
+ * A: every codec and copy, each PDU its own message.  B: the same PDUs as one
+ * message in DRDYNVC pieces.  Each must give the same screen and two acks.
+ */
+static void
+test_screen_codecs(void)
+{
+	static struct server server;
+	struct rdp_app_session *session;
+	struct rdp_app_end end;
+	uint32_t *pixels;
+	uint32_t x;
+	uint32_t y;
+	uint32_t want;
+
+	for (scene_together = 0; scene_together <= 1; scene_together++) {
+		reset_decoder_records();
+		memset(&server, 0, sizeof(server));
+		server.mode = SERVER_SESSION;
+		server.script = script_codecs;
+		session = start_script(&server, RDP_VERIFY_PIN, certificate_fingerprint);
+		assert(wait_end(session, 10000, &end) == 1);
+		assert(end.reason == RDP_END_CLOSED);
+		pixels = copy_screen(session, 320U, 240U);
+		for (y = 0U; y < 240U; y++) {
+			for (x = 0U; x < 320U; x++) {
+				want = codec_pixel(x, y);
+				if (pixels[y * 320U + x] != want) {
+					printf("codec scene %d: %u,%u is %08x, not %08x\n", scene_together,
+					       x, y, pixels[y * 320U + x], want);
+					assert(0);
+				}
+			}
+		}
+		free(pixels);
+		rdp_app_session_stop(session);
+		server_stop(&server);
+		forget_posts();
+		assert(server.acks == 2U);
+		assert(atomic_load(&decoder_opens) == 0U);
+		assert(atomic_load(&password_left) == 0);
+		if (scene_together == 0)
+			printf("screen of every codec: ok\n");
+		else
+			printf("screen of every codec in pieces: ok\n");
+	}
+}
+
+/* Five 200 x 200 surfaces with H.264 pictures; four decoders are kept. */
+static void
+script_h264(
+	struct server *server)
+{
+	static const uint16_t places[5][2] = {
+		{ 0U, 0U }, { 200U, 0U }, { 400U, 0U }, { 0U, 200U }, { 200U, 200U }
+	};
+	struct rdp_buf pdus;
+	uint16_t id;
+
+	if (rdp_server_is_gfx_ready(server->rdp) == 0)
+		return;
+	rdp_buf_init(&pdus);
+	if (server->step == 0) {
+		server->step = 1;
+		pdu_reset(&pdus, 640U, 480U);
+		pdu_delete(&pdus, 0U);
+		for (id = 1U; id <= 5U; id++) {
+			pdu_create(&pdus, id, 200U, 200U);
+			pdu_map(&pdus, id, places[id - 1U][0], places[id - 1U][1]);
+		}
+		pdu_start(&pdus, 1U);
+		for (id = 1U; id <= 5U; id++)
+			pdu_fill(&pdus, id, 0x101010U, 200U, 200U);
+
+		/* Larger, smaller, none, and two pictures. */
+		pdu_h264(&pdus, 1U, 200U, 200U, 208U, 208U, 0x000100U, 1U);
+		pdu_h264(&pdus, 2U, 200U, 200U, 100U, 100U, 0x200000U, 1U);
+		pdu_h264(&pdus, 3U, 200U, 200U, 200U, 200U, 0x700000U, 0U);
+		pdu_h264(&pdus, 4U, 200U, 200U, 200U, 200U, 0x300000U, 2U);
+		pdu_end(&pdus, 1U);
+		server_send_gfx_raw(server, &pdus);
+	} else if (server->step == 1 && server->acks >= 1U) {
+		/* Surface 1 again, then surface 5: surface 2's decoder is the oldest. */
+		server->step = 2;
+		pdu_start(&pdus, 2U);
+		pdu_h264(&pdus, 1U, 200U, 200U, 208U, 208U, 0x400000U, 1U);
+		pdu_h264(&pdus, 5U, 200U, 200U, 200U, 200U, 0x600000U, 1U);
+		pdu_end(&pdus, 2U);
+		server_send_gfx_raw(server, &pdus);
+	} else if (server->step == 2 && server->acks >= 2U) {
+		/* Surface 2 again: a new decoder, in place of surface 3's. */
+		server->step = 3;
+		pdu_start(&pdus, 3U);
+		pdu_h264(&pdus, 2U, 200U, 200U, 100U, 100U, 0x500000U, 1U);
+		pdu_end(&pdus, 3U);
+		server_send_gfx_raw(server, &pdus);
+	} else if (server->step == 3 && server->acks >= 3U) {
+		server->step = 4;
+		pdu_delete(&pdus, 1U);
+		pdu_start(&pdus, 4U);
+		pdu_end(&pdus, 4U);
+		server_send_gfx_raw(server, &pdus);
+	} else if (server->step == 4 && server->acks >= 4U) {
+		server->step = 5;
+		server->closes_seen = atomic_load(&decoder_closes);
+		server->close_now = 1;
+	}
+	rdp_buf_free(&pdus);
+}
+
+/* The colour the stand-in gives at x, y of a picture that counts from base. */
+static uint32_t
+numbered(
+	uint32_t base,
+	uint32_t x,
+	uint32_t y)
+{
+	return 0xFF000000U | ((base + y * 256U + x) & 0xFFFFFFU);
+}
+
+/* C: each surface has its own decoder, at most four, and no picture is scaled. */
+static void
+test_screen_h264(void)
+{
+	static struct server server;
+	struct rdp_app_session *session;
+	struct rdp_app_end end;
+	uint32_t *pixels;
+	uint32_t x;
+	uint32_t y;
+	uint32_t want;
+	uint32_t sx;
+	uint32_t sy;
+	size_t at;
+
+	reset_decoder_records();
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	server.script = script_h264;
+	session = start_script(&server, RDP_VERIFY_PIN, certificate_fingerprint);
+	assert(wait_end(session, 10000, &end) == 1);
+	assert(end.reason == RDP_END_CLOSED);
+	pixels = copy_screen(session, 640U, 480U);
+	for (y = 0U; y < 480U; y++) {
+		for (x = 0U; x < 640U; x++) {
+			sx = x % 200U;
+			sy = y % 200U;
+			want = 0xFF000000U;
+			if (y < 200U && x < 600U)
+				want = 0xFF101010U;
+			if (y >= 200U && y < 400U && x < 400U)
+				want = 0xFF101010U;
+			if (y < 200U && x < 200U)
+				want = numbered(0x400000U, sx, sy);
+			if (y < 200U && x >= 200U && x < 400U && sx < 100U && sy < 100U)
+				want = numbered(0x500000U, sx, sy);
+			if (y >= 200U && y < 400U && x < 200U)
+				want = numbered(0x310000U, sx, sy);
+			if (y >= 200U && y < 400U && x >= 200U && x < 400U)
+				want = numbered(0x600000U, sx, sy);
+			if (pixels[y * 640U + x] != want) {
+				printf("H.264 screen: %u,%u is %08x, not %08x\n", x, y,
+				       pixels[y * 640U + x], want);
+				assert(0);
+			}
+		}
+	}
+	free(pixels);
+	rdp_app_session_stop(session);
+	server_stop(&server);
+	forget_posts();
+
+	/* Six decoders: surfaces 1 to 5, then surface 2 again. */
+	assert(server.closes_seen == 3U);
+	assert(atomic_load(&decoder_opens) == 6U);
+	assert(atomic_load(&decoder_closes) == 6U);
+	assert(decoder_records[1].closed_at == 1U);
+	assert(decoder_records[2].closed_at == 2U);
+	assert(decoder_records[0].closed_at == 3U);
+	for (at = 0U; at < 6U; at++) {
+		assert(decoder_records[at].width == 200U && decoder_records[at].height == 200U);
+		assert(decoder_records[at].colour_present == 1);
+		assert(decoder_records[at].colour_matrix == MEDIA_COLOUR_709);
+		assert(decoder_records[at].full_range == 1);
+		assert(decoder_records[at].closed_at != 0U);
+	}
+	assert(atomic_load(&password_left) == 0);
+	printf("screen of H.264 surfaces: ok\n");
+}
+
+/* Sends a new output size once the client's monitor layout asks for it. */
+static void
+script_resize(
+	struct server *server)
+{
+	if (server->step != 0 || server->asked_w == 0U)
+		return;
+	server->step = 1;
+	assert(rdp_server_resize(server->rdp, server->asked_w, server->asked_h) == RDP_OK);
+	server_send_dummy_frame(server);
+}
+
+/* D: the window's new size goes to the server, whose screen then has it. */
+static void
+test_screen_resize(void)
+{
+	static struct server server;
+	struct rdp_app_session *session;
+	struct rdp_app_end end;
+	uint32_t width;
+	uint32_t height;
+	int64_t until;
+
+	reset_decoder_records();
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	server.script = script_resize;
+	session = start_script(&server, RDP_VERIFY_PIN, certificate_fingerprint);
+	assert(wait_connected(session, 10000) == 1);
+	rdp_app_session_request_resize(session, 800U, 600U);
+	width = 0U;
+	height = 0U;
+	until = now_ms() + 10000;
+	while (now_ms() < until && (width != 800U || height != 600U)) {
+		(void)rdp_app_session_frame_size(session, &width, &height);
+		usleep(5000);
+	}
+	assert(width == 800U && height == 600U);
+	rdp_app_session_cancel(session);
+	assert(wait_end(session, 2000, &end) == 1);
+	assert(end.reason == RDP_END_CANCELLED);
+	rdp_app_session_stop(session);
+	server_stop(&server);
+	forget_posts();
+	assert(atomic_load(&decoder_opens) == atomic_load(&decoder_closes));
+	assert(atomic_load(&password_left) == 0);
+	printf("screen resize: ok\n");
+}
+
+/* A surface filled with a codec this client does not decode. */
+static void
+script_bad_codec(
+	struct server *server)
+{
+	static const uint8_t data[4] = { 0U, 0U, 0U, 0U };
+	struct rdp_buf pdus;
+
+	if (server->step != 0 || rdp_server_is_gfx_ready(server->rdp) == 0)
+		return;
+	server->step = 1;
+	rdp_buf_init(&pdus);
+	pdu_create(&pdus, 1U, 16U, 16U);
+	pdu_bitmap(&pdus, 1U, 0x0009U, 16U, 16U, data, sizeof(data));
+	server_send_gfx_raw(server, &pdus);
+	rdp_buf_free(&pdus);
+}
+
+/* F: an unsupported codec ends the session and is named. */
+static void
+test_screen_refused_codec(void)
+{
+	static struct server server;
+
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	server.script = script_bad_codec;
+	run_case("screen codec 9", &server, RDP_VERIFY_PIN, certificate_fingerprint, RDP_END_GRAPHICS, 9U);
+}
+
+/* Three frames of the one stream of a Display Sink connection. */
+static void
+script_one_stream(
+	struct server *server)
+{
+	if (rdp_server_is_gfx_ready(server->rdp) == 0)
+		return;
+	if (server->step < 3 && server->acks >= (uint32_t)server->step) {
+		server->step++;
+		server_send_dummy_frame(server);
+	} else if (server->step == 3 && server->acks >= 3U) {
+		server->close_now = 1;
+	}
+}
+
+/*
+ * G: without a PIN the one stream is decoded by one decoder opened at the
+ * start and scaled to the desktop, and each frame is acknowledged once.
+ */
+static void
+test_screen_one_stream(void)
+{
+	static struct server server;
+	struct rdp_app_session *session;
+	struct rdp_app_end end;
+	uint32_t *pixels;
+	size_t at;
+
+	reset_decoder_records();
+	atomic_store(&decoder_produce, 1);
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	server.script = script_one_stream;
+	session = start_script(&server, RDP_VERIFY_NONE, NULL);
+	assert(wait_end(session, 10000, &end) == 1);
+	assert(end.reason == RDP_END_CLOSED);
+	pixels = copy_screen(session, 640U, 480U);
+	for (at = 0U; at < 640U * 480U; at++)
+		assert(pixels[at] == 0x5A5A5A5AU);
+	free(pixels);
+	rdp_app_session_stop(session);
+	server_stop(&server);
+	forget_posts();
+	atomic_store(&decoder_produce, 0);
+	assert(server.acks == 3U);
+	assert(atomic_load(&scale_calls) == 3);
+	assert(atomic_load(&scale_width) == 640 && atomic_load(&scale_height) == 480);
+	assert(atomic_load(&decoder_opens) == 1U && atomic_load(&decoder_closes) == 1U);
+	assert(decoder_records[0].colour_present == 0 && decoder_records[0].full_range == 0);
+	assert(atomic_load(&password_left) == 0);
+	printf("one stream without a PIN: ok\n");
+}
+
+/* How far the test has asked the damage script to go. */
+static atomic_int damage_go;
+
+/* A frame that fills one mapped surface with a colour. */
+static void
+send_fill(
+	struct server *server,
+	uint32_t frame_id,
+	uint16_t id,
+	uint32_t colour,
+	uint16_t width,
+	uint16_t height)
+{
+	struct rdp_buf pdus;
+
+	rdp_buf_init(&pdus);
+	pdu_start(&pdus, frame_id);
+	pdu_fill(&pdus, id, colour, width, height);
+	pdu_end(&pdus, frame_id);
+	server_send_gfx_raw(server, &pdus);
+	rdp_buf_free(&pdus);
+}
+
+/* The screen of the damage test, one step each time the test asks. */
+static void
+script_damage(
+	struct server *server)
+{
+	struct rdp_buf pdus;
+	int go;
+
+	if (rdp_server_is_gfx_ready(server->rdp) == 0)
+		return;
+	go = atomic_load(&damage_go);
+	rdp_buf_init(&pdus);
+	if (server->step == 0) {
+		/* 640 by 480: a surface over all of it, one of 8 by 16 and one of 32 by 8. */
+		server->step = 1;
+		pdu_reset(&pdus, 640U, 480U);
+		pdu_delete(&pdus, 0U);
+		pdu_create(&pdus, 1U, 640U, 480U);
+		pdu_create(&pdus, 2U, 8U, 16U);
+		pdu_create(&pdus, 3U, 32U, 8U);
+		pdu_map(&pdus, 1U, 0U, 0U);
+		pdu_map(&pdus, 2U, 100U, 200U);
+		pdu_map(&pdus, 3U, 300U, 400U);
+		pdu_start(&pdus, 1U);
+		pdu_fill(&pdus, 1U, 0x101010U, 640U, 480U);
+		pdu_fill(&pdus, 2U, 0x202020U, 8U, 16U);
+		pdu_fill(&pdus, 3U, 0x303030U, 32U, 8U);
+		pdu_end(&pdus, 1U);
+		server_send_gfx_raw(server, &pdus);
+	} else if (server->step == 1 && go >= 1) {
+		server->step = 2;
+		send_fill(server, 2U, 2U, 0x404040U, 8U, 16U);
+	} else if (server->step == 2 && go >= 2) {
+		server->step = 3;
+		send_fill(server, 3U, 2U, 0x505050U, 8U, 16U);
+		send_fill(server, 4U, 3U, 0x606060U, 32U, 8U);
+	} else if (server->step == 3 && go >= 3) {
+		/* A larger output. */
+		server->step = 4;
+		pdu_reset(&pdus, 800U, 600U);
+		pdu_start(&pdus, 5U);
+		pdu_end(&pdus, 5U);
+		server_send_gfx_raw(server, &pdus);
+	} else if (server->step == 4 && go >= 4) {
+		/* A frame that changes nothing, then a change outside a 200 by 100 window. */
+		server->step = 5;
+		pdu_start(&pdus, 6U);
+		pdu_end(&pdus, 6U);
+		server_send_gfx_raw(server, &pdus);
+		send_fill(server, 7U, 3U, 0x707070U, 32U, 8U);
+	}
+	rdp_buf_free(&pdus);
+}
+
+/* How many FRAME posts the session has sent. */
+static unsigned
+frame_posts(
+	const struct rdp_app_session *session)
+{
+	unsigned count;
+	size_t at;
+
+	count = 0U;
+	pthread_mutex_lock(&post_lock);
+	for (at = 0U; at < post_count; at++) {
+		if (posts[at].code == RDP_APP_POST_FRAME && posts[at].data == (const void *)session)
+			count++;
+	}
+	pthread_mutex_unlock(&post_lock);
+	return count;
+}
+
+/* Asks the script for a step and waits until the session has posted this many frames. */
+static void
+damage_step(
+	const struct rdp_app_session *session,
+	int go,
+	unsigned frames)
+{
+	int64_t until;
+
+	atomic_store(&damage_go, go);
+	until = now_ms() + 10000;
+	while (frame_posts(session) < frames && now_ms() < until)
+		usleep(5000);
+	assert(frame_posts(session) == frames);
+}
+
+/* A mark in every pixel, so that what a take did not write is seen. */
+static void
+mark_pixels(
+	uint32_t *pixels,
+	size_t count)
+{
+	size_t at;
+
+	for (at = 0U; at < count; at++)
+		pixels[at] = 0xDEADBEEFU;
+}
+
+/* Every pixel outside the rectangle still holds the mark. */
+static void
+expect_marks_outside(
+	const uint32_t *pixels,
+	uint32_t width,
+	uint32_t height,
+	const struct kl_rect *part)
+{
+	uint32_t x;
+	uint32_t y;
+
+	for (y = 0U; y < height; y++) {
+		for (x = 0U; x < width; x++) {
+			if ((int)x >= part->x && (int)x < part->x + part->width &&
+			    (int)y >= part->y && (int)y < part->y + part->height)
+				continue;
+			assert(pixels[y * width + x] == 0xDEADBEEFU);
+		}
+	}
+}
+
+/* The window takes only what changed of the screen since it last took it. */
+static void
+test_screen_damage(void)
+{
+	static struct server server;
+	struct rdp_app_session *session;
+	struct rdp_app_end end;
+	struct kl_rect part;
+	uint32_t *pixels;
+	uint32_t *copy;
+	int kind;
+
+	atomic_store(&damage_go, 0);
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	server.script = script_damage;
+	session = start_script(&server, RDP_VERIFY_PIN, certificate_fingerprint);
+	pixels = malloc(800U * 600U * sizeof(*pixels));
+	assert(pixels != NULL);
+
+	/* The first picture is taken whole. */
+	damage_step(session, 0, 1U);
+	mark_pixels(pixels, 640U * 480U);
+	kind = rdp_app_session_take_frame(session, pixels, 640U, 480U, 0, &part);
+	assert(kind == RDP_APP_FRAME_WHOLE);
+	assert(part.x == 0 && part.y == 0 && part.width == 640 && part.height == 480);
+	assert(pixels[0] == 0xFF101010U && pixels[200U * 640U + 100U] == 0xFF202020U);
+	assert(pixels[400U * 640U + 300U] == 0xFF303030U);
+
+	/* One fill of 8 by 16: only that rectangle is written; a copy of the whole takes nothing away. */
+	damage_step(session, 1, 2U);
+	copy = copy_screen(session, 640U, 480U);
+	free(copy);
+	mark_pixels(pixels, 640U * 480U);
+	kind = rdp_app_session_take_frame(session, pixels, 640U, 480U, 0, &part);
+	assert(kind == RDP_APP_FRAME_PART);
+	assert(part.x == 100 && part.y == 200 && part.width == 8 && part.height == 16);
+	assert(pixels[200U * 640U + 100U] == 0xFF404040U && pixels[215U * 640U + 107U] == 0xFF404040U);
+	expect_marks_outside(pixels, 640U, 480U, &part);
+
+	/* Nothing new after it was taken. */
+	kind = rdp_app_session_take_frame(session, pixels, 640U, 480U, 0, &part);
+	assert(kind == RDP_APP_FRAME_NONE);
+
+	/* Two frames before a take: the rectangle around both. */
+	damage_step(session, 2, 4U);
+	mark_pixels(pixels, 640U * 480U);
+	kind = rdp_app_session_take_frame(session, pixels, 640U, 480U, 0, &part);
+	assert(kind == RDP_APP_FRAME_PART);
+	assert(part.x == 100 && part.y == 200 && part.width == 232 && part.height == 208);
+	assert(pixels[200U * 640U + 100U] == 0xFF505050U && pixels[400U * 640U + 300U] == 0xFF606060U);
+	assert(pixels[300U * 640U + 200U] == 0xFF101010U);
+	expect_marks_outside(pixels, 640U, 480U, &part);
+
+	/* The server's screen grows: whole again. */
+	damage_step(session, 3, 5U);
+	mark_pixels(pixels, 800U * 600U);
+	kind = rdp_app_session_take_frame(session, pixels, 800U, 600U, 0, &part);
+	assert(kind == RDP_APP_FRAME_WHOLE);
+	assert(part.x == 0 && part.y == 0 && part.width == 800 && part.height == 600);
+	assert(pixels[0] == 0xFF101010U && pixels[500U * 800U + 700U] == 0xFF000000U);
+
+	/* A frame without a change posts nothing; a change outside the window is not copied. */
+	damage_step(session, 4, 6U);
+	mark_pixels(pixels, 200U * 100U);
+	kind = rdp_app_session_take_frame(session, pixels, 200U, 100U, 0, &part);
+	assert(kind == RDP_APP_FRAME_NONE);
+	assert(pixels[0] == 0xDEADBEEFU && pixels[200U * 100U - 1U] == 0xDEADBEEFU);
+
+	/* Asked for the whole, the window's part of the picture is copied. */
+	kind = rdp_app_session_take_frame(session, pixels, 200U, 100U, 1, &part);
+	assert(kind == RDP_APP_FRAME_WHOLE);
+	assert(part.width == 200 && part.height == 100 && pixels[0] == 0xFF101010U);
+
+	free(pixels);
+	rdp_app_session_cancel(session);
+	assert(wait_end(session, 2000, &end) == 1);
+	rdp_app_session_stop(session);
+	server_stop(&server);
+	forget_posts();
+	assert(atomic_load(&password_left) == 0);
+	printf("screen damage: ok\n");
+}
+
+/* One frame at the desktop's size, then a larger one that cannot be held. */
+static void
+script_grow(
+	struct server *server)
+{
+	if (rdp_server_is_gfx_ready(server->rdp) == 0)
+		return;
+	if (server->step == 0) {
+		server->step = 1;
+		server_send_dummy_frame(server);
+	} else if (server->step == 1 && server->acks >= 1U) {
+		server->step = 2;
+		atomic_store(&realloc_fail_above, 640U * 480U * 4U);
+		assert(rdp_server_resize(server->rdp, 800U, 600U) == RDP_OK);
+		server_send_dummy_frame(server);
+	}
+}
+
+/* A decoder that cannot open, and a screen that cannot grow, end the session. */
+static void
+test_screen_memory(void)
+{
+	static struct server server;
+
+	reset_decoder_records();
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	server.script = script_one_stream;
+	atomic_store(&decoder_fails, 1);
+	run_case("screen without a decoder", &server, RDP_VERIFY_PIN, certificate_fingerprint, RDP_END_DECODER, 0U);
+	atomic_store(&decoder_fails, 0);
+	assert(atomic_load(&decoder_opens) == 0U);
+
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	server.script = script_grow;
+	run_case("screen that cannot grow", &server, RDP_VERIFY_PIN, certificate_fingerprint, RDP_END_MEMORY, 0U);
+	atomic_store(&realloc_fail_above, 0U);
+	assert(atomic_load(&decoder_opens) == atomic_load(&decoder_closes));
+}
+
+/* Activates the session again a second after the deactivation. */
+static void
+script_late_activation(
+	struct server *server)
+{
+	struct rdp_buf io;
+
+	if (server->step != 0 || server->connected == 0 ||
+	    now_ms() - server->step_time < 1000)
+		return;
+	server->step = 1;
+	rdp_buf_init(&io);
+	assert(rdp_sec_encode_demand_active(&io, 0x000103EAU, 640U, 480U, RDP_MCS_IO_CHANNEL) == RDP_OK);
+	server_send_io_raw(server, &io);
+	rdp_buf_clear(&io);
+	assert(rdp_sec_encode_share_data_fontmap(&io, 0x000103EAU, RDP_MCS_IO_CHANNEL) == RDP_OK);
+	server_send_io_raw(server, &io);
+	rdp_buf_free(&io);
+}
+
+/* Runs a session against a server that never opens a graphics channel. */
+static int64_t
+run_without_graphics(
+	struct server *server,
+	enum rdp_end_reason reason)
+{
+	struct rdp_app_session *session;
+	struct rdp_app_end end;
+	int64_t began;
+	int64_t took;
+
+	server->mode = SERVER_SESSION;
+	server->mute = 1;
+	began = now_ms();
+	session = start_script(server, RDP_VERIFY_PIN, certificate_fingerprint);
+	assert(wait_end(session, 10000, &end) == 1);
+	took = now_ms() - began;
+	if (end.reason != reason)
+		printf("no graphics: reason %d, expected %d\n", (int)end.reason, (int)reason);
+	assert(end.reason == reason);
+	assert(end.error_info == 0U);
+	rdp_app_session_stop(session);
+	server_stop(server);
+	forget_posts();
+	assert(atomic_load(&password_left) == 0);
+	return took;
+}
+
+/*
+ * E: a server that does not agree to the graphics within the time limit ends
+ * the session; one that agrees keeps it, and a reactivation has its own limit.
+ */
+static void
+test_screen_time_limit(void)
+{
+	static struct server server;
+	struct rdp_app_session *session;
+	struct rdp_app_end end;
+	int64_t took;
+
+	memset(&server, 0, sizeof(server));
+	took = run_without_graphics(&server, RDP_END_GRAPHICS);
+	assert(took >= 1400 && took < 8000);
+	printf("screen graphics time limit: ok\n");
+
+	/* The reactivation's limit wins while it runs. */
+	memset(&server, 0, sizeof(server));
+	server.after = AFTER_DEACTIVATE;
+	(void)run_without_graphics(&server, RDP_END_TIMEOUT);
+	printf("screen reactivation limit first: ok\n");
+
+	/* After it the graphics have their whole limit again: 1 s, then 1.5 s more. */
+	memset(&server, 0, sizeof(server));
+	server.after = AFTER_DEACTIVATE_LATE;
+	server.script = script_late_activation;
+	took = run_without_graphics(&server, RDP_END_GRAPHICS);
+	assert(took >= 2300 && took < 8000);
+	printf("screen graphics limit after reactivation: ok\n");
+
+	/* A server that agrees keeps the session past the limit. */
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	session = start_script(&server, RDP_VERIFY_PIN, certificate_fingerprint);
+	assert(wait_connected(session, 10000) == 1);
+	usleep(2500000);
+	assert(rdp_app_session_end(session, &end) == 0);
+	rdp_app_session_cancel(session);
+	assert(wait_end(session, 2000, &end) == 1);
+	assert(end.reason == RDP_END_CANCELLED);
+	rdp_app_session_stop(session);
+	server_stop(&server);
+	forget_posts();
+	assert(atomic_load(&password_left) == 0);
+	printf("screen agreed graphics keep the session: ok\n");
+}
+
+/* The codec scene, then two and a half seconds before the close, so that a window ends. */
+static void
+script_lines(
+	struct server *server)
+{
+	if (server->step < 2 || (server->step == 2 && server->acks < 2U)) {
+		script_codecs(server);
+		return;
+	}
+	if (server->step == 2) {
+		server->step = 3;
+		server->step_time = now_ms();
+		return;
+	}
+	if (now_ms() - server->step_time >= 2500)
+		server->close_now = 1;
+}
+
+/*
+ * Runs one session with KEILAND_RDP_LOG set to value (unset for NULL) against
+ * the server, and gives what it wrote to stderr, up to TEST_LINES - 1 bytes.
+ */
+static void
+capture_lines(
+	struct server *server,
+	const char *value,
+	const char *host,
+	const char *pin,
+	char *lines,
+	uint16_t *port)
+{
+	struct rdp_app_target target;
+	struct rdp_app_session *session;
+	struct rdp_app_end end;
+	char path[512];
+	ssize_t got;
+	size_t length;
+	int saved;
+	int file;
+
+	/* The variable is set before the server's thread exists. */
+	if (value != NULL)
+		assert(setenv("KEILAND_RDP_LOG", value, 1) == 0);
+	else
+		assert(unsetenv("KEILAND_RDP_LOG") == 0);
+
+	/* stderr goes into a file while the session runs. */
+	snprintf(path, sizeof(path), "%s/lines.txt", certificate_dir);
+	file = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+	assert(file >= 0);
+	fflush(stderr);
+	saved = dup(2);
+	assert(saved >= 0 && dup2(file, 2) == 2);
+
+	server_start(server);
+	*port = server->port;
+	make_target(&target, host, server->port, RDP_VERIFY_PIN, pin);
+	snprintf(target.domain, sizeof(target.domain), "%s", TEST_DOMAIN);
+	session = start(&target);
+	explicit_bzero(&target, sizeof(target));
+	assert(wait_end(session, 15000, &end) == 1);
+	rdp_app_session_stop(session);
+	server_stop(server);
+	forget_posts();
+
+	fflush(stderr);
+	assert(dup2(saved, 2) == 2);
+	close(saved);
+	assert(lseek(file, 0, SEEK_SET) == 0);
+	length = 0U;
+	for (;;) {
+		got = read(file, lines + length, TEST_LINES - 1U - length);
+		if (got <= 0)
+			break;
+		length += (size_t)got;
+	}
+	lines[length] = '\0';
+	close(file);
+	assert(unsetenv("KEILAND_RDP_LOG") == 0);
+	assert(atomic_load(&password_left) == 0);
+}
+
+/* Requires each expected line to come, in this order. */
+static void
+expect_lines(
+	const char *lines,
+	const char *const *expected,
+	size_t count)
+{
+	const char *at;
+	const char *found;
+	size_t i;
+
+	at = lines;
+	for (i = 0U; i < count; i++) {
+		found = strstr(at, expected[i]);
+		if (found == NULL) {
+			printf("diagnostic lines miss \"%s\" in:\n%s", expected[i], lines);
+			assert(0);
+		}
+		at = found + strlen(expected[i]);
+	}
+}
+
+/* Requires none of the connection's names, addresses, secrets or certificate. */
+static void
+expect_no_secrets(
+	const char *lines,
+	uint16_t port)
+{
+	char number[16];
+	char fingerprint[9];
+
+	snprintf(number, sizeof(number), "%u", (unsigned)port);
+	snprintf(fingerprint, sizeof(fingerprint), "%.8s", certificate_fingerprint);
+	assert(strstr(lines, "127.0.0.1") == NULL);
+	assert(strstr(lines, "localhost") == NULL);
+	assert(strstr(lines, number) == NULL);
+	assert(strstr(lines, TEST_USER) == NULL);
+	assert(strstr(lines, TEST_DOMAIN) == NULL);
+	assert(strstr(lines, TEST_PASSWORD) == NULL);
+	assert(strstr(lines, fingerprint) == NULL);
+	assert(strstr(lines, "Microsoft::") == NULL);
+}
+
+/*
+ * H: with KEILAND_RDP_LOG exactly 1 the session writes its stages and numbers
+ * in order, else nothing; no line names anyone or anything of the server.
+ */
+static void
+test_diagnostic_lines(void)
+{
+	static const char *const silent[] = { NULL, "0", "yes" };
+	static const char *const scene[] = {
+		"rdp: stage resolve\n", "rdp: stage connect\n", "rdp: stage negotiate\n",
+		"rdp: protocol 0x2\n", "rdp: stage tls\n", "rdp: stage logon\n",
+		"rdp: credssp server version 6\n", "rdp: stage connected\n",
+		"rdp: stage graphics\n", "rdp: graphics caps 0x80105\n", "rdp: output 320x240\n",
+		"rdp: surface 40x30\n", "rdp: channels opened 2 refused 0\n",
+		"rdp: frames 2 h264 0/0 clear 1/1200 rfx 1/10500 planar 1/128 raw 0/0\n",
+		"rdp: end 20 info 0x0 frames 2\n"
+	};
+	static const char *const refused[] = {
+		"rdp[2]: stage resolve\n", "rdp[2]: stage tls\n", "rdp[2]: end 11 info 0xc000006d frames 0\n"
+	};
+	static const char *const old_version[] = {
+		"rdp[3]: credssp server version 4\n", "rdp[3]: end 14 info 0x4 frames 0\n"
+	};
+	static const char *const changed[] = {
+		"rdp[4]: stage tls\n", "rdp[4]: end 8 info 0x0 frames 0\n"
+	};
+	static const char *const codec[] = {
+		"rdp[5]: stage graphics\n", "rdp[5]: end 17 info 0x9 frames 0\n"
+	};
+	static const char *const reactivated[] = {
+		"rdp[6]: stage connected\n", "rdp[6]: stage reactivating\n", "rdp[6]: stage active\n",
+		"rdp[6]: end 17 info 0x0 frames 0\n"
+	};
+	static struct server server;
+	static char lines[TEST_LINES];
+	uint16_t port;
+	size_t i;
+
+	/* Anything but 1 writes nothing. */
+	for (i = 0U; i < sizeof(silent) / sizeof(silent[0]); i++) {
+		reset_decoder_records();
+		memset(&server, 0, sizeof(server));
+		server.mode = SERVER_SESSION;
+		server.use_nla = 1;
+		server.after = AFTER_CLOSE;
+		capture_lines(&server, silent[i], "127.0.0.1", certificate_fingerprint, lines, &port);
+		assert(lines[0] == '\0');
+	}
+	printf("diagnostic lines off: ok\n");
+
+	/* A whole session with NLA and the screen of every codec. */
+	reset_decoder_records();
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	server.use_nla = 1;
+	server.script = script_lines;
+	scene_together = 0;
+	capture_lines(&server, "1", "127.0.0.1", certificate_fingerprint, lines, &port);
+	printf("%s", lines);
+	expect_lines(lines, scene, sizeof(scene) / sizeof(scene[0]));
+	expect_no_secrets(lines, port);
+	printf("diagnostic lines of a session: ok\n");
+
+	/* A password turned down. */
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_NLA_CUSTOM;
+	server.nla_fault = NLA_FAULT_AUTH_ERRCODE;
+	server.code = 0xC000006DU;
+	capture_lines(&server, "1", "127.0.0.1", certificate_fingerprint, lines, &port);
+	expect_lines(lines, refused, sizeof(refused) / sizeof(refused[0]));
+	expect_no_secrets(lines, port);
+
+	/* A server of an old CredSSP. */
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_NLA_CUSTOM;
+	server.nla_fault = NLA_FAULT_OLD_VERSION;
+	capture_lines(&server, "1", "127.0.0.1", certificate_fingerprint, lines, &port);
+	expect_lines(lines, old_version, sizeof(old_version) / sizeof(old_version[0]));
+	expect_no_secrets(lines, port);
+
+	/* A certificate other than the remembered one. */
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	capture_lines(&server, "1", "127.0.0.1", TEST_OTHER_PIN, lines, &port);
+	expect_lines(lines, changed, sizeof(changed) / sizeof(changed[0]));
+	expect_no_secrets(lines, port);
+
+	/* A codec that is not decoded, by the host's name. */
+	reset_decoder_records();
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	server.script = script_bad_codec;
+	capture_lines(&server, "1", "localhost", certificate_fingerprint, lines, &port);
+	expect_lines(lines, codec, sizeof(codec) / sizeof(codec[0]));
+	expect_no_secrets(lines, port);
+	printf("diagnostic lines of failures: ok\n");
+
+	/* A reactivation, on a server that never agrees to the graphics. */
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	server.mute = 1;
+	server.after = AFTER_DEACTIVATE_LATE;
+	server.script = script_late_activation;
+	capture_lines(&server, "1", "127.0.0.1", certificate_fingerprint, lines, &port);
+	expect_lines(lines, reactivated, sizeof(reactivated) / sizeof(reactivated[0]));
+	expect_no_secrets(lines, port);
+	printf("diagnostic lines of a reactivation: ok\n");
 }
 
 /* A hundred sessions started and stopped at once, against a silent port. */

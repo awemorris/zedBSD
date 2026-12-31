@@ -75,9 +75,9 @@ void rf_folders_let(struct rf_folders *folders, uint64_t number);
 
 /*
  * What is not sent yet holds the node: a name that tells another version does
- * not renew it, and while the server cannot be asked the node and the folders
- * above it are still answered.  0, ESTALE, or EIO on no memory.  Each pin is
- * given back with rf_folders_unpin.
+ * not renew it, and while the server cannot be asked, or says that they are
+ * not there, the node and the folders above it are still answered.  0, ESTALE,
+ * or EIO on no memory.  Each pin is given back with rf_folders_unpin.
  */
 int rf_folders_pin(struct rf_folders *folders, uint64_t number);
 void rf_folders_unpin(struct rf_folders *folders, uint64_t number);

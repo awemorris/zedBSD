@@ -44,8 +44,8 @@ struct zbl_uefi_menu_run {
 /*
  * Shows the menu until a start or a leave is asked for, beginning with an
  * action the caller still has to have done (DRAW for a new menu).  Every
- * page it took is given back.  Returns BOOT or LEAVE, or NONE when the menu
- * could not be shown.
+ * page it took is given back.  Returns BOOT, SAVE_AND_BOOT or LEAVE, or NONE
+ * when the menu could not be shown.
  */
 enum zbl_menu_action zbl_uefi_menu_run(struct zbl_uefi_menu_run *run, enum zbl_menu_action first);
 
