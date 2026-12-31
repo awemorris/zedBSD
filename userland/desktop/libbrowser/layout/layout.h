@@ -2735,6 +2735,7 @@ int layout_table_fixed(const struct layout_box *box);
 int layout_table_collapse(struct layout_tree *tree, struct layout_box *box);
 int layout_table_span(const struct dom_element *element, const char *name, int zero, int most);
 int layout_item_scrolls(const struct layout_box *child, int horizontal);
+int layout_item_holds(const struct layout_box *item, const struct css_length *limit);
 layout_unit layout_flex_content_width(const struct layout_box *box);
 int layout_flex_item_width(struct layout_tree *tree, const struct layout_box *box, struct layout_box *child, int (*measure)(struct layout_tree *, struct layout_box *, layout_unit *), layout_unit *width);
 int layout_flex_picture_width(struct layout_tree *tree, const struct layout_box *container, struct layout_box *child, layout_unit *width);
