@@ -154,10 +154,23 @@
  */
 #define I915_VIDEO_H265_GRANULARITY	64U
 
+/* The VP9 header the decoder was written against: VK_STD_vulkan_video_codec_vp9_decode 1.0.0. */
+#define I915_VIDEO_VP9_STD_NAME		"VK_STD_vulkan_video_codec_vp9_decode"
+#define I915_VIDEO_VP9_STD_VERSION	((1U << 22) | (0U << 12) | 0U)
+
+/* The VP9 profile the decoder takes (STD_VIDEO_VP9_PROFILE_0) and the level it reports (STD_VIDEO_VP9_LEVEL_5_1). */
+#define I915_VIDEO_VP9_PROFILE_0	0U
+#define I915_VIDEO_VP9_LEVEL_5_1	9U
+
+/* The VP9 picture access granularity (whole 64-sample superblocks) and least extent. */
+#define I915_VIDEO_VP9_GRANULARITY	64U
+#define I915_VIDEO_VP9_MIN_EXTENT	8U
+
 /* The codec of a profile, a session or a parameters object. */
 #define I915_VIDEO_CODEC_H264		1U
 #define I915_VIDEO_CODEC_H265		2U
 #define I915_VIDEO_CODEC_H264_ENCODE	3U
+#define I915_VIDEO_CODEC_VP9		4U
 
 /* The H.264 encode std header name and version: VK_STD_vulkan_video_codec_h264_encode 1.0.0. */
 #define I915_VIDEO_ENCODE_STD_NAME	"VK_STD_vulkan_video_codec_h264_encode"
@@ -194,6 +207,9 @@
 #define I915_VIDEO_TYPE_H265_PROFILE		1000187003U
 #define I915_VIDEO_TYPE_H265_PICTURE		1000187004U
 #define I915_VIDEO_TYPE_H265_DPB_SLOT		1000187005U
+#define I915_VIDEO_TYPE_VP9_CAPABILITIES	1000514001U
+#define I915_VIDEO_TYPE_VP9_PICTURE		1000514002U
+#define I915_VIDEO_TYPE_VP9_PROFILE		1000514003U
 #define I915_VIDEO_TYPE_H264_ENCODE_CAPABILITIES	1000038000U
 #define I915_VIDEO_TYPE_H264_ENCODE_PARAMETERS_CREATE	1000038001U
 #define I915_VIDEO_TYPE_H264_ENCODE_PARAMETERS_ADD	1000038002U
@@ -222,6 +238,7 @@
 /* The flag and enumerant values of the video API the executor answers with or checks. */
 #define I915_VIDEO_OP_DECODE_H264		0x1U
 #define I915_VIDEO_OP_DECODE_H265		0x2U
+#define I915_VIDEO_OP_DECODE_VP9		0x8U
 #define I915_VIDEO_OP_ENCODE_H264		0x10000U
 #define I915_VIDEO_CHROMA_420			0x2U
 #define I915_VIDEO_DEPTH_8			0x1U
@@ -247,6 +264,44 @@
 #define I915_VIDEO_ERROR_FORMAT			(-1000023003)
 #define I915_VIDEO_ERROR_CODEC			(-1000023004)
 #define I915_VIDEO_ERROR_STD_VERSION		(-1000023005)
+
+/*
+ * What the capabilities of a codec report and what a session of it is held
+ * to.  The entries are constant.
+ */
+struct i915_video_codec {
+	/* The picture access granularity and the least coded extent, both ways. */
+	uint32_t granularity;
+	uint32_t min_extent;
+
+	/* The most DPB slots and active references of a session. */
+	uint32_t max_dpb_slots;
+	uint32_t max_references;
+
+	/* The codec's standard header: its name (and the bytes of it) and version. */
+	const char *std_name;
+	size_t std_name_bytes;
+	uint32_t std_version;
+};
+
+static const struct i915_video_codec i915_video_codecs[] = {
+	[I915_VIDEO_CODEC_H264] = {
+		I915_VIDEO_MB, I915_VIDEO_MB, I915_VIDEO_MAX_DPB_SLOTS, I915_VIDEO_MAX_REFERENCES,
+		I915_VIDEO_STD_NAME, sizeof(I915_VIDEO_STD_NAME), I915_VIDEO_STD_VERSION,
+	},
+	[I915_VIDEO_CODEC_H265] = {
+		I915_VIDEO_H265_GRANULARITY, I915_VIDEO_MB, I915_VIDEO_MAX_DPB_SLOTS, I915_VIDEO_MAX_REFERENCES,
+		I915_VIDEO_H265_STD_NAME, sizeof(I915_VIDEO_H265_STD_NAME), I915_VIDEO_H265_STD_VERSION,
+	},
+	[I915_VIDEO_CODEC_H264_ENCODE] = {
+		I915_VIDEO_MB, I915_VIDEO_MB, I915_VIDEO_MAX_DPB_SLOTS, I915_VIDEO_MAX_REFERENCES,
+		I915_VIDEO_ENCODE_STD_NAME, sizeof(I915_VIDEO_ENCODE_STD_NAME), I915_VIDEO_ENCODE_STD_VERSION,
+	},
+	[I915_VIDEO_CODEC_VP9] = {
+		I915_VIDEO_VP9_GRANULARITY, I915_VIDEO_VP9_MIN_EXTENT, DRV_GPU_VP9_SLOTS, DRV_GPU_VP9_REFERENCES,
+		I915_VIDEO_VP9_STD_NAME, sizeof(I915_VIDEO_VP9_STD_NAME), I915_VIDEO_VP9_STD_VERSION,
+	},
+};
 
 /*
  * One VkVideoSessionParametersKHR: the H.264 parameter sets of one session.
@@ -302,6 +357,24 @@ struct i915_video_bind {
 };
 
 /*
+ * A VP9 session's state and scratch (too large for the stack).
+ *
+ * Made with the session and freed with it.
+ */
+struct i915_video_vp9 {
+	/* What the session keeps from one picture to the next. */
+	struct drv_gpu_vp9_hcp state;
+
+	/* The decode being written, resolved. */
+	struct i915_video_hcp_vp9_decode decode;
+
+	/* The CPU's view of the frame contexts and the segment map (and its bytes), for the decode being written. */
+	uint8_t *contexts;
+	uint8_t *map;
+	size_t map_bytes;
+};
+
+/*
  * One VkVideoSessionKHR.
  *
  * It is published from its creation to its destruction or its session's
@@ -343,6 +416,9 @@ struct i915_video_session {
 	/* An H.265 session's scratch: the slice segments read and the decode resolved (too large for the stack). */
 	struct i915_video_h265_slice *h265_slices;
 	struct i915_video_hcp_decode *hcp;
+
+	/* A VP9 session's state and scratch. */
+	struct i915_video_vp9 *vp9;
 
 	/* Encode session feedback buffer (stores MFC_BITSTREAM_BYTECOUNT_FRAME). */
 	struct i915_gem_object *feedback_obj;
@@ -412,6 +488,10 @@ struct i915_video_command {
 	/* A decode's H.265 picture (its slice offsets are slices[] above). */
 	int has_h265_picture;
 	struct i915_video_h265_picture h265_picture;
+
+	/* A decode's VP9 picture, as the wire carries it. */
+	int has_vp9_picture;
+	struct drv_gpu_vp9_picture vp9_picture;
 
 	/* An encode's H.264 picture and slice parameters. */
 	int has_encode_picture;
@@ -486,6 +566,11 @@ struct i915_video_chain {
 	/* An H.265 picture record. */
 	int has_h265_picture;
 	struct i915_video_h265_picture h265_picture;
+
+	/* A VP9 profile record (profile_idc is its profile) and a VP9 picture record. */
+	int has_vp9_profile;
+	int has_vp9_picture;
+	struct drv_gpu_vp9_picture vp9_picture;
 
 	/* H.264 encode chain fields. */
 	int has_h264_encode_profile;
@@ -800,6 +885,10 @@ drv_i915_video_record(
 		/* Or the H.265 picture: its flags carry IsReference as their own bit. */
 		command->has_h265_picture = chain.has_h265_picture;
 		command->h265_picture = chain.h265_picture;
+
+		/* Or the VP9 picture, checked when the decode runs. */
+		command->has_vp9_picture = chain.has_vp9_picture;
+		command->vp9_picture = chain.vp9_picture;
 		break;
 	}
 
@@ -987,8 +1076,8 @@ i915_video_reply_capabilities(
 	uint32_t count,
 	uint32_t codec)
 {
+	const struct i915_video_codec *limits;
 	char name[VK_MAX_EXTENSION_NAME_SIZE];
-	uint32_t granularity;
 
 	/* The record's type, then the link to the rest of the shape. */
 	drv_i915_wire_reply_u32(reply, types[0]);
@@ -1002,40 +1091,26 @@ i915_video_reply_capabilities(
 	/* The record's fields. */
 	switch (types[0]) {
 	case I915_VIDEO_TYPE_CAPABILITIES:
-		/* The general limits: whole macroblocks of H.264, whole CTBs of H.265. */
-		granularity = I915_VIDEO_MB;
-		if (codec == I915_VIDEO_CODEC_H265)
-			granularity = I915_VIDEO_H265_GRANULARITY;
+		/* The general limits: whole macroblocks of H.264, whole CTBs of H.265, whole superblocks of VP9. */
+		limits = &i915_video_codecs[codec];
 		drv_i915_wire_reply_u32(reply, I915_VIDEO_SEPARATE_REFERENCE_IMAGES);
 		drv_i915_wire_reply_u64(reply, 32U);
 		drv_i915_wire_reply_u64(reply, 1U);
-		drv_i915_wire_reply_u32(reply, granularity);
-		drv_i915_wire_reply_u32(reply, granularity);
-		drv_i915_wire_reply_u32(reply, I915_VIDEO_MB);
-		drv_i915_wire_reply_u32(reply, I915_VIDEO_MB);
+		drv_i915_wire_reply_u32(reply, limits->granularity);
+		drv_i915_wire_reply_u32(reply, limits->granularity);
+		drv_i915_wire_reply_u32(reply, limits->min_extent);
+		drv_i915_wire_reply_u32(reply, limits->min_extent);
 		drv_i915_wire_reply_u32(reply, I915_VIDEO_MAX_EXTENT);
 		drv_i915_wire_reply_u32(reply, I915_VIDEO_MAX_EXTENT);
-		drv_i915_wire_reply_u32(reply, I915_VIDEO_MAX_DPB_SLOTS);
-		drv_i915_wire_reply_u32(reply, I915_VIDEO_MAX_REFERENCES);
+		drv_i915_wire_reply_u32(reply, limits->max_dpb_slots);
+		drv_i915_wire_reply_u32(reply, limits->max_references);
 
 		/* The codec's header name, padded to its array, and version. */
 		kern_memset(name, 0, sizeof(name));
-		if (codec == I915_VIDEO_CODEC_H265) {
-			kern_memcpy(name, I915_VIDEO_H265_STD_NAME, sizeof(I915_VIDEO_H265_STD_NAME));
-		} else if (codec == I915_VIDEO_CODEC_H264_ENCODE) {
-			kern_memcpy(name, I915_VIDEO_ENCODE_STD_NAME, sizeof(I915_VIDEO_ENCODE_STD_NAME));
-		} else {
-			kern_memcpy(name, I915_VIDEO_STD_NAME, sizeof(I915_VIDEO_STD_NAME));
-		}
+		kern_memcpy(name, limits->std_name, limits->std_name_bytes);
 		drv_i915_wire_reply_u64(reply, VK_MAX_EXTENSION_NAME_SIZE);
 		drv_i915_wire_reply_bytes(reply, name, sizeof(name));
-		if (codec == I915_VIDEO_CODEC_H265) {
-			drv_i915_wire_reply_u32(reply, I915_VIDEO_H265_STD_VERSION);
-		} else if (codec == I915_VIDEO_CODEC_H264_ENCODE) {
-			drv_i915_wire_reply_u32(reply, I915_VIDEO_ENCODE_STD_VERSION);
-		} else {
-			drv_i915_wire_reply_u32(reply, I915_VIDEO_STD_VERSION);
-		}
+		drv_i915_wire_reply_u32(reply, limits->std_version);
 		break;
 	case I915_VIDEO_TYPE_DECODE_CAPABILITIES:
 		/* The output picture is the reference picture. */
@@ -1050,6 +1125,10 @@ i915_video_reply_capabilities(
 	case I915_VIDEO_TYPE_H265_CAPABILITIES:
 		/* Level 5.1. */
 		drv_i915_wire_reply_u32(reply, I915_VIDEO_H265_LEVEL_5_1);
+		break;
+	case I915_VIDEO_TYPE_VP9_CAPABILITIES:
+		/* Level 5.1. */
+		drv_i915_wire_reply_u32(reply, I915_VIDEO_VP9_LEVEL_5_1);
 		break;
 	case I915_VIDEO_TYPE_ENCODE_CAPABILITIES:
 		/* VDEnc CQP initial mode: rateControlModes = DEFAULT | DISABLED (1), maxQualityLevels = 1, 16x16 granularity, offset+bytes feedback. */
@@ -1215,6 +1294,7 @@ i915_video_session_create(
 	struct i915_wire_reader *reader,
 	struct i915_wire_writer *reply)
 {
+	const struct i915_video_codec *limits;
 	struct i915_video_session *video;
 	struct i915_video_chain chain;
 	struct i915_device *device;
@@ -1279,12 +1359,8 @@ i915_video_session_create(
 
 	/* Checks the session against what the codec takes; the first reason is the result. */
 	result = profile;
-	if (codec == I915_VIDEO_CODEC_H265)
-		different = kern_strcmp(name, I915_VIDEO_H265_STD_NAME);
-	else if (codec == I915_VIDEO_CODEC_H264_ENCODE)
-		different = kern_strcmp(name, I915_VIDEO_ENCODE_STD_NAME);
-	else
-		different = kern_strcmp(name, I915_VIDEO_STD_NAME);
+	limits = &i915_video_codecs[codec];
+	different = kern_strcmp(name, limits->std_name);
 	if (result != 0) {
 		/* The profile's own reason. */
 	} else if (family != 1U) {
@@ -1296,9 +1372,9 @@ i915_video_session_create(
 		result = I915_VIDEO_ERROR_FORMAT;
 	} else if (width == 0U || height == 0U || width > I915_VIDEO_MAX_EXTENT || height > I915_VIDEO_MAX_EXTENT) {
 		result = VK_ERROR_INITIALIZATION_FAILED;
-	} else if (slots > I915_VIDEO_MAX_DPB_SLOTS || references > I915_VIDEO_MAX_REFERENCES) {
+	} else if (slots > limits->max_dpb_slots || references > limits->max_references) {
 		result = VK_ERROR_INITIALIZATION_FAILED;
-	} else if (different != 0 || version > I915_VIDEO_STD_VERSION) {
+	} else if (different != 0 || version > limits->std_version) {
 		result = I915_VIDEO_ERROR_STD_VERSION;
 	}
 
@@ -1334,6 +1410,12 @@ i915_video_session_create(
 		video->row_stores = I915_VIDEO_HCP_LINE_BUFFERS;
 	video->bind_count = video->row_stores + slots + 1U;
 
+	/* A VP9 session's bindings are the decoder's own list (vp9-hcp.h), not one for each slot. */
+	if (codec == I915_VIDEO_CODEC_VP9) {
+		video->row_stores = DRV_GPU_VP9_HCP_BINDINGS;
+		video->bind_count = DRV_GPU_VP9_HCP_BINDINGS;
+	}
+
 	/* An H.265 session's scratch: the slice segments and the resolved decode. */
 	if (codec == I915_VIDEO_CODEC_H265) {
 		video->h265_slices = kern_calloc(I915_VIDEO_MAX_SLICES, sizeof(*video->h265_slices));
@@ -1344,6 +1426,18 @@ i915_video_session_create(
 			drv_i915_wire_reply_u32(reply, (uint32_t)VK_ERROR_OUT_OF_HOST_MEMORY);
 			return 0;
 		}
+	}
+
+	/* A VP9 session's state, before its first picture, and its scratch. */
+	if (codec == I915_VIDEO_CODEC_VP9) {
+		video->vp9 = kern_calloc(1U, sizeof(*video->vp9));
+		if (video->vp9 == NULL) {
+			i915_video_scratch_free(video);
+			kern_free(video);
+			drv_i915_wire_reply_u32(reply, (uint32_t)VK_ERROR_OUT_OF_HOST_MEMORY);
+			return 0;
+		}
+		drv_gpu_vp9_hcp_reset(&video->vp9->state);
 	}
 
 	/*
@@ -1474,7 +1568,8 @@ i915_video_requirements(
  * of 128 bytes a macroblock for each slot and for a picture without one,
  * each rounded up to 4 KiB.  An H.265 session's: the decoder's nine line
  * buffers, then a motion vector buffer for each slot and the spare one
- * (vk-video-hcp.c).
+ * (vk-video-hcp.c).  A VP9 session's: the decoder's twelve buffers
+ * (vp9-hcp.c).
  */
 static void
 i915_video_session_sizes(
@@ -1491,6 +1586,12 @@ i915_video_session_sizes(
 			*size = drv_i915_video_hcp_line_bytes(index, video->width, video->height);
 		else
 			*size = drv_i915_video_hcp_motion_bytes(video->width, video->height);
+		return;
+	}
+
+	/* A VP9 session: the decoder's own buffers, whole pages already. */
+	if (video->codec == I915_VIDEO_CODEC_VP9) {
+		*size = drv_gpu_vp9_hcp_bytes(index, video->width, video->height);
 		return;
 	}
 
@@ -1674,6 +1775,9 @@ i915_video_parameters_create(
 		   (!chain.has_h264_create || chain.add_error != 0)) {
 		result = VK_ERROR_INITIALIZATION_FAILED;
 	} else if (video->codec == I915_VIDEO_CODEC_H265 && (!chain.has_h265_create || chain.add_error != 0)) {
+		result = VK_ERROR_INITIALIZATION_FAILED;
+	} else if (video->codec == I915_VIDEO_CODEC_VP9) {
+		/* VP9 has no parameter sets, so its sessions have no parameters object. */
 		result = VK_ERROR_INITIALIZATION_FAILED;
 	} else if (template_identity != 0U && (source == NULL || source->session != session_identity)) {
 		result = VK_ERROR_INITIALIZATION_FAILED;
@@ -1870,9 +1974,23 @@ i915_video_read_fields(
 	uint32_t value;
 	uint32_t codec;
 	int32_t result;
+	int error;
 
 	/* Reads each chained type the library writes; any other fails the stream. */
 	switch (type) {
+	case I915_VIDEO_TYPE_VP9_PROFILE:
+		/* The VP9 profile. */
+		chain->has_vp9_profile = 1;
+		chain->profile_idc = drv_i915_wire_read_u32(reader);
+		break;
+	case I915_VIDEO_TYPE_VP9_PICTURE:
+		/* The picture, read by the part every driver shares; a wire it cannot read fails the stream. */
+		error = drv_gpu_vp9_picture_read(reader, &chain->vp9_picture);
+		if (error != 0)
+			reader->error = 1;
+		else
+			chain->has_vp9_picture = 1;
+		break;
 	case I915_VIDEO_TYPE_H265_PROFILE:
 		/* The H.265 profile. */
 		chain->has_h265_profile = 1;
@@ -2234,6 +2352,8 @@ i915_video_read_profile(
 		*codec = I915_VIDEO_CODEC_H265;
 	else if (operation == I915_VIDEO_OP_ENCODE_H264)
 		*codec = I915_VIDEO_CODEC_H264_ENCODE;
+	else if (operation == I915_VIDEO_OP_DECODE_VP9)
+		*codec = I915_VIDEO_CODEC_VP9;
 
 	/* Succeeded: reports the profile's result. */
 	return result;
@@ -2248,9 +2368,10 @@ i915_video_profile_result(
 	uint32_t chroma_depth,
 	const struct i915_video_chain *chain)
 {
-	/* H.264/H.265 decode and H.264 encode are the operations. */
+	/* H.264/H.265/VP9 decode and H.264 encode are the operations. */
 	if (operation != I915_VIDEO_OP_DECODE_H264 &&
 	    operation != I915_VIDEO_OP_DECODE_H265 &&
+	    operation != I915_VIDEO_OP_DECODE_VP9 &&
 	    operation != I915_VIDEO_OP_ENCODE_H264)
 		return I915_VIDEO_ERROR_OPERATION;
 
@@ -2261,6 +2382,13 @@ i915_video_profile_result(
 	/* The H.265 record must be there and name Main. */
 	if (operation == I915_VIDEO_OP_DECODE_H265) {
 		if (!chain->has_h265_profile || chain->profile_idc != I915_VIDEO_H265_PROFILE_MAIN)
+			return I915_VIDEO_ERROR_CODEC;
+		return 0;
+	}
+
+	/* The VP9 record must be there and name profile 0. */
+	if (operation == I915_VIDEO_OP_DECODE_VP9) {
+		if (!chain->has_vp9_profile || chain->profile_idc != I915_VIDEO_VP9_PROFILE_0)
 			return I915_VIDEO_ERROR_CODEC;
 		return 0;
 	}
@@ -3144,6 +3272,10 @@ i915_video_scratch_free(
 	video->h265_slices = NULL;
 	kern_free(video->hcp);
 	video->hcp = NULL;
+
+	/* The VP9 state and scratch. */
+	kern_free(video->vp9);
+	video->vp9 = NULL;
 }
 
 /* Finds the simulated state of a session in a submission's table, adding it the first time. */
@@ -3986,7 +4118,10 @@ i915_video_view_image(
 	return found->image;
 }
 
-/* Reports whether a decode's picture is a reference picture (H.264's or H.265's flag). */
+/*
+ * Reports whether a decode's picture is a reference picture: H.264's or
+ * H.265's flag, or a VP9 picture that refreshes some reference name.
+ */
 static int
 i915_video_is_reference(
 	const struct i915_video_command *command)
@@ -3998,6 +4133,8 @@ i915_video_is_reference(
 		return (command->picture_flags & I915_VIDEO_PICTURE_IS_REFERENCE) != 0U;
 	if (command->has_encode_picture)
 		return (command->picture_flags & 2U) != 0U;
+	if (command->has_vp9_picture)
+		return command->vp9_picture.refresh != 0U;
 
 	/* No picture information: not a reference. */
 	return 0;
