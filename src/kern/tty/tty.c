@@ -928,11 +928,14 @@ tty_console_input_event(
 		return;
 	}
 
-	/* Maps the key to a byte, applying the control modifier. */
+	/*
+	 * Maps the key to a byte, applying the control modifier.  Backspace
+	 * is DEL, the terminal's erase character; with control it is BS.
+	 */
 	if (key == INPUT_KEY_ENTER)
 		byte = '\n';
 	else if (key == INPUT_KEY_BACKSPACE)
-		byte = 8;
+		byte = (event & INPUT_KEY_CTRL) != 0 ? 8 : 127;
 	else if (key == INPUT_KEY_TAB)
 		byte = '\t';
 	else if (key > 0xffU)
@@ -4171,7 +4174,7 @@ tty_default_termios(
 	    ISIG;
 	termios->c_cc[VINTR] = 3;
 	termios->c_cc[VQUIT] = 28;
-	termios->c_cc[VERASE] = 8;
+	termios->c_cc[VERASE] = 127;
 	termios->c_cc[VKILL] = 21;
 	termios->c_cc[VEOF] = 4;
 	termios->c_cc[VSTART] = 17;
@@ -6880,8 +6883,7 @@ tty_input_unthrottle(
  * Gives the console's terminals the serial line they are shown on.
  *
  * The line's present settings are read once so that the terminals report
- * them, and a terminal whose erase character is still the default takes
- * DEL, which is what a serial terminal's Backspace key sends.
+ * them.
  */
 void
 tty_console_set_line(
@@ -6891,7 +6893,6 @@ tty_console_set_line(
 	struct tty_line_settings actual;
 	const struct tty_line_ops *registered;
 	unsigned long irq;
-	unsigned i;
 
 	/* Only one line is ever shown; a second registration is ignored. */
 	registered = tty_line_ops_get(&console_line);
@@ -6922,16 +6923,6 @@ tty_console_set_line(
 	console_line.actual = actual;
 
 	spin_unlock_irqrestore(&console_line.lock, irq);
-
-	/* Makes the terminals' erase character DEL where it is still the default BS. */
-	for (i = 0; i < TTY_VT_COUNT; i++) {
-		irq = spin_lock_irqsave(&console_ttys[i].lock);
-
-		if (console_ttys[i].termios.c_cc[VERASE] == 8)
-			console_ttys[i].termios.c_cc[VERASE] = 127;
-
-		spin_unlock_irqrestore(&console_ttys[i].lock, irq);
-	}
 
 	/* Publishes the operations last, so a reader that sees them sees the pointer above. */
 	__atomic_store_n(&console_line.ops, ops, __ATOMIC_RELEASE);

@@ -53,6 +53,9 @@ Page Down give the sequences
 and
 .BR ESC\ [\ 6\ ~ .
 In canonical mode these keys give nothing.
+Backspace gives the delete byte (127), which is the default erase character of
+.BR tty (4),
+and Ctrl together with Backspace gives a backspace (8).
 .SS Output
 The console draws on the text display of the platform.
 On a board that has a serial line for its console, the bytes written are also
