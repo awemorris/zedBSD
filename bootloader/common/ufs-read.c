@@ -417,12 +417,19 @@ zbl_ufs_inode_information(
 	if (result != ZBL_UFS_OK)
 		return result;
 
-	/* Reads the block unless the cache holds it, forgetting the old one first. */
+	/*
+	 * Reads the block unless the cache holds it, forgetting the old one first.
+	 * The device reads into the work storage, which stands on a page; the
+	 * cache may not, and a device may ask for an aligned buffer.
+	 */
 	if (cache->fragment == 0 || cache->fragment != fragment) {
 		cache->fragment = 0;
-		result = read_fragments(volume, fragment, volume->block_size, cache->block);
+		result = read_fragments(volume, fragment, volume->block_size, volume->work->data);
 		if (result != ZBL_UFS_OK)
 			return result;
+
+		/* Keeps the block for the inodes asked for next. */
+		bytes_copy(cache->block, volume->work->data, volume->block_size);
 		cache->fragment = fragment;
 	}
 

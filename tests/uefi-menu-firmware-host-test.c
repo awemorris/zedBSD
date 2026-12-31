@@ -906,7 +906,6 @@ test_keys(void)
 		{ 0, 0x20, ZBL_MENU_KEY_CHARACTER, ' ' },
 		{ 0, 'a', ZBL_MENU_KEY_CHARACTER, 'a' },
 		{ 0, 0x7e, ZBL_MENU_KEY_CHARACTER, '~' },
-		{ 0, 0x09, ZBL_MENU_KEY_OTHER, 0 },
 		{ 0, 0x1f, ZBL_MENU_KEY_OTHER, 0 },
 		{ 0, 0x80, ZBL_MENU_KEY_OTHER, 0 },
 		{ 0, 0x0141, ZBL_MENU_KEY_OTHER, 0 }
@@ -939,6 +938,26 @@ test_keys(void)
 		check(key.kind == rows[row].kind, what);
 		check(key.character == rows[row].returned, what);
 		check(key.modifiers == 0, what);
+	}
+
+	/* A control character without a meaning of its own is Control with its letter. */
+	{
+		static const struct {
+			uint16_t character;
+			char letter;
+		} controls[] = {
+			{ 0x01, 'a' }, { 0x03, 'c' }, { 0x09, 'i' }, { 0x15, 'u' }, { 0x19, 'y' }, { 0x1a, 'z' }
+		};
+
+		for (row = 0; row < sizeof(controls) / sizeof(controls[0]); row++) {
+			reset_keys();
+			push_key(0, controls[row].character, 0);
+			memset(&key, 0x55, sizeof(key));
+			got = zbl_uefi_menu_keys_read(&keys, &key);
+			snprintf(what, sizeof(what), "control row %zu", row);
+			check(got == 1 && key.kind == ZBL_MENU_KEY_CHARACTER && key.character == controls[row].letter, what);
+			check(key.modifiers == ZBL_BOOT_OVERRIDE_KMSG, what);
+		}
 	}
 
 	/* Shift+a arrives as the character A with the Shift modifier. */

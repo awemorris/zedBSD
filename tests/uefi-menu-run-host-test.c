@@ -69,9 +69,16 @@ __asm__(".pushsection .data\n"
 /* The follow-up tables of the fake firmware. */
 #define FAKE_RECORDS		64U
 #define FAKE_FILES		16U
-#define FAKE_KEYS		64U
+#define FAKE_KEYS		256U
 #define CONSOLE_BYTES		65536U
 #define MANY_FILES		1100U
+
+/* The bytes of the text view's row at the two modes: 66 and 80 columns of 12 by 22 pixels. */
+#define STRIP_BYTES_800		(66U * 12U * 22U * 4U)
+#define STRIP_BYTES_1024	(80U * 12U * 22U * 4U)
+
+/* The keys a wait that does not stall may read before the run is taken to hang. */
+#define EMPTIES_MOST		1000000U
 
 /* Where the low block and the kernel are placed. */
 #define LOW_BASE		0x100000ULL
@@ -123,6 +130,12 @@ struct scripted_key {
 
 	/* Typed only once the loader has emptied the input once. */
 	int later;
+
+	/* Typed only after this many looks at an empty keyboard since the last stall. */
+	unsigned empties;
+
+	/* The disk that stops answering when this key is read; 0 is none. */
+	unsigned breaks;
 };
 
 /* The PARTUUIDs of the two root partitions and their texts, written by hand. */
@@ -199,6 +212,17 @@ static int picture_budget;
 static int pictures_allocated;
 static int bad_frees;
 static int pictures_at_kernel;
+static int storage_budget;
+static int storage_allocated;
+static int strip_budget;
+static unsigned page_calls;
+static unsigned pool_calls;
+static uint64_t page_total;
+static uint64_t pool_total;
+static int forbidden_calls;
+
+/* The screen as it was when the command line's view was last given back. */
+static uint32_t closed_screen[SCREEN_PIXELS];
 
 /* The screen. */
 static uint32_t screen[SCREEN_PIXELS] __attribute__((aligned(4096)));
@@ -216,6 +240,7 @@ static unsigned script_next;
 static int input_emptied;
 static unsigned stall_calls;
 static unsigned stall_limit;
+static unsigned empty_reads;
 static unsigned checked_next;
 
 /* What the run left to look at. */
@@ -335,6 +360,8 @@ fake_allocate_pages(int type, int memory_type, UINTN pages, EFI_PHYSICAL_ADDRESS
 	int flags;
 
 	(void)memory_type;
+	page_calls++;
+	page_total += pages;
 	wanted = 0;
 	flags = MAP_PRIVATE | MAP_ANONYMOUS;
 	if (type == AllocateAddress && refuse_places)
@@ -349,6 +376,12 @@ fake_allocate_pages(int type, int memory_type, UINTN pages, EFI_PHYSICAL_ADDRESS
 			return EFI_OUT_OF_RESOURCES;
 		wanted = (void *)(uintptr_t)LOW_BASE;
 		flags |= MAP_FIXED_NOREPLACE;
+	}
+	if (pages == MENU_STORAGE_PAGES) {
+		if (storage_budget <= 0)
+			return EFI_OUT_OF_RESOURCES;
+		storage_budget--;
+		storage_allocated++;
 	}
 	if (pages == PICTURE_PAGES) {
 		if (picture_budget <= 0)
@@ -389,6 +422,13 @@ fake_allocate_pool(int memory_type, UINTN amount, void **pool)
 	void *storage;
 
 	(void)memory_type;
+	pool_calls++;
+	pool_total += amount;
+	if (amount == STRIP_BYTES_800 || amount == STRIP_BYTES_1024) {
+		if (strip_budget <= 0)
+			return EFI_OUT_OF_RESOURCES;
+		strip_budget--;
+	}
 	storage = malloc(amount);
 	if (storage == 0)
 		return EFI_OUT_OF_RESOURCES;
@@ -404,6 +444,12 @@ static EFI_STATUS EFIAPI
 fake_free_pool(void *pool)
 {
 	unsigned index;
+	int console;
+
+	/* The command line's view is the pool given back while the menu's pictures are held. */
+	console = zbl_menu_console(&boot_menu);
+	if (console && pictures_held() > 0)
+		memcpy(closed_screen, screen, sizeof(screen));
 
 	for (index = 0; index < FAKE_RECORDS; index++) {
 		if (!pool_records[index].used || pool_records[index].address != pool)
@@ -454,6 +500,23 @@ fake_exit_boot_services(EFI_HANDLE image, UINTN map_key)
 	boot_seed = words[1] >> 24;
 	pictures_at_exit = pictures_held();
 	siglongjmp(stopped, RUN_BOOTED);
+}
+
+/* What the loader never does: write a block, set a file's information or reset a device. */
+static EFI_STATUS EFIAPI
+fake_forbidden(void)
+{
+	forbidden_calls++;
+	return EFI_DEVICE_ERROR;
+}
+
+static EFI_STATUS EFIAPI
+fake_input_reset(EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL *self, BOOLEAN verify)
+{
+	(void)self;
+	(void)verify;
+	forbidden_calls++;
+	return EFI_DEVICE_ERROR;
 }
 
 /* Disks. */
@@ -523,6 +586,8 @@ set_disk(unsigned index, uint8_t *image, uint64_t bytes, unsigned disk, unsigned
 	slot->media.LastBlock = (index == DISK_ESP ? ESP_SECTORS : bytes / 512U) - 1U;
 	slot->block.Media = &slot->media;
 	slot->block.ReadBlocks = fake_read_blocks;
+	slot->block.WriteBlocks = (void *)fake_forbidden;
+	slot->block.Reset = (void *)fake_forbidden;
 	make_device_path(slot->path, disk, partition, signature, gpt);
 }
 
@@ -722,6 +787,7 @@ make_file(struct fake_entry *entry)
 	file->protocol.Flush = fake_flush;
 	file->protocol.SetPosition = fake_set_position;
 	file->protocol.GetInfo = fake_get_info;
+	file->protocol.SetInfo = (void *)fake_forbidden;
 	file->entry = entry;
 	open_files++;
 	return file;
@@ -889,7 +955,38 @@ key(unsigned at, CHAR16 character, uint16_t scan)
 	script[script_count].character = character;
 	script[script_count].scan = scan;
 	script[script_count].later = 0;
+	script[script_count].empties = 0;
+	script[script_count].breaks = 0;
 	script_count++;
+}
+
+/* A key typed while the loader runs without stalling. */
+static void
+key_busy(unsigned at, CHAR16 character, uint16_t scan)
+{
+	key(at, character, scan);
+	script[script_count - 1U].empties = 3;
+}
+
+/* Types a text, a key at each stall from the given one; returns the stall after the last. */
+static unsigned
+type_keys(unsigned at, const char *text)
+{
+	while (*text != '\0') {
+		key(at, (CHAR16)*text, 0);
+		at++;
+		text++;
+	}
+	return at;
+}
+
+/* Types a text and Return; returns a stall well after. */
+static unsigned
+type_line(unsigned at, const char *text)
+{
+	at = type_keys(at, text);
+	key(at, '\r', 0);
+	return at + 10U;
 }
 
 /* A key typed after the loader's first look at the keyboard. */
@@ -914,13 +1011,18 @@ fake_read_key_ex(EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL *self, EFI_KEY_DATA *data)
 	if (stall_calls < modifiers_until)
 		data->KeyState.KeyShiftState |= modifiers_held;
 	if (script_next < script_count && script[script_next].at <= stall_calls &&
-	    (!script[script_next].later || input_emptied)) {
+	    (!script[script_next].later || input_emptied) && empty_reads >= script[script_next].empties) {
+		if (script[script_next].breaks != 0U)
+			disks[script[script_next].breaks].broken = 1;
 		data->Key.ScanCode = script[script_next].scan;
 		data->Key.UnicodeChar = script[script_next].character;
 		script_next++;
 		return EFI_SUCCESS;
 	}
 	input_emptied = 1;
+	empty_reads++;
+	if (empty_reads > EMPTIES_MOST)
+		siglongjmp(stopped, RUN_GAVE_UP);
 	return EFI_NOT_READY;
 }
 
@@ -932,7 +1034,100 @@ fake_set_state(EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL *self, uint8_t *toggle)
 	return EFI_SUCCESS;
 }
 
-/* A turn of a wait: while the menu is up, the screen must be its picture. */
+/* Draws one row of the text grid of the current mode, as the loader's view does. */
+static void
+grid_row_draw(uint32_t *picture, const struct zbl_text_layout *layout, const char *text, size_t length, int cursor, int mark)
+{
+	struct zbl_canvas canvas;
+	unsigned width;
+
+	width = layout->columns * ZBL_GALLANT_WIDTH;
+	zbl_canvas_init(&canvas, picture, width, ZBL_GALLANT_HEIGHT, width);
+	zbl_text_row_draw(&canvas, layout, text, length, cursor, mark);
+}
+
+/* Reports whether a row of a picture of the screen shows exactly the text, with the cursor and the mark told. */
+static int
+row_at(const uint32_t *pixels, unsigned row, const char *text, int cursor, int mark)
+{
+	static uint32_t picture[ZBL_TEXT_COLUMNS * ZBL_GALLANT_WIDTH * ZBL_GALLANT_HEIGHT];
+	struct zbl_text_layout layout;
+	unsigned width;
+	unsigned y;
+	size_t at;
+
+	zbl_text_layout_make(&layout, mode_info.HorizontalResolution, mode_info.VerticalResolution);
+	width = layout.columns * ZBL_GALLANT_WIDTH;
+	grid_row_draw(picture, &layout, text, strlen(text), cursor, mark);
+	for (y = 0; y < ZBL_GALLANT_HEIGHT; y++) {
+		at = ((size_t)layout.top + row * ZBL_GALLANT_HEIGHT + y) * mode_info.HorizontalResolution + (size_t)layout.left;
+		if (memcmp(pixels + at, picture + (size_t)y * width, width * 4U) != 0)
+			return 0;
+	}
+	return 1;
+}
+
+/* Reports whether any row of a picture of the screen starts with the text. */
+static int
+screen_has(const uint32_t *pixels, const char *text)
+{
+	static uint32_t picture[ZBL_TEXT_COLUMNS * ZBL_GALLANT_WIDTH * ZBL_GALLANT_HEIGHT];
+	struct zbl_text_layout layout;
+	unsigned width;
+	unsigned row;
+	unsigned y;
+	size_t at;
+	int same;
+
+	zbl_text_layout_make(&layout, mode_info.HorizontalResolution, mode_info.VerticalResolution);
+	width = layout.columns * ZBL_GALLANT_WIDTH;
+	grid_row_draw(picture, &layout, text, strlen(text), ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK);
+	for (row = 0; row < layout.rows; row++) {
+		same = 1;
+		for (y = 0; y < ZBL_GALLANT_HEIGHT && same; y++) {
+			at = ((size_t)layout.top + row * ZBL_GALLANT_HEIGHT + y) * mode_info.HorizontalResolution + (size_t)layout.left;
+			same = memcmp(pixels + at, picture + (size_t)y * width, strlen(text) * ZBL_GALLANT_WIDTH * 4U) == 0;
+		}
+		if (same)
+			return 1;
+	}
+	return 0;
+}
+
+/* Reports whether the screen shows the command line's rows as the menu has them, on white. */
+static int
+console_matches(void)
+{
+	static uint32_t picture[ZBL_TEXT_COLUMNS * ZBL_GALLANT_WIDTH * ZBL_GALLANT_HEIGHT];
+	struct zbl_text_layout layout;
+	struct zbl_ok_view view;
+	unsigned width;
+	unsigned row;
+	unsigned y;
+	size_t pixels;
+	size_t at;
+	int mark;
+
+	zbl_text_layout_make(&layout, mode_info.HorizontalResolution, mode_info.VerticalResolution);
+	width = layout.columns * ZBL_GALLANT_WIDTH;
+	pixels = (size_t)mode_info.HorizontalResolution * mode_info.VerticalResolution;
+	for (at = 0; at < pixels; at++)
+		expected_screen[at] = 0x00ffffffU;
+	for (row = 0; row < layout.rows; row++) {
+		zbl_menu_console_row(&boot_menu, row, &view);
+		mark = view.mark;
+		if (mark == ZBL_OK_NO_MARK)
+			mark = ZBL_TEXT_NO_MARK;
+		grid_row_draw(picture, &layout, view.text, view.length, view.cursor, mark);
+		for (y = 0; y < ZBL_GALLANT_HEIGHT; y++) {
+			at = ((size_t)layout.top + row * ZBL_GALLANT_HEIGHT + y) * mode_info.HorizontalResolution + (size_t)layout.left;
+			memcpy(expected_screen + at, picture + (size_t)y * width, width * 4U);
+		}
+	}
+	return memcmp(expected_screen, screen, pixels * 4U) == 0;
+}
+
+/* A turn of a wait: while the menu is up, the screen must be its picture or its rows. */
 static EFI_STATUS EFIAPI
 fake_stall(UINTN microseconds)
 {
@@ -940,8 +1135,17 @@ fake_stall(UINTN microseconds)
 
 	(void)microseconds;
 	stall_calls++;
+	empty_reads = 0;
 	if (pictures_held() > 0 && root_partition.mounted)
 		root_left_open = 1;
+	if (pictures_held() > 0 && zbl_menu_console(&boot_menu)) {
+		if (script_next != checked_next) {
+			checked_next = script_next;
+			screen_checks++;
+			if (!console_matches())
+				screen_mismatches++;
+		}
+	} else
 	/* A countdown is redrawn only now and then, so it is not compared. */
 	if (pictures_held() > 0 && boot_menu.machine != 0 && boot_menu.seconds == 0U && mode_info.HorizontalResolution == SCREEN_WIDTH) {
 		if (script_next != checked_next) {
@@ -1153,6 +1357,15 @@ fake_reset_system(int type, EFI_STATUS status, UINTN size, void *data)
 		siglongjmp(stopped, RUN_RESET);
 	}
 
+	/* The command line shows its words as rows; nothing draws after this call. */
+	if (zbl_menu_console(&boot_menu)) {
+		reset_words[0] = '\0';
+		reset_words_shown = console_matches();
+		if (reset_returns)
+			return;
+		siglongjmp(stopped, RUN_RESET);
+	}
+
 	/* The words must be on the screen already: nothing draws after this call. */
 	(void)snprintf(reset_words, sizeof(reset_words), "%s", boot_menu.refused ? boot_menu.refusal : "");
 	memset(expected_screen, 0, sizeof(expected_screen));
@@ -1197,8 +1410,9 @@ fault(int signal_number, siginfo_t *information, void *context)
 
 /* The worlds. */
 
+/* Forgets the loader's pages, as a restart of the machine does. */
 static void
-world_reset(void)
+pages_forget(void)
 {
 	unsigned index;
 
@@ -1207,6 +1421,17 @@ world_reset(void)
 			(void)munmap(page_records[index].address, page_records[index].amount * PAGE_SIZE);
 			page_records[index].used = 0;
 		}
+	}
+	menu_storage = 0;
+}
+
+static void
+world_reset(void)
+{
+	unsigned index;
+
+	pages_forget();
+	for (index = 0; index < FAKE_RECORDS; index++) {
 		if (pool_records[index].used) {
 			free(pool_records[index].address);
 			pool_records[index].used = 0;
@@ -1253,6 +1478,10 @@ world_reset(void)
 	picture_budget = 1000;
 	pictures_allocated = 0;
 	pictures_at_kernel = 0;
+	storage_budget = 1000;
+	storage_allocated = 0;
+	strip_budget = 1000;
+	forbidden_calls = 0;
 	pictures_at_exit = -1;
 	bad_frees = 0;
 	directory_fails = 0;
@@ -1279,6 +1508,12 @@ run(unsigned limit)
 	int code;
 
 	stall_calls = 0;
+	empty_reads = 0;
+	page_calls = 0;
+	pool_calls = 0;
+	page_total = 0;
+	pool_total = 0;
+	memset(closed_screen, 0, sizeof(closed_screen));
 	controller_connects = 0;
 	stall_limit = limit;
 	script_next = 0;
@@ -1306,6 +1541,7 @@ check_clean(void)
 	check(next_writes == 0, "BootNext was not written");
 	check(bad_frees == 0, "nothing was freed twice");
 	check(screen_mismatches == 0, "the screen is the menu's picture");
+	check(forbidden_calls == 0, "no block, file or device was written or reset");
 	check(!root_left_open, "the root partition was closed while the menu was up");
 }
 
@@ -1346,16 +1582,7 @@ check_same_as_file(void)
 
 	script_count = 0;
 	set_text("zedbsd.cfg", text);
-	{
-		unsigned index;
-
-		for (index = 0; index < FAKE_RECORDS; index++) {
-			if (page_records[index].used) {
-				(void)munmap(page_records[index].address, page_records[index].amount * PAGE_SIZE);
-				page_records[index].used = 0;
-			}
-		}
-	}
+	pages_forget();
 	memset(&root_partition, 0, sizeof(root_partition));
 	run(5000);
 	check(ran == RUN_BOOTED, "the same text boots from a file");
@@ -2149,10 +2376,11 @@ test_partitions(void)
 	static uint8_t junk[1024 * 1024];
 	static uint8_t signatures[FAKE_DISKS][16];
 	unsigned index;
+	static struct zbl_boot_list own_list;
 	struct zbl_boot_list *list;
 	int whole;
 
-	list = &boot_menu_list;
+	list = &own_list;
 
 	case_name = "no partition";
 	world_reset();
@@ -2264,7 +2492,7 @@ test_list(void)
 	set_disk(3, image_no_boot, image_no_boot_bytes, 0, 4, uuid_esp, 1);
 	open_kernel_list();
 	check(boot_menu.listed && !boot_menu.incomplete, "the list is whole");
-	check(boot_menu_list.count == 7U, "three of the partitions and four of the volume");
+	check(menu_storage->list.count == 7U, "three of the partitions and four of the volume");
 	check_clean();
 
 	case_name = "an unreadable EFI volume";
@@ -2272,7 +2500,7 @@ test_list(void)
 	directory_fails = 1;
 	open_kernel_list();
 	check(boot_menu.listed && boot_menu.incomplete, "the list is not whole");
-	check(boot_menu_list.count == 3U, "the partitions' kernels are listed");
+	check(menu_storage->list.count == 3U, "the partitions' kernels are listed");
 	check_clean();
 
 	case_name = "too many files";
@@ -2326,6 +2554,21 @@ records_held(const struct fake_record *records)
 	return held;
 }
 
+/* The rows of text views that are still held. */
+static int
+strips_held(void)
+{
+	unsigned index;
+	int held;
+
+	held = 0;
+	for (index = 0; index < FAKE_RECORDS; index++) {
+		if (pool_records[index].used && (pool_records[index].amount == STRIP_BYTES_800 || pool_records[index].amount == STRIP_BYTES_1024))
+			held++;
+	}
+	return held;
+}
+
 /* A run that stays on the failure screen with this reason and these settings tried. */
 static void
 check_failed(const char *reason, const char *tried)
@@ -2342,7 +2585,7 @@ check_failed(const char *reason, const char *tried)
 		      memcmp(boot_menu.tried.text, tried, strlen(tried)) == 0, "the settings tried");
 	}
 	check(pictures_held() == 2, "the menu holds its pictures");
-	check(records_held(page_records) == 2, "no other page is held");
+	check(records_held(page_records) == 3, "no page but the pictures and the menu's storage is held");
 	check(records_held(pool_records) == 0, "no pool is held");
 	check(open_files == 1, "only the volume's top is open");
 	check(screen_checks > 0, "the screen was drawn");
@@ -2854,17 +3097,10 @@ test_once(void)
 static void
 check_restarted(void)
 {
-	unsigned index;
-
 	check(ran == RUN_RESET && resets == 1 && reset_type == EfiResetCold, "the machine restarts once");
 	check(find_entry("zedonce.cfg") == 0, "the settings of one start are used up");
 	check_clean();
-	for (index = 0; index < FAKE_RECORDS; index++) {
-		if (page_records[index].used) {
-			(void)munmap(page_records[index].address, page_records[index].amount * PAGE_SIZE);
-			page_records[index].used = 0;
-		}
-	}
+	pages_forget();
 	memset(&root_partition, 0, sizeof(root_partition));
 	memset(&boot_menu, 0, sizeof(boot_menu));
 	open_files = 0;
@@ -3007,6 +3243,253 @@ test_no_menu(void)
 		stopped_case("no screen", 2, what, lines[what]);
 }
 
+/* The rows of the command line after Return at the first screen: the first screen's, the seconds, the prompt. */
+#define ROW_SECONDS	11U
+#define ROW_PROMPT	12U
+#define BOOT_LINE_A	"Boot device: disk0:1  File and args: /vmunix video=800x600"
+#define BOOT_LINE_B	"Boot device: disk0:2  File and args: /boot/nothing video=800x600"
+
+/* The command line from the first screen: its rows, the menu and back, and what it starts. */
+static void
+test_command_line(void)
+{
+	unsigned at;
+
+	case_name = "a command, the menu and back";
+	world_reset();
+	KEY_ENTER(10);
+	at = type_line(20, "setenv kmsg console");
+	KEY_ESC(at + 20);
+	KEY_ESC(at + 30);
+	run(200);
+	check(ran == RUN_GAVE_UP && zbl_menu_console(&boot_menu), "the command line is up again");
+	check(row_shows(ROW_BOOT, BOOT_LINE_A), "the first screen's rows stay");
+	check(row_shows(ROW_BOOT + 3U, ".."), "the dots stay");
+	check(row_shows(ROW_SECONDS, "zedBSD starts in 60 seconds unless a key is pressed."), "the seconds are told");
+	check(row_shows(ROW_PROMPT, "ok setenv kmsg console"), "the typed line stays");
+	check(row_shows(ROW_PROMPT + 1U, "kmsg = console"), "its answer stays");
+	check(row_at(screen, ROW_PROMPT + 2U, "ok ", 3, ZBL_TEXT_NO_MARK), "the prompt has the cursor");
+	check(pictures_allocated == 4, "the menu was run again for the command line");
+	check(storage_allocated == 1, "the storage was taken once");
+	check_clean();
+
+	case_name = "boot";
+	world_reset();
+	KEY_ENTER(10);
+	(void)type_line(20, "boot");
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(row_at(closed_screen, ROW_PROMPT, "ok boot", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "the typed boot was shown");
+	check(row_at(closed_screen, ROW_PROMPT + 1U, BOOT_LINE_A, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "what starts was shown");
+	check(screen_is_black(), "the screen is black after the command line");
+
+	case_name = "setenv, then boot";
+	world_reset();
+	KEY_ENTER(10);
+	at = type_line(20, "setenv kmsg console");
+	(void)type_line(at, "boot");
+	run(5000);
+	check_booted(1, "kmsg=console");
+	check_same_as_file();
+
+	case_name = "the kernel of another partition";
+	world_reset();
+	KEY_ENTER(10);
+	(void)type_line(20, "boot disk0:3 /boot/vmunix");
+	run(5000);
+	check_booted(5, "rootpart=PARTUUID=" TEXT_B);
+
+	case_name = "a kernel that is not there";
+	world_reset();
+	KEY_ENTER(10);
+	(void)type_line(20, "boot /boot/nothing");
+	(void)type_line(100, "printenv boot-file");
+	run(300);
+	check(ran == RUN_GAVE_UP && zbl_menu_console(&boot_menu), "back on the command line");
+	check(boot_menu.screen == ZBL_MENU_CLI, "no failure screen");
+	check(row_shows(ROW_PROMPT, "ok boot /boot/nothing"), "the typed line");
+	check(row_shows(ROW_PROMPT + 1U, BOOT_LINE_B), "what was to start");
+	check(row_shows(ROW_PROMPT + 2U, "The kernel /boot/nothing was not found on disk0:2."), "why");
+	check(row_shows(ROW_PROMPT + 3U, ""), "an empty row");
+	check(row_shows(ROW_PROMPT + 4U, "Can't open boot file"), "what could not be opened");
+	check(row_shows(ROW_PROMPT + 5U, ""), "an empty row");
+	check(row_shows(ROW_PROMPT + 6U, "ok printenv boot-file"), "the prompt goes on");
+	check(row_shows(ROW_PROMPT + 7U, "boot-file = disk0:1,vmunix"), "the settings are as before");
+	check(row_at(screen, ROW_PROMPT + 8U, "ok ", 3, ZBL_TEXT_NO_MARK), "the prompt again");
+	check_clean();
+
+	case_name = "a kernel that is not there, then boot";
+	world_reset();
+	KEY_ENTER(10);
+	(void)type_line(20, "boot /boot/nothing");
+	(void)type_line(100, "boot");
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(strstr(boot_parameters, "nothing") == 0, "no setting of the failed boot");
+
+	case_name = "a root partition that stops answering";
+	world_reset();
+	KEY_ENTER(10);
+	at = type_keys(20, "boot /boot/vmunix");
+	KEY_ENTER(at);
+	script[script_count - 1U].breaks = 1;
+	run(300);
+	check(ran == RUN_GAVE_UP && zbl_menu_console(&boot_menu), "back on the command line");
+	check(screen_has(screen, "The zedBSD partition cannot be used: "), "why");
+	check(screen_has(screen, "Can't open boot device"), "what could not be opened");
+	check_clean();
+
+	case_name = "a mode change, then a failed boot";
+	world_reset();
+	KEY_ENTER(10);
+	at = type_line(20, "setenv video 1024x768");
+	(void)type_line(at, "boot /boot/nothing");
+	run(300);
+	check(mode_info.HorizontalResolution == 1024U, "the mode was changed");
+	check(ran == RUN_GAVE_UP && zbl_menu_console(&boot_menu), "back on the command line");
+	check(row_shows(ROW_BOOT, BOOT_LINE_A), "the first screen's rows again");
+	check(row_shows(ROW_SECONDS, "The kernel /boot/nothing was not found on disk0:2."), "why, on the new screen");
+	check(row_shows(ROW_SECONDS + 2U, "Can't open boot file"), "what could not be opened");
+	check(row_at(screen, ROW_SECONDS + 4U, "ok ", 3, ZBL_TEXT_NO_MARK), "the prompt");
+	check_clean();
+
+	case_name = "reset-all";
+	world_reset();
+	KEY_ENTER(10);
+	(void)type_line(20, "reset-all");
+	run(5000);
+	check(ran == RUN_RESET && reset_type == EfiResetCold, "it restarts");
+	check(reset_words_shown, "the screen is the command line's");
+	check(row_shows(ROW_PROMPT + 1U, "Restarting..."), "the words came first");
+	check_clean();
+
+	case_name = "power-off";
+	world_reset();
+	KEY_ENTER(10);
+	(void)type_line(20, "power-off");
+	run(5000);
+	check(ran == RUN_RESET && reset_type == EfiResetShutdown, "it turns off");
+	check(row_shows(ROW_PROMPT + 1U, "Turning off..."), "the words came first");
+	check_clean();
+
+	case_name = "a firmware that does not restart";
+	world_reset();
+	reset_returns = 1;
+	KEY_ENTER(10);
+	(void)type_line(20, "reset-all");
+	run(300);
+	check(ran == RUN_GAVE_UP && resets == 1, "one try");
+	check(row_shows(ROW_PROMPT + 1U, "Restarting..."), "the words came first");
+	check(row_shows(ROW_PROMPT + 2U, "The firmware did not do it. Use the power button."), "the refusal");
+	check(row_at(screen, ROW_PROMPT + 3U, "ok ", 3, ZBL_TEXT_NO_MARK), "the prompt");
+	check_clean();
+
+	case_name = "Escape stops a loop";
+	world_reset();
+	KEY_ENTER(10);
+	at = type_keys(20, "begin 0 until");
+	KEY_ENTER(at);
+	key_busy(at, 0, 0x17);
+	run(200);
+	check(ran == RUN_GAVE_UP && zbl_menu_console(&boot_menu), "still on the command line");
+	check(row_shows(ROW_PROMPT, "ok begin 0 until"), "the typed line");
+	check(row_shows(ROW_PROMPT + 1U, "Stopped."), "stopped");
+	check(row_at(screen, ROW_PROMPT + 2U, "ok ", 3, ZBL_TEXT_NO_MARK), "the prompt");
+	check_clean();
+
+	case_name = "Control-U";
+	world_reset();
+	KEY_ENTER(10);
+	at = type_keys(20, "abc");
+	key(at, 0x15, 0);
+	run(100);
+	check(row_at(screen, ROW_PROMPT, "ok ", 3, ZBL_TEXT_NO_MARK), "the line is cut");
+
+	case_name = "Control-U and Control-Y";
+	world_reset();
+	KEY_ENTER(10);
+	at = type_keys(20, "abc");
+	key(at, 0x15, 0);
+	key(at + 1U, 0x19, 0);
+	run(100);
+	check(row_at(screen, ROW_PROMPT, "ok abc", 6, ZBL_TEXT_NO_MARK), "the line is put back");
+
+	case_name = "Control-A";
+	world_reset();
+	KEY_ENTER(10);
+	at = type_keys(20, "abc");
+	key(at, 0x01, 0);
+	key(at + 1U, 'x', 0);
+	run(100);
+	check(row_at(screen, ROW_PROMPT, "ok xabc", 4, ZBL_TEXT_NO_MARK), "typed at the start");
+
+	case_name = "Control-C at the first screen";
+	world_reset();
+	key(10, 0x03, 0);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(pictures_allocated == 0, "a control character opens nothing");
+
+	case_name = "the menu's Command line, without a first screen";
+	world_reset();
+	set_text("zedbsd.cfg", "kernel=vmunix\nrootpart=PARTUUID=" TEXT_A "\nmenu.wait=0\nvideo=800x600\n");
+	key_later(0, 'x');
+	KEY_DOWN(10);
+	KEY_DOWN(20);
+	KEY_DOWN(30);
+	KEY_ENTER(40);
+	run(200);
+	check(ran == RUN_GAVE_UP && zbl_menu_console(&boot_menu), "the command line is up");
+	check(row_at(screen, 7U, "ok ", 3, ZBL_TEXT_NO_MARK), "the banner's rows and the prompt");
+	check_clean();
+}
+
+/* What the menu takes and when: nothing on a usual start, and what happens without it. */
+static void
+test_command_line_memory(void)
+{
+	static struct loader_context flusher;
+
+	case_name = "a usual start of a FAT kernel takes what it took";
+	world_reset();
+	run(5000);
+	check(ran == RUN_BOOTED, "started");
+	check(page_calls == 3U && page_total == 550U, "the pages");
+	check(pool_calls == 6U && pool_total == 93032U, "the pool");
+	check(storage_allocated == 0 && menu_storage == 0, "no storage of the menu");
+
+	case_name = "a usual start of a root kernel takes what it took";
+	world_reset();
+	set_text("zedbsd.cfg", "kernel=rootpart:/boot/vmunix\nrootpart=PARTUUID=" TEXT_A "\nvideo=800x600\n");
+	run(5000);
+	check(ran == RUN_BOOTED, "started");
+	check(page_calls == 3U && page_total == 550U, "the pages");
+	check(pool_calls == 8U && pool_total == 95208U, "the pool");
+	check(storage_allocated == 0 && menu_storage == 0, "no storage of the menu");
+
+	case_name = "no memory for the menu's storage";
+	world_reset();
+	storage_budget = 0;
+	KEY_PLAIN(10);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(pictures_allocated == 0, "no picture was taken");
+	flusher.system = &system_table;
+	flusher.boot = &boot_services;
+	console_flush(&flusher);
+	check(strstr(console_text, "loader: no memory for the menu") != 0, "the reason is told");
+
+	case_name = "no memory for the command line's rows";
+	world_reset();
+	strip_budget = 1;
+	KEY_ENTER(10);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(strips_held() == 0, "no row of a view is held");
+	console_flush(&flusher);
+	check(strstr(console_text, "loader: no memory for the menu") != 0, "the reason is told");
+}
+
 static uint8_t *
 read_image(const char *path, uint64_t *bytes)
 {
@@ -3071,6 +3554,7 @@ install_firmware(void)
 	text_output.OutputString = fake_output_string;
 	input_ex.ReadKeyStrokeEx = fake_read_key_ex;
 	input_ex.SetState = fake_set_state;
+	input_ex.Reset = fake_input_reset;
 	system_table.ConOut = &text_output;
 	system_table.ConsoleInHandle = &console_token;
 	system_table.BootServices = &boot_services;
@@ -3139,6 +3623,8 @@ main(int argc, char **argv)
 	test_once();
 	test_once_restart();
 	test_no_menu();
+	test_command_line();
+	test_command_line_memory();
 
 	printf("%u checks, %u failed\n", checks_made, checks_failed);
 	if (checks_failed != 0) {

@@ -38,6 +38,22 @@ Where the screen cannot be drawn (no GOP, a GOP smaller than 640x400 or without
 `Blt`, no `Stall`), nothing is shown and no key is waited for, but a notice with
 a time of its own holds the console's text for it.
 
+The command line is rows of text on the white screen, below what the first
+screen showed, at the prompt `ok`.  Its words are a small Forth; the loader's
+commands are `boot`, `printenv`, `setenv`, `unsetenv`, `set-default`,
+`set-defaults`, `before`, `save`, `dir`, `banner`, `menu`, `reset-all`,
+`power-off`, `words` and `help`.  `boot [DEVICE] [FILE] [NAME=VALUE ...]`
+starts with changes for that start only, a device being `disk0:N` or an image
+`disk0:E,NAME`.  A long answer stops at each page (`More`), Escape stops a
+command that runs, and the line is edited with the Control letters as well as
+the arrow keys; `menu`, or Escape at the prompt, goes to the menu, and
+the output and the typed line are there when the command line is opened
+again.  A start asked for here that fails comes back to the prompt with the
+reason, its settings as before.  Nothing typed here is written to the disk.
+The command line's memory and the list of files are taken when a menu is
+first opened and kept; a usual start takes none, and without that memory there
+is no menu.
+
 A boot that cannot go on for want of usable settings or a kernel (no usable
 configuration, a missing `video=` mode, a missing or unusable kernel or zedBSD
 partition) shows the failure screen: the boot menu with the reason at its top,

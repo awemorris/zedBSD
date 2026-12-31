@@ -49,6 +49,7 @@
 #include "partitions.h"
 #include "menu-run.h"
 #include "boot-entries.h"
+#include "bootloader/common/boot-menu-ok.h"
 #include "bootloader/common/start-screen.h"
 #include "bootloader/common/boot-override.h"
 #include "bootloader/include/amd64-handoff.h"
@@ -75,6 +76,13 @@
 
 /* The logo= word that keeps the picture the firmware left instead of naming a file. */
 #define LOGO_FIRMWARE			"firmware"
+
+/*
+ * The room of the name a start's device is told by, and of the words of a
+ * failed start, which the command line shows whole.
+ */
+#define DEVICE_TEXT_SIZE	(sizeof("PARTUUID=") + ZBL_UEFI_PARTUUID_SIZE)
+#define FAILURE_TEXT_SIZE	512U
 
 /* The colour of the screen under a boot without a logo. */
 #define SCREEN_BLACK			0x000000U
@@ -202,6 +210,9 @@ struct loader_context {
 	 * configuration that failed has it made anew.
 	 */
 	int menu_ready;
+
+	/* The first screen was drawn, so the command line starts with its rows. */
+	int first_shown;
 
 	/*
 	 * The pages the temporary runtime page table is built in, allocated
@@ -383,11 +394,29 @@ static struct zbl_ufs_work root_work __attribute__((aligned(4096)));
 static struct root_volume root_partition;
 
 /*
+ * What the menu lists and the command line holds: the command line's state,
+ * the files listed, the rows the command line starts with and the banner, and
+ * the rows it has on the screen.  It is too large for the loader's file, so
+ * its pages are taken when a menu is first opened and kept until the kernel
+ * takes the memory.
+ */
+struct menu_storage {
+	struct zbl_ok ok;
+	struct zbl_boot_list list;
+	struct zbl_start_screen start;
+	struct zbl_start_screen banner;
+	struct zbl_ok_view drawn[ZBL_OK_ROWS_MAX];
+};
+
+/* The pages the menu's storage takes. */
+#define MENU_STORAGE_PAGES ((sizeof(struct menu_storage) + PAGE_SIZE - 1U) / PAGE_SIZE)
+
+/*
  * The boot menu, what it lists and what it runs on; they are too large for
  * the stack, and the menu's result points into the menu.
  */
 static struct zbl_menu boot_menu;
-static struct zbl_boot_list boot_menu_list;
+static struct menu_storage *menu_storage;
 static struct zbl_uefi_partitions boot_partitions;
 static struct zbl_menu_machine boot_machine;
 static struct zbl_uefi_entries boot_entries;
@@ -435,6 +464,10 @@ static int read_typed_keys(struct loader_context *context);
 static EFI_STATUS prepare_screen(struct loader_context *context, struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, unsigned held);
 static unsigned first_screen(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, const struct zbl_uefi_kern_config *unchanged, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, unsigned held, int typed);
 static enum zbl_uefi_start_end first_screen_wait(struct loader_context *context, struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, unsigned held, int typed);
+static void machine_facts(struct zbl_start_facts *facts);
+static void start_device_text(const struct discovered_volume *discovered, int on_root, char *device, UINTN size);
+static void menu_rows_make(struct loader_context *context, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop);
+static int console_start(const struct loader_context *context);
 static void first_screen_rows(struct loader_context *context, const struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, unsigned columns, int started);
 static void first_screen_draw(struct zbl_uefi_text_view *view, unsigned from);
 static void console_hex64(struct loader_context *context, const char *label, uint64_t value);
@@ -443,13 +476,13 @@ static enum start_failure usual_start(struct loader_context *context, struct dis
 static void show_chosen(struct loader_context *context, struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, const struct zbl6_framebuffer *framebuffer, int framebuffer_present);
 static int once_tried(const struct loader_context *context);
 static enum start_failure configuration_failure(void);
-static void failure_text(enum start_failure kind, const struct loader_failure *failure, const struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, char *text, UINTN size);
-static void kernel_failure_text(const struct loader_failure *failure, const struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, char *text, UINTN size, UINTN *at);
+static void failure_text(const struct loader_context *context, enum start_failure kind, const struct loader_failure *failure, const struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, char *text, UINTN size);
+static void kernel_failure_text(const struct loader_context *context, const struct loader_failure *failure, const struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, char *text, UINTN size, UINTN *at);
 static void text_append(char *text, UINTN size, UINTN *at, const char *string);
 static void text_append_number(char *text, UINTN size, UINTN *at, unsigned number);
 static const char *text_after(const char *text, const char *prefix);
 static enum zbl_menu_action run_menu(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, const char *reason, const struct zbl_config *tried, int command_line);
-static void machine_fill(struct loader_context *context, const struct discovered_volume *discovered);
+static void machine_fill(struct loader_context *context, const struct discovered_volume *discovered, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop);
 static int read_menu_list(void *context);
 static int start_chosen(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping);
 static void tell_booted(struct loader_context *context, const struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration);
@@ -606,6 +639,7 @@ efi_main(
 	context.once_notice[0] = 0;
 	context.partitions_found = 0;
 	context.menu_ready = 0;
+	context.first_shown = 0;
 	context.once_used = 0;
 	context.once_failed = 0;
 	tried_known = 0;
@@ -1341,6 +1375,8 @@ first_screen_wait(
 	enum zbl_uefi_start_end asked;
 	unsigned seconds;
 	unsigned row;
+	unsigned dots;
+	unsigned index;
 	int usable;
 	int shown;
 	int late;
@@ -1378,6 +1414,7 @@ first_screen_wait(
 		first_screen_rows(context, discovered, configuration, view.layout.columns, 1);
 		first_screen_draw(&view, ZBL_START_BANNER);
 		row = first_rows.count - 1U;
+		context->first_shown = 1;
 	}
 
 	/* A plain key typed while the screen was made needs no wait. */
@@ -1387,6 +1424,14 @@ first_screen_wait(
 	} else {
 		zbl_uefi_wait_open(&wait, context->boot, &context->menu_keys);
 		asked = zbl_uefi_start_wait(&wait, shown ? &view : 0, row, seconds);
+
+		/* The dots shown are a part of the rows the command line starts with. */
+		if (shown) {
+			dots = zbl_uefi_start_dots(&wait, view.layout.columns);
+			for (index = 0U; index < dots; index++)
+				first_rows.lines[row][index] = '.';
+			first_rows.lines[row][dots] = '\0';
+		}
 	}
 
 	/* The row's storage is done with; the screen stays as it is. */
@@ -1410,22 +1455,12 @@ first_screen_rows(
 	int started)
 {
 	struct zbl_start_facts facts;
-	char device[sizeof("PARTUUID=") + ZBL_UEFI_PARTUUID_SIZE];
+	char device[DEVICE_TEXT_SIZE];
 	char file[ZBL_KERN_CONFIG_KERNEL_PATH_STORAGE_SIZE + 2U];
-	char partuuid[ZBL_UEFI_PARTUUID_SIZE];
-	uint32_t number;
 	UINTN at;
-	int on_root;
 
-	/* What the machine says of itself; nothing that could not be read. */
-	byte_zero(&facts, sizeof(facts));
-	facts.maker = first_facts.smbios.maker;
-	facts.product = first_facts.smbios.product;
-	facts.cpu = first_facts.cpu;
-	facts.version = ZEDBSD_VERSION;
-	facts.memory_megabytes = first_facts.smbios.memory_megabytes;
-	if (first_facts.ethernet_known)
-		facts.ethernet = first_facts.ethernet;
+	/* What the machine says of itself. */
+	machine_facts(&facts);
 	if (!started) {
 		zbl_start_screen_make(&first_rows, &facts, columns);
 		return;
@@ -1434,22 +1469,7 @@ first_screen_rows(
 	facts.notices[1] = context->notices[1];
 
 	/* The disk and the partition the kernel is on, or a root that did not open by its PARTUUID. */
-	on_root = discovered->root_files.kernel_on_root;
-	number = discovered->path.partition_number;
-	if (on_root)
-		number = root_partition.partition_number;
-	at = 0U;
-	if (on_root && !root_partition.mounted) {
-		zbl_uefi_partuuid_text(discovered->root_files.partuuid, partuuid);
-		text_append(device, sizeof(device), &at, "PARTUUID=");
-		text_append(device, sizeof(device), &at, partuuid);
-	} else {
-		text_append(device, sizeof(device), &at, "disk0");
-		if (number != 0U) {
-			text_append(device, sizeof(device), &at, ":");
-			text_append_number(device, sizeof(device), &at, number);
-		}
-	}
+	start_device_text(discovered, discovered->root_files.kernel_on_root, device, sizeof(device));
 
 	/* The kernel's path from the top of its volume. */
 	at = 0U;
@@ -1462,6 +1482,54 @@ first_screen_rows(
 	facts.file = file;
 	facts.args = configuration->parameter_record.text;
 	zbl_start_screen_make(&first_rows, &facts, columns);
+}
+
+/* Puts what the machine says of itself into the facts; nothing that could not be read. */
+static void
+machine_facts(
+	struct zbl_start_facts *facts)
+{
+	byte_zero(facts, sizeof(*facts));
+	facts->maker = first_facts.smbios.maker;
+	facts->product = first_facts.smbios.product;
+	facts->cpu = first_facts.cpu;
+	facts->version = ZEDBSD_VERSION;
+	facts->memory_megabytes = first_facts.smbios.memory_megabytes;
+	if (first_facts.ethernet_known)
+		facts->ethernet = first_facts.ethernet;
+}
+
+/*
+ * Names the device a start's kernel is on as "disk0" or "disk0:N": the root
+ * partition when on_root, else the loader's.  A root partition that is not
+ * open is named by its PARTUUID.
+ */
+static void
+start_device_text(
+	const struct discovered_volume *discovered,
+	int on_root,
+	char *device,
+	UINTN size)
+{
+	char partuuid[ZBL_UEFI_PARTUUID_SIZE];
+	uint32_t number;
+	UINTN at;
+
+	number = discovered->path.partition_number;
+	if (on_root)
+		number = root_partition.partition_number;
+	at = 0U;
+	if (on_root && !root_partition.mounted) {
+		zbl_uefi_partuuid_text(discovered->root_files.partuuid, partuuid);
+		text_append(device, size, &at, "PARTUUID=");
+		text_append(device, size, &at, partuuid);
+		return;
+	}
+	text_append(device, size, &at, "disk0");
+	if (number != 0U) {
+		text_append(device, size, &at, ":");
+		text_append_number(device, size, &at, number);
+	}
 }
 
 /* Draws the first screen's rows from one on, the mark beside the banner. */
@@ -1510,7 +1578,7 @@ start_kernel(
 	EFI_PHYSICAL_ADDRESS *kernel_address,
 	UINTN *kernel_pages)
 {
-	char reason[ZBL_MENU_TEXT_SIZE];
+	char reason[FAILURE_TEXT_SIZE];
 	const struct zbl_config *tried;
 	enum zbl_menu_action action;
 	EFI_STATUS status;
@@ -1537,7 +1605,7 @@ start_kernel(
 		byte_copy(&unchanged_root_files, &discovered->root_files, sizeof(unchanged_root_files));
 		byte_copy(&unchanged_tried, &tried_configuration, sizeof(unchanged_tried));
 	} else {
-		failure_text(kind, failure, discovered, configuration, reason, sizeof(reason));
+		failure_text(context, kind, failure, discovered, configuration, reason, sizeof(reason));
 	}
 
 	/* Starts, and shows the failure screen for as long as nothing loads. */
@@ -1559,7 +1627,7 @@ start_kernel(
 					   again,
 					   failure);
 			if (kind != START_OK)
-				failure_text(kind, failure, discovered, configuration, reason, sizeof(reason));
+				failure_text(context, kind, failure, discovered, configuration, reason, sizeof(reason));
 		}
 
 		/* Reads the kernel of what was settled on, telling which boot keys were seen. */
@@ -1571,7 +1639,7 @@ start_kernel(
 
 			/* Worded while the root partition is as the failure left it. */
 			kind = START_NO_KERNEL;
-			failure_text(kind, failure, discovered, configuration, reason, sizeof(reason));
+			failure_text(context, kind, failure, discovered, configuration, reason, sizeof(reason));
 		}
 
 		/* Keys typed before the screen appears are not meant for it. */
@@ -1765,6 +1833,30 @@ once_tried(
 	return 1;
 }
 
+/*
+ * Whether a start that failed was asked for on the command line and goes back
+ * to it; the menu made anew after a one-time configuration does not.
+ */
+static int
+console_start(
+	const struct loader_context *context)
+{
+	int started;
+	int once;
+
+	if (!context->menu_ready)
+		return 0;
+	started = zbl_menu_console_started(&boot_menu);
+	if (!started)
+		return 0;
+	once = once_tried(context);
+	if (once)
+		return 0;
+
+	/* The command line takes the failure. */
+	return 1;
+}
+
 /* Tells which failure the configuration files left the start in, by what zedbsd.cfg was found to be. */
 static enum start_failure
 configuration_failure(
@@ -1785,6 +1877,7 @@ configuration_failure(
 /* Words the failure for the person, in one sentence. */
 static void
 failure_text(
+	const struct loader_context *context,
 	enum start_failure kind,
 	const struct loader_failure *failure,
 	const struct discovered_volume *discovered,
@@ -1824,7 +1917,7 @@ failure_text(
 		text_append(text, size, &at, "This screen has no mode of the size video= names.");
 		break;
 	case START_NO_KERNEL:
-		kernel_failure_text(failure, discovered, configuration, text, size, &at);
+		kernel_failure_text(context, failure, discovered, configuration, text, size, &at);
 		break;
 	case START_OK:
 		break;
@@ -1834,6 +1927,7 @@ failure_text(
 /* Words a failure to load the kernel, or to read the partition it is on. */
 static void
 kernel_failure_text(
+	const struct loader_context *context,
 	const struct loader_failure *failure,
 	const struct discovered_volume *discovered,
 	const struct zbl_uefi_kern_config *configuration,
@@ -1844,16 +1938,21 @@ kernel_failure_text(
 	const char *reason;
 	const char *detail;
 	const char *opened;
+	char device[DEVICE_TEXT_SIZE];
 	int missing;
+	int console;
 
 	/* The root partition's failures carry their reason after a fixed start. */
 	reason = text_after(failure->operation, ROOT_FAILURE_PREFIX);
+	console = console_start(context);
 
 	/* A partition that could not be opened is the cause, not the kernel. */
 	if (reason != 0 && !root_partition.mounted) {
 		text_append(text, size, at, "The zedBSD partition cannot be used: ");
 		text_append(text, size, at, reason);
 		text_append(text, size, at, ".");
+		if (console)
+			text_append(text, size, at, "\n\nCan't open boot device");
 		return;
 	}
 
@@ -1878,15 +1977,23 @@ kernel_failure_text(
 		text_append(text, size, at, " cannot be used: ");
 		text_append(text, size, at, detail);
 		text_append(text, size, at, ".");
+		if (console)
+			text_append(text, size, at, "\n\nCan't open boot file");
 		return;
 	}
 
-	/* Says where it was looked for. */
-	text_append(text, size, at, " was not found on the ");
+	/* Says where it was looked for, on the command line by the device's name. */
+	text_append(text, size, at, " was not found on ");
+	if (console) {
+		start_device_text(discovered, discovered->root_files.kernel_on_root, device, sizeof(device));
+		text_append(text, size, at, device);
+		text_append(text, size, at, ".\n\nCan't open boot file");
+		return;
+	}
 	if (discovered->root_files.kernel_on_root)
-		text_append(text, size, at, "zedBSD partition.");
+		text_append(text, size, at, "the zedBSD partition.");
 	else
-		text_append(text, size, at, "EFI partition.");
+		text_append(text, size, at, "the EFI partition.");
 }
 
 /* Appends a string to a text of size bytes at *at, cutting what does not fit. */
@@ -1976,8 +2083,12 @@ run_menu(
 	struct zbl_uefi_menu_run run;
 	struct zbl_uefi_wait wait;
 	struct menu_reading reading;
+	struct zbl_text_layout layout;
 	enum zbl_menu_action action;
+	EFI_PHYSICAL_ADDRESS address;
+	EFI_STATUS status;
 	int chosen;
+	int console;
 	int usable;
 
 	/* A screen that cannot show the menu, or a firmware that cannot wait, has none. */
@@ -1987,6 +2098,18 @@ run_menu(
 
 	/* Text printed while the menu is up would draw over it. */
 	context->quiet_console = 1;
+
+	/* The menu's storage is taken with the first menu and kept; without it there is no menu. */
+	if (menu_storage == 0) {
+		address = 0U;
+		status = context->boot->AllocatePages(AllocateAnyPages, EfiLoaderData, MENU_STORAGE_PAGES, &address);
+		if (EFI_ERROR(status)) {
+			console_ascii(context, "loader: no memory for the menu\n");
+			return ZBL_MENU_NONE;
+		}
+		menu_storage = (struct menu_storage *)(uintptr_t)address;
+		byte_zero(menu_storage, sizeof(*menu_storage));
+	}
 	context->screen_used = 1;
 	byte_copy(&started_configuration, configuration, sizeof(*configuration));
 	byte_copy(&started_root_files, &discovered->root_files, sizeof(started_root_files));
@@ -2005,8 +2128,8 @@ run_menu(
 
 	/* Makes the menu from what the disk holds, once. */
 	if (!context->menu_ready) {
-		machine_fill(context, discovered);
-		zbl_boot_list_init(&boot_menu_list);
+		machine_fill(context, discovered, gop);
+		zbl_boot_list_init(&menu_storage->list);
 		zbl_menu_init(&boot_menu, &boot_machine);
 		context->menu_ready = 1;
 	}
@@ -2022,11 +2145,22 @@ run_menu(
 	run.menu = &boot_menu;
 	run.read_list = read_menu_list;
 	run.context = &reading;
+	run.drawn = menu_storage->drawn;
 
 	/* The failed start's screen is shown first when there is one, else the command line when asked for. */
 	action = ZBL_MENU_DRAW;
-	if (reason != 0)
+	if (reason != 0) {
+		/*
+		 * The command line's rows are sized to the screen the failed start
+		 * left, so the reason told on them stays when it is drawn.
+		 */
+		console = zbl_menu_console_started(&boot_menu);
+		if (console) {
+			zbl_text_layout_make(&layout, gop->Mode->Info->HorizontalResolution, gop->Mode->Info->VerticalResolution);
+			zbl_menu_console_size(&boot_menu, layout.columns, layout.rows);
+		}
 		action = zbl_menu_fail(&boot_menu, reason, tried);
+	}
 	else if (command_line)
 		action = zbl_menu_open_cli(&boot_menu);
 	if (context->once_failed)
@@ -2063,7 +2197,8 @@ run_menu(
 static void
 machine_fill(
 	struct loader_context *context,
-	const struct discovered_volume *discovered)
+	const struct discovered_volume *discovered,
+	EFI_GRAPHICS_OUTPUT_PROTOCOL *gop)
 {
 	const struct zbl_config *saved;
 	const struct zbl_config *started;
@@ -2115,18 +2250,56 @@ machine_fill(
 	boot_machine.started = started;
 	boot_machine.before = before;
 	boot_machine.usual = boot_settings.files.zedbsd;
-	boot_machine.list = &boot_menu_list;
+	boot_machine.list = &menu_storage->list;
 	boot_machine.partitions = boot_partitions.table;
 	boot_machine.partition_count = boot_partitions.count;
 	boot_machine.year = 0U;
 	boot_machine.may_save = 0;
 	boot_machine.may_open_firmware = zbl_uefi_settings_supported(context->system);
 
+	/* The command line: its storage, the rows it starts with and the partition the loader is on. */
+	menu_rows_make(context, gop);
+	boot_machine.boot_partition = (uint16_t)discovered->path.partition_number;
+	boot_machine.ok = &menu_storage->ok;
+	boot_machine.start = &menu_storage->start;
+	boot_machine.banner = &menu_storage->banner;
+
 	/* The firmware's other systems, which the menu only reads. */
 	zbl_uefi_entries_find(context->system, context->image, &boot_entries);
 	boot_machine.others = boot_entries.table;
 	boot_machine.other_count = boot_entries.count;
 	boot_machine.others_cut = boot_entries.cut;
+}
+
+/*
+ * Words the banner of the command line and the rows it starts with: the first
+ * screen's when that was drawn, else the banner.
+ */
+static void
+menu_rows_make(
+	struct loader_context *context,
+	EFI_GRAPHICS_OUTPUT_PROTOCOL *gop)
+{
+	const struct zbl_start_screen *start;
+	struct zbl_start_facts facts;
+	struct zbl_text_layout layout;
+
+	/* What the machine says of itself, read now when no first screen did. */
+	if (!context->first_shown) {
+		zbl_uefi_facts_read(context->system, &first_facts);
+		zbl_uefi_facts_ethernet(context->boot, &first_facts);
+	}
+
+	/* The banner for the screen the menu is on. */
+	zbl_text_layout_make(&layout, gop->Mode->Info->HorizontalResolution, gop->Mode->Info->VerticalResolution);
+	machine_facts(&facts);
+	zbl_start_screen_make(&menu_storage->banner, &facts, layout.columns);
+
+	/* The rows the command line starts with. */
+	start = &menu_storage->banner;
+	if (context->first_shown)
+		start = &first_rows;
+	byte_copy(&menu_storage->start, start, sizeof(menu_storage->start));
 }
 
 /*
@@ -2145,17 +2318,17 @@ read_menu_list(
 	/* The boot volume first, then each partition; the root volume is not kept open. */
 	reading = context;
 	complete = 1;
-	zbl_boot_list_init(&boot_menu_list);
-	status = zbl_uefi_files_list(reading->discovered->root, &boot_menu_list);
+	zbl_boot_list_init(&menu_storage->list);
+	status = zbl_uefi_files_list(reading->discovered->root, &menu_storage->list);
 	if (EFI_ERROR(status))
 		complete = 0;
 	close_root_volume();
-	listed = zbl_uefi_partitions_list(&boot_partitions, &root_work, &boot_menu_list);
+	listed = zbl_uefi_partitions_list(&boot_partitions, &root_work, &menu_storage->list);
 	close_root_volume();
-	zbl_boot_list_sort(&boot_menu_list);
+	zbl_boot_list_sort(&menu_storage->list);
 
 	/* A partition that was not read or files left out make it not whole. */
-	if (!listed || boot_partitions.incomplete || boot_menu_list.truncated)
+	if (!listed || boot_partitions.incomplete || menu_storage->list.truncated)
 		complete = 0;
 
 	/* Reports whether it is whole. */
