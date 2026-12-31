@@ -20,7 +20,6 @@
 #include <string.h>
 
 static enum wb_idb_result ledger_add(struct wb_idb_io *io, struct wb_idb_ledger *ledger, const char *text);
-static int ledger_has_record(struct wb_idb_io *io, uint64_t h, uint64_t k, uint64_t database);
 
 /*
  * Reads every catalogue.
@@ -146,7 +145,7 @@ wb_idb_ledger_aside_used(
 		aside = wb_vector_at(&catalogue->aside, i);
 		if (aside->used_known == 0)
 			continue;
-		present = ledger_has_record(io, h, aside->k, aside->number);
+		present = wb_idb_ledger_has_record(io, h, aside->k, aside->number);
 		if (present != 0)
 			used = wb_idb_room_add(used, aside->used);
 	}
@@ -167,13 +166,10 @@ ledger_add(
 	const char *text)
 {
 	struct wb_idb_catalogue catalogue;
-	const struct wb_idb_catalogue_database *database;
 	struct wb_idb_ledger_site row;
 	struct wb_idb_name name;
 	enum wb_idb_repair_read read;
 	uint64_t checksum;
-	uint64_t aside;
-	size_t i;
 	int error;
 
 	/* Only a name of a catalogue. */
@@ -196,12 +192,8 @@ ledger_add(
 	row.h = name.h;
 	row.number = name.number;
 	row.day = catalogue.day;
-	for (i = 0; i < catalogue.databases.count; i++) {
-		database = wb_vector_at(&catalogue.databases, i);
-		row.used = wb_idb_room_add(row.used, database->used);
-	}
-	aside = wb_idb_ledger_aside_used(io, name.h, &catalogue);
-	row.used = wb_idb_room_add(row.used, aside);
+	row.used = wb_idb_ledger_catalogue_used(io, name.h, &catalogue);
+	row.asides = catalogue.aside.count;
 
 	/* The row takes the catalogue's storage key. */
 	row.key = catalogue.site;
@@ -218,9 +210,128 @@ ledger_add(
 	return WB_IDB_OK;
 }
 
-/* Tells whether a database of (h, k) still has its M, a leaf, a log record or a value. */
-static int
-ledger_has_record(
+/*
+ * Gives what a row counts of a catalogue.
+ */
+uint64_t
+wb_idb_ledger_catalogue_used(
+	struct wb_idb_io *io,
+	uint64_t h,
+	const struct wb_idb_catalogue *catalogue)
+{
+	const struct wb_idb_catalogue_database *database;
+	uint64_t used;
+	uint64_t aside;
+	size_t i;
+
+	/* The databases listed, then those set aside that are still there. */
+	used = 0;
+	for (i = 0; i < catalogue->databases.count; i++) {
+		database = wb_vector_at(&catalogue->databases, i);
+		used = wb_idb_room_add(used, database->used);
+	}
+	aside = wb_idb_ledger_aside_used(io, h, catalogue);
+	used = wb_idb_room_add(used, aside);
+
+	/* Succeeded: their sum. */
+	return used;
+}
+
+/*
+ * Removes what has been set aside too long in the sites not read.
+ */
+void
+wb_idb_ledger_expire(
+	struct wb_idb_ledger *ledger,
+	struct wb_idb_io *io,
+	uint32_t day)
+{
+	struct wb_idb_ledger_site *row;
+	size_t i;
+
+	/* Only a site that sets something aside has anything that may be old. */
+	for (i = 0; i < ledger->sites.count; i++) {
+		row = wb_vector_at(&ledger->sites, i);
+		if (row->asides != 0)
+			wb_idb_ledger_expire_site(io, row->h, &row->key, day);
+	}
+}
+
+/*
+ * Removes what one site has set aside too long.
+ */
+void
+wb_idb_ledger_expire_site(
+	struct wb_idb_io *io,
+	uint64_t h,
+	const struct wb_buffer *site,
+	uint32_t day)
+{
+	struct wb_idb_catalogue catalogue;
+	const struct wb_idb_catalogue_aside *aside;
+	struct wb_vector names;
+	struct wb_idb_repair_name *entry;
+	enum wb_idb_result result;
+	uint64_t number;
+	uint64_t checksum;
+	size_t i;
+	size_t j;
+	int found;
+	int expired;
+	int error;
+
+	/* Only by a C that may be trusted: every C of the hash reads right, and one of the key is there. */
+	wb_idb_catalogue_init(&catalogue);
+	found = 0;
+	number = 0;
+	checksum = 0;
+	result = wb_idb_repair_sole_catalogue(io, h, site, &catalogue, &number, &checksum, &found);
+	if (result != WB_IDB_OK || found == 0) {
+		wb_idb_catalogue_release(&catalogue);
+		return;
+	}
+
+	/*
+	 * Each database set aside that is older than the days kept (one of a day
+	 * after today is not): its records, M first, after a later write.
+	 */
+	for (i = 0; i < catalogue.aside.count; i++) {
+		aside = wb_vector_at(&catalogue.aside, i);
+		expired = wb_idb_ledger_expired(aside->day, day);
+		if (expired == 0)
+			continue;
+		wb_vector_init(&names, sizeof(struct wb_idb_repair_name));
+		error = wb_idb_repair_record_names(io, h, aside->k, aside->number, "bdae", &names);
+		for (j = 0; error == 0 && j < names.count; j++) {
+			entry = wb_vector_at(&names, j);
+			wb_idb_io_remove_later(io, entry->text);
+		}
+		wb_vector_release(&names);
+	}
+	wb_idb_catalogue_release(&catalogue);
+}
+
+/*
+ * Tells whether a database set aside is older than the days it is kept.
+ */
+int
+wb_idb_ledger_expired(
+	uint32_t aside,
+	uint32_t today)
+{
+	/* One set aside today or later (a clock that went back) is not old. */
+	if (today <= aside)
+		return 0;
+
+	/* Older than the days kept: aside + days < today. */
+	return today - aside > WB_IDB_LEDGER_ASIDE_DAYS;
+}
+
+/*
+ * Tells whether a database still has a record.
+ */
+int
+wb_idb_ledger_has_record(
 	struct wb_idb_io *io,
 	uint64_t h,
 	uint64_t k,

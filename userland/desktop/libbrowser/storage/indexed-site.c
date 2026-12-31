@@ -117,6 +117,8 @@ static struct wb_idb_site *site_find(struct wb_idb_store *store, const unsigned 
 static void site_free(struct wb_idb_site *site);
 static enum wb_idb_result site_sweep(struct wb_idb_store *store, uint64_t h);
 static enum wb_idb_result site_load(struct wb_idb_site *site);
+static void site_forget_aside(struct wb_idb_site *site);
+static void site_expire(struct wb_idb_site *site);
 static enum wb_idb_result site_read_catalogues(struct wb_idb_site *site, struct wb_vector *found, int *stopped);
 static enum wb_idb_result site_rebuild(struct wb_idb_site *site);
 static enum wb_idb_repair_read site_read_manifest(struct wb_idb_site *site, uint64_t number, struct wb_idb_manifest *manifest);
@@ -786,6 +788,7 @@ site_limits(
 	uint64_t all;
 	uint64_t share;
 	uint64_t per_site;
+	uint64_t wall;
 	int held_down;
 	int error;
 
@@ -794,6 +797,10 @@ site_limits(
 	if (result != WB_IDB_OK)
 		return result;
 	start = store->ledger.used;
+
+	/* What was set aside too long ago goes after a later write; none is removed before one succeeded. */
+	wall = wb_idb_io_wall_ms(store->io);
+	wb_idb_ledger_expire(&store->ledger, store->io, (uint32_t)(wall / SITE_DAY_MS));
 
 	/* A fifth of the free space and the kept bytes, at most 4 GiB; an unknown free space gives 4 GiB. */
 	all = WB_IDB_ROOM_ALL_MAX;
@@ -1029,6 +1036,10 @@ site_load(
 	if (result != WB_IDB_OK)
 		return result;
 
+	/* A database set aside that has no record left leaves the list; one set aside too long ago goes. */
+	site_forget_aside(site);
+	site_expire(site);
+
 	/* The day it was last used is written when it changed. */
 	day = site_day(site);
 	if (site->written != 0 && site->catalogue.day != day) {
@@ -1038,6 +1049,63 @@ site_load(
 
 	/* Succeeded: the site is read. */
 	return WB_IDB_OK;
+}
+
+/*
+ * Takes out of the catalogue each database set aside none of whose records is
+ * left (no M, leaf, log record or value in the table of names), and has C
+ * written.  While a record of one is there, it stays aside, so a removal cut
+ * short is done again.
+ */
+static void
+site_forget_aside(
+	struct wb_idb_site *site)
+{
+	const struct wb_idb_catalogue_aside *aside;
+	size_t i;
+	int present;
+	int changed;
+
+	/* From the last, so that the places below stay where they are. */
+	changed = 0;
+	for (i = site->catalogue.aside.count; i > 0; i--) {
+		aside = wb_vector_at(&site->catalogue.aside, i - 1U);
+		present = wb_idb_ledger_has_record(site->store->io, site->h, aside->k, aside->number);
+		if (present != 0)
+			continue;
+		wb_idb_catalogue_remove_aside(&site->catalogue, i - 1U);
+		changed = 1;
+	}
+
+	/* C follows when the list lost something. */
+	if (changed != 0)
+		site_dirty(site);
+}
+
+/*
+ * The 30 days of a site as it is read, as for the sites not read at the start
+ * (a browser left running for weeks).  Only what the C on the disk sets aside
+ * is removed, after a later write.
+ */
+static void
+site_expire(
+	struct wb_idb_site *site)
+{
+	const struct wb_idb_catalogue_aside *aside;
+	uint32_t day;
+	size_t i;
+	int expired;
+
+	/* The C is read again only when something may be old. */
+	day = site_day(site);
+	for (i = 0; i < site->catalogue.aside.count; i++) {
+		aside = wb_vector_at(&site->catalogue.aside, i);
+		expired = wb_idb_ledger_expired(aside->day, day);
+		if (expired == 0)
+			continue;
+		wb_idb_ledger_expire_site(site->store->io, site->h, &site->catalogue.site, day);
+		return;
+	}
 }
 
 /*
@@ -1611,36 +1679,17 @@ site_remove_records(
 	int later,
 	int manifest)
 {
-	static const char kinds[] = "dae";
 	struct wb_vector names;
 	struct wb_idb_repair_name *entry;
-	struct wb_idb_name under;
-	char prefix[WB_IDB_NAME_MAX];
-	size_t kind;
+	const char *kinds;
 	size_t i;
-	int present;
 
-	/* The names are gathered first: a remove may change the table. */
+	/* The names are gathered first, as a remove may change the table; the M first, so that what is left is never taken for a database. */
+	kinds = "dae";
+	if (manifest != 0)
+		kinds = "bdae";
 	wb_vector_init(&names, sizeof(struct wb_idb_repair_name));
-	for (kind = 0; kinds[kind] != '\0'; kind++) {
-		memset(&under, 0, sizeof(under));
-		under.kind = kinds[kind];
-		under.h = site->h;
-		under.k = site->catalogue.k;
-		under.database = number;
-		wb_idb_name_prefix(&under, 3, prefix);
-		(void)wb_idb_repair_names(site->store->io, prefix, &names);
-	}
-
-	/* The M first, so that what is left is never taken for a database. */
-	if (manifest != 0) {
-		site_record_name(site, 'b', number, prefix);
-		present = site_name_listed(site->store->io, prefix);
-		if (present != 0 && later != 0)
-			wb_idb_io_remove_later(site->store->io, prefix);
-		if (present != 0 && later == 0)
-			wb_idb_io_remove(site->store->io, prefix);
-	}
+	(void)wb_idb_repair_record_names(site->store->io, site->h, site->catalogue.k, number, kinds, &names);
 	for (i = 0; i < names.count; i++) {
 		entry = wb_vector_at(&names, i);
 		if (later != 0)

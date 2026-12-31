@@ -57,6 +57,23 @@ enum wb_idb_repair_read {
 /* Appends to names (of struct wb_idb_repair_name) the names that start with prefix.  Returns 0 or ENOMEM. */
 int wb_idb_repair_names(struct wb_idb_io *io, const char *prefix, struct wb_vector *names);
 
+/*
+ * Appends the names of the records of a database (h, k, database), or with
+ * database 0 of every database under (h, k), of the kinds of kinds ('b', 'd',
+ * 'a', 'e') in that order.  Returns 0 or ENOMEM.
+ */
+int wb_idb_repair_record_names(struct wb_idb_io *io, uint64_t h, uint64_t k, uint64_t database, const char *kinds, struct wb_vector *names);
+
+/*
+ * Gives the one catalogue of the storage key site that records may be removed
+ * by: every C of the hash h reads right and exactly one of them is of the key.
+ * *found is 0 when that is not so, and catalogue is then left as it was.
+ * number is the collision number of its C and checksum that of its record.
+ * Returns WB_IDB_OK, WB_IDB_NO_MEMORY or WB_IDB_STOPPED (the names are not
+ * known).
+ */
+enum wb_idb_result wb_idb_repair_sole_catalogue(struct wb_idb_io *io, uint64_t h, const struct wb_buffer *site, struct wb_idb_catalogue *catalogue, uint64_t *number, uint64_t *checksum, int *found);
+
 /* Reads a C record into an initialized catalogue and gives the checksum of the record. */
 enum wb_idb_repair_read wb_idb_repair_read_catalogue(struct wb_idb_io *io, const char *name, struct wb_idb_catalogue *catalogue, uint64_t *checksum);
 

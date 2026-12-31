@@ -27,6 +27,7 @@
 struct repair_catalogue {
 	struct wb_idb_catalogue catalogue;
 	uint64_t number;			/* the collision number of its name */
+	uint64_t checksum;			/* of the record */
 	int changed;				/* the sweep set databases aside in it */
 };
 
@@ -103,6 +104,123 @@ wb_idb_repair_names(
 
 	/* Succeeded: every name that starts so is there. */
 	return 0;
+}
+
+/*
+ * Appends the names of the records of a database, or of every database of a K.
+ */
+int
+wb_idb_repair_record_names(
+	struct wb_idb_io *io,
+	uint64_t h,
+	uint64_t k,
+	uint64_t database,
+	const char *kinds,
+	struct wb_vector *names)
+{
+	struct wb_idb_repair_name exact;
+	struct wb_idb_entry *entry;
+	struct wb_idb_name under;
+	char prefix[WB_IDB_NAME_MAX];
+	size_t length;
+	size_t i;
+	int fields;
+	int error;
+
+	/* Each kind in the order asked. */
+	for (i = 0; kinds[i] != '\0'; i++) {
+		memset(&under, 0, sizeof(under));
+		under.kind = kinds[i];
+		under.h = h;
+		under.k = k;
+		under.database = database;
+
+		/* The M of one database has nothing after its number: only its exact name is it. */
+		if (under.kind == 'b' && database != 0) {
+			wb_idb_name_write(&under, exact.text);
+			length = strlen(exact.text);
+			entry = wb_idb_io_names(io, exact.text);
+			if (entry == NULL || entry->key_length != length)
+				continue;
+			error = wb_vector_push(names, &exact);
+			if (error != 0)
+				return error;
+			continue;
+		}
+
+		/* The others begin with the database, or with the K alone. */
+		fields = 3;
+		if (database == 0)
+			fields = 2;
+		wb_idb_name_prefix(&under, fields, prefix);
+		error = wb_idb_repair_names(io, prefix, names);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every record of them is named. */
+	return 0;
+}
+
+/*
+ * Gives the one catalogue of a storage key that records may be removed by.
+ */
+enum wb_idb_result
+wb_idb_repair_sole_catalogue(
+	struct wb_idb_io *io,
+	uint64_t h,
+	const struct wb_buffer *site,
+	struct wb_idb_catalogue *catalogue,
+	uint64_t *number,
+	uint64_t *checksum,
+	int *found)
+{
+	struct repair_hash hash;
+	struct repair_catalogue *one;
+	struct repair_catalogue *taken;
+	enum wb_idb_result result;
+	unsigned same_count;
+	int ready;
+	int same;
+	size_t i;
+
+	/* Nothing is found until all of it was read. */
+	*found = 0;
+	ready = wb_idb_io_ready(io);
+	if (ready != WB_IDB_OK)
+		return ready;
+	repair_hash_init(&hash);
+	result = repair_read_catalogues(io, h, &hash);
+	if (result != WB_IDB_OK) {
+		repair_hash_release(&hash);
+		return result;
+	}
+
+	/* One that does not read right may be of the same key, or list what another does. */
+	taken = NULL;
+	same_count = 0;
+	for (i = 0; hash.untrusted == 0 && i < hash.catalogues.count; i++) {
+		one = wb_vector_at(&hash.catalogues, i);
+		same = repair_same_site(&one->catalogue.site, site);
+		if (same == 0)
+			continue;
+		taken = one;
+		same_count++;
+	}
+
+	/* Two of one key: which of them holds cannot be told here. */
+	if (taken != NULL && same_count == 1U) {
+		wb_idb_catalogue_release(catalogue);
+		*catalogue = taken->catalogue;
+		wb_idb_catalogue_init(&taken->catalogue);
+		*number = taken->number;
+		*checksum = taken->checksum;
+		*found = 1;
+	}
+	repair_hash_release(&hash);
+
+	/* Succeeded: *found says whether there is one. */
+	return WB_IDB_OK;
 }
 
 /*
@@ -495,7 +613,6 @@ repair_read_catalogues(
 	char prefix[WB_IDB_NAME_MAX];
 	enum wb_idb_repair_read read;
 	enum wb_idb_result result;
-	uint64_t checksum;
 	int error;
 	size_t i;
 
@@ -519,7 +636,7 @@ repair_read_catalogues(
 		memset(&one, 0, sizeof(one));
 		wb_idb_catalogue_init(&one.catalogue);
 		one.number = name.number;
-		read = wb_idb_repair_read_catalogue(io, entry->text, &one.catalogue, &checksum);
+		read = wb_idb_repair_read_catalogue(io, entry->text, &one.catalogue, &one.checksum);
 		if (read == WB_IDB_REPAIR_GOOD) {
 			error = wb_vector_push(&hash->catalogues, &one);
 			if (error == 0)
@@ -871,31 +988,20 @@ repair_sweep_remove(
 	uint64_t h,
 	const struct wb_vector *dead)
 {
-	static const char kinds[] = "dae";
 	struct wb_vector names;
 	struct wb_idb_repair_name *entry;
-	struct wb_idb_name under;
 	const uint64_t *k;
-	char prefix[WB_IDB_NAME_MAX];
 	int error;
-	size_t kind;
 	size_t i;
 
 	/* The names are gathered first, so that nothing is asked for without all of them. */
 	wb_vector_init(&names, sizeof(struct wb_idb_repair_name));
 	for (i = 0; i < dead->count; i++) {
 		k = wb_vector_at(dead, i);
-		for (kind = 0; kinds[kind] != '\0'; kind++) {
-			memset(&under, 0, sizeof(under));
-			under.kind = kinds[kind];
-			under.h = h;
-			under.k = *k;
-			wb_idb_name_prefix(&under, 2, prefix);
-			error = wb_idb_repair_names(io, prefix, &names);
-			if (error != 0) {
-				wb_vector_release(&names);
-				return WB_IDB_NO_MEMORY;
-			}
+		error = wb_idb_repair_record_names(io, h, *k, 0, "dae", &names);
+		if (error != 0) {
+			wb_vector_release(&names);
+			return WB_IDB_NO_MEMORY;
 		}
 	}
 
