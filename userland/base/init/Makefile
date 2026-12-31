@@ -23,6 +23,7 @@ INIT_SOURCES := \
 	userland/base/init/child-wake.c \
 	userland/base/init/root-check.c \
 	userland/base/service/service-config.c \
+	userland/base/service/service-option.c \
 	userland/base/service/rcconf.c \
 	userland/base/service/zsv1-protocol.c \
 	userland/base/service/zsv1-server.c

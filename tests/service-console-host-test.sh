@@ -17,7 +17,7 @@ timeout 300 cc -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
 	-fsanitize=address,undefined -fno-sanitize-recover=all \
 	-I. -Iuserland/base/libedit \
 	tests/service-console-host-test.c $b/service-console.c $b/service-command.c $b/service-config.c \
-	$b/rcconf.c $b/zsv1-protocol.c $b/zsv1-client.c userland/base/libedit/readline.c \
+	$b/service-option.c $b/rcconf.c $b/zsv1-protocol.c $b/zsv1-client.c userland/base/libedit/readline.c \
 	-o "$work/console" >"$work/build.log" 2>&1 ||
 	{ cat "$work/build.log"; echo "service-console-host-test: FAIL (does not build)"; exit 1; }
 ASAN_OPTIONS=detect_leaks=0 timeout 60 /usr/bin/python3 -I tests/service-console-host-test.py "$work/console"

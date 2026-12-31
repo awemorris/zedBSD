@@ -68,6 +68,9 @@ service_console_print_help(
 		       "  enable NAME    enable a service persistently\n"
 		       "  disable NAME   disable a service persistently\n"
 		       "  reload         reload persistent policy\n"
+		       "  option NAME [list]             show the options of a service\n"
+		       "  option NAME set OPTION VALUE   change an option persistently\n"
+		       "  option NAME unset OPTION       set an option back to its default\n"
 		       "  help, ?        show this help\n"
 		       "  exit, quit     leave the console\n") < 0
 		   ? -1

@@ -258,6 +258,8 @@ static void case_desktop_shown_restart(void);
 static void case_desktop_shown_requires(void);
 static void case_last_round(void);
 static void case_last_replaced(void);
+static void case_rcconf_broken(void);
+static void case_rcconf_defaults_broken(void);
 
 /* Reads the host's monotonic clock, which the control socket's own waits use. */
 static uint64_t
@@ -719,6 +721,18 @@ test_mkdir(
 	errno = ENXIO;
 	return -1;
 }
+
+/*
+ * The two configuration files init reads, which the cases of an unreadable
+ * configuration choose among those of the tree.
+ */
+#include "userland/base/service/rcconf.h"
+static const char *test_rcconf_path = "userland/base/etc/rc.conf";
+static const char *test_defaults_path = "userland/base/etc/defaults/rc.conf";
+static int test_load_system(struct rcconf_model *model);
+#undef RCCONF_DEFAULTS_PATH
+#define RCCONF_DEFAULTS_PATH test_defaults_path
+#define rcconf_load_system test_load_system
 
 #define kill test_kill
 #define open test_open
@@ -2379,6 +2393,8 @@ main(
 	case_desktop_shown_requires();
 	case_last_round();
 	case_last_replaced();
+	case_rcconf_broken();
+	case_rcconf_defaults_broken();
 	reset();
 
 	/* Reports the failed checks. */
@@ -2390,4 +2406,72 @@ main(
 	/* Succeeded: every check passed. */
 	printf("PASS\n");
 	return 0;
+}
+
+/* Reads the two files the case chose, as init reads the system's two. */
+static int
+test_load_system(
+	struct rcconf_model *model)
+{
+	return rcconf_load_merged(test_defaults_path, test_rcconf_path, model);
+}
+
+/* An rc.conf with one line indented wrongly: the boot goes on with the console's login, and a reload is refused. */
+static void
+case_rcconf_broken(
+	void)
+{
+	struct rcconf_model *snapshot;
+	struct service *getty;
+	int enabled;
+	int status;
+
+	reset();
+
+	/* A readable configuration is taken as it is. */
+	snapshot = load_boot_snapshot();
+	CHECK(snapshot != NULL && rcconf_service_enabled(snapshot, "networking", &enabled) == 0 && enabled == 1, "rcconf: a good file is used");
+	free(snapshot);
+
+	/* The broken one leaves the defaults and the console's login. */
+	test_rcconf_path = "tests/init-start-rcconf-broken.conf";
+	snapshot = load_boot_snapshot();
+	CHECK(snapshot != NULL, "rcconf: the boot has a policy");
+	if (snapshot != NULL) {
+		CHECK(rcconf_service_enabled(snapshot, "getty_console", &enabled) == 0 && enabled == 1, "rcconf: the console login is enabled");
+		CHECK(rcconf_service_enabled(snapshot, "accountd", &enabled) == 0 && enabled == 1, "rcconf: the defaults are kept");
+		CHECK(rcconf_service_enabled(snapshot, "networking", &enabled) != 0, "rcconf: nothing of the broken file is used");
+	}
+	free(snapshot);
+
+	/* A reload of it changes nothing. */
+	getty = add_service("networking", 0);
+	getty->enabled = 1;
+	status = reload_policy();
+	CHECK(status != 0, "rcconf: the reload is refused");
+	CHECK(getty->enabled == 1, "rcconf: the reload changes nothing");
+	test_rcconf_path = "userland/base/etc/rc.conf";
+}
+
+/* With the defaults broken too, the console's login is all that is enabled. */
+static void
+case_rcconf_defaults_broken(
+	void)
+{
+	struct rcconf_model *snapshot;
+	int enabled;
+
+	reset();
+	test_rcconf_path = "tests/init-start-rcconf-broken.conf";
+	test_defaults_path = "tests/init-start-defaults-broken.conf";
+
+	snapshot = load_boot_snapshot();
+	CHECK(snapshot != NULL, "rcconf defaults: the boot has a policy");
+	if (snapshot != NULL) {
+		CHECK(snapshot->service_count == 1, "rcconf defaults: one service");
+		CHECK(rcconf_service_enabled(snapshot, "getty_console", &enabled) == 0 && enabled == 1, "rcconf defaults: the console login");
+	}
+	free(snapshot);
+	test_rcconf_path = "userland/base/etc/rc.conf";
+	test_defaults_path = "userland/base/etc/defaults/rc.conf";
 }
