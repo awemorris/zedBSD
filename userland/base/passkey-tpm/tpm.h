@@ -271,7 +271,7 @@ struct tpm_work {
 /*
  * An account as the system's files have it (store.c): its user ID, whether it
  * may sign in (a person's, neither locked nor expired, with a password or
- * with "*passkey", which stands for none), and the SHA-256 of its shadow
+ * with *passkey, which stands for none), and the SHA-256 of its shadow
  * field.
  */
 struct tpm_account {

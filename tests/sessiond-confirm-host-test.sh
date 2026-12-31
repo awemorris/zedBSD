@@ -2,7 +2,7 @@
 # Builds and runs, under ASan and UBSan from the top of the tree, the host test
 # of sessiond's changes for the person at the screen:
 # tests/sessiond-confirm-host-test.c with userland/desktop/sessiond/confirm.c,
-# confirm-rules.c, auth.c and auth-policy.c, and a passkey of the test's own (a
+# confirm-rules.c, auth.c, auth-policy.c and userland/base/common/account.c, and a passkey of the test's own (a
 # shell script) in place of /usr/sbin/passkey.  The compiler is $CC, cc by
 # default.  The last line is the test's PASS or FAIL; exits 2 if it cannot
 # build.
@@ -74,7 +74,8 @@ ${CC:-cc} -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -O1 -g -fsanitize=add
     -DSESSIOND_PASSKEY_GRACE_MS=500LL -DSESSIOND_PIN_TRIES_DIRECTORY="\"$out/db\"" \
     -DSESSIOND_PIN_TRIES_PATH="\"$out/db/pin-tries\"" -DTEST_DIRECTORY="\"$out\"" \
     -o "$out/test" tests/sessiond-confirm-host-test.c userland/desktop/sessiond/confirm.c \
-    userland/desktop/sessiond/confirm-rules.c userland/desktop/sessiond/auth.c userland/desktop/sessiond/auth-policy.c ||
+    userland/desktop/sessiond/confirm-rules.c userland/desktop/sessiond/auth.c userland/desktop/sessiond/auth-policy.c \
+    userland/base/common/account.c -lcrypt ||
 	{ echo "sessiond-confirm-host-test: FAIL (build)"; exit 2; }
 timeout 150 "$out/test" 2> "$out/log"
 status=$?
