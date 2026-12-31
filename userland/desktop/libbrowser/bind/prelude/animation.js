@@ -23,6 +23,7 @@
     var SHADOW_HOST = typeof g.ShadowRoot === 'function' ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.ShadowRoot.prototype, 'host').get) : null;
     var COMPUTED_STYLE = g.getComputedStyle, STYLE_VALUE = UNCURRY(g.CSSStyleDeclaration.prototype.getPropertyValue);
     var STYLE_SET = UNCURRY(g.CSSStyleDeclaration.prototype.setProperty);
+    var ATTRIBUTE_GET = UNCURRY(g.Element.prototype.getAttribute), ATTRIBUTE_SET = UNCURRY(g.Element.prototype.setAttribute);
     var IS_ARRAY = Array.isArray, ARRAY_SORT = UNCURRY(Array.prototype.sort);
     var OBJECT_ASSIGN = Object.assign;
     var NUMBER_IS_FINITE = Number.isFinite, MATH_MAX = Math.max;
@@ -482,7 +483,7 @@
       }
       // Writes what the effect shows now into the target's style, so that it stays when the animation is gone.
       commitStyles() {
-        var target, computed, keys, values = [], style, i;
+        var target, computed, keys, values = [], style, before, i;
         if (this._cssKind >= 0) return;
         if (this._pseudo || effectPseudo(this) !== null) throw new DOMException('A pseudo-element has no style to set', 'NoModificationAllowedError');
         target = this._target;
@@ -494,7 +495,10 @@
         computed = REFLECT_APPLY(GET_COMPUTED_STYLE, g, [target]);
         keys = OBJECT_KEYS(animatedNames(this));
         for (i = 0; i < keys.length; i++) values[i] = computed.getPropertyValue(propertyName(keys[i]));
+        before = ATTRIBUTE_GET(target, 'style');
         for (i = 0; i < keys.length; i++) STYLE_SET(style, propertyName(keys[i]), values[i]);
+        // The attribute is written even when the values are the ones it had: its observers hear of it.
+        if (before !== null && ATTRIBUTE_GET(target, 'style') === before) ATTRIBUTE_SET(target, 'style', before);
       }
     }
     tag(Animation, 'Animation');
@@ -1817,8 +1821,8 @@
       return longest;
     };
 
-    // The UA's CSS animations of a view transition's pseudo-elements, as document.getAnimations() lists them: one per animation name the
-    // pseudo-element's computed style has.  Their time is the transition's (a script setting it moves them all).
+    // The CSS animations of a view transition's pseudo-elements (the UA's or the page's), as document.getAnimations() lists them: one per
+    // animation name the pseudo-element's computed style has.  Their time is the transition's (a script setting the root's moves them all).
     var vtTime = 0, vtMade = new Map();
     // The i-th of a comma list of times ("3s, 300ms") in milliseconds (the list repeats), or a keyword as it is.
     function vtTimeAt(list, i) {
@@ -1881,20 +1885,22 @@
       if (typeof native.viewTransitionNames !== 'function') return out;
       text = native.viewTransitionNames();
       if (!text) { vtMade.clear(); vtTime = 0; return out; }
+      function list(pseudo) {
+        var cs = REFLECT_APPLY(nativeGetComputedStyle, g, [document.documentElement, pseudo]), names = cs.animationName;
+        if (!names || names === 'none') return;
+        names.split(',').forEach(function (n, i) {
+          var key = pseudo + '#' + i + n.trim(), made = vtMade.get(key);
+          if (!made) { made = new ViewTransitionAnimation(ANIM, pseudo, n.trim(), cs); made._index = i; vtMade.set(key, made); }
+          keys.add(key);
+          out.push(made);
+        });
+      }
+      list('::view-transition');
       text.split('\n').forEach(function (line) {
         var sp = line.lastIndexOf(' '), name;
         if (!line || sp < 0) return;
         name = line.slice(0, sp);
-        ['group', 'image-pair', 'old', 'new'].forEach(function (kind) {
-          var pseudo = '::view-transition-' + kind + '(' + name + ')', cs = REFLECT_APPLY(nativeGetComputedStyle, g, [document.documentElement, pseudo]), names = cs.animationName;
-          if (!names || names === 'none') return;
-          names.split(',').forEach(function (n, i) {
-            var key = pseudo + '#' + i + n.trim(), made = vtMade.get(key);
-            if (!made) { made = new ViewTransitionAnimation(ANIM, pseudo, n.trim(), cs); made._index = i; vtMade.set(key, made); }
-            keys.add(key);
-            out.push(made);
-          });
-        });
+        ['group', 'image-pair', 'old', 'new'].forEach(function (kind) { list('::view-transition-' + kind + '(' + name + ')'); });
       });
       return out;
     }

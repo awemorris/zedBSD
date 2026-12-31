@@ -168,6 +168,7 @@ static int input_equal_folded(const struct vm_string *string, const char *ascii)
 static int input_picker(const struct dom_element *element);
 static int input_has_token(const struct vm_string *string, const char *token);
 static int input_shown_document(struct page *page, const struct dom_document *document, const struct dom_element *element);
+static int input_canvas_rendered(struct page *page, const struct layout_tree *tree, const struct dom_node *node);
 static int input_rendered(struct page *page, const struct layout_tree *tree, const struct dom_node *node);
 static struct dom_node *input_next(const struct dom_node *node, const struct dom_node *root);
 static int input_link_of(struct page *page, const struct dom_node *node, struct wb_buffer *href, int *found);
@@ -884,7 +885,7 @@ page_focus_move(
 	size_t next;
 	long order;
 	int connected;
-	int from_negative;
+	int from_outside;
 	int has_mark;
 	int mark_before;
 	int mark_end;
@@ -1024,9 +1025,12 @@ page_focus_move(
 			place = index;
 	}
 
-	/* A focused element with a negative tabindex is no stop: the order again, with it in its place in the tree. */
-	from_negative = current != NULL && index == count && input_focusable(page, current, &order) && order < 0;
-	if (from_negative) {
+	/*
+	 * A focused element with a negative tabindex is no stop, nor is one under a
+	 * host or a slot with one: the order again, with it in its place in the tree.
+	 */
+	from_outside = current != NULL && index == count && input_focusable(page, current, &order);
+	if (from_outside) {
 		page->tab_start = current;
 		count = 0;
 		error = input_order(page, page->document, stops, &count, 0);
@@ -1082,7 +1086,7 @@ page_focus_move(
 	wrap = 0;
 	if (!backward &&
 	    count > 0 &&
-	    (from_negative || (has_mark && mark_wrap)))
+	    (from_outside || (has_mark && mark_wrap)))
 		wrap = 1;
 	chosen = NULL;
 	memset(&groups, 0, sizeof(groups));
@@ -1198,6 +1202,28 @@ input_scope_owner(
 	if (element->shadow_root != NULL)
 		return 1;
 	return dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SLOT);
+}
+
+/* Tells whether the element that Tab's order is gathered again for is in the scope an element owns, or in one inside it. */
+static int
+input_scope_holds_start(
+	const struct page *page,
+	const struct dom_element *owner)
+{
+	const struct dom_node *node;
+
+	/* Only while the order is gathered for one. */
+	if (page->tab_start == NULL)
+		return 0;
+
+	/* Up from the element, by the slots and the hosts it is shown in. */
+	node = dom_event_parent(&page->tab_start->node, &page->tab_start->node, 1);
+	while (node != NULL) {
+		if (node == &owner->node)
+			return 1;
+		node = dom_event_parent(node, node, 1);
+	}
+	return 0;
 }
 
 /* Finds the node after another in a scope's tree order, within a root: the subtrees of the scopes it owns are left out. */
@@ -1331,11 +1357,17 @@ input_scope_gather(
 			stop = 1;
 		owner = input_scope_owner(element);
 
-		/* An owner of a scope takes its tabindex's place, or the first when it has none; a negative one leaves its scope out too. */
+		/*
+		 * An owner of a scope takes its tabindex's place, or the first when it has none.  A negative one leaves its scope
+		 * out too, unless the order starts in it: the move goes on from there.
+		 */
 		if (owner) {
 			set = input_tabindex(page, element, &value);
-			if (set == INPUT_TABINDEX_SET && value < 0)
-				continue;
+			if (set == INPUT_TABINDEX_SET && value < 0) {
+				owner = input_scope_holds_start(page, element);
+				if (!owner && !stop)
+					continue;
+			}
 			if (!focusable)
 				order = set == INPUT_TABINDEX_SET ? value : 0;
 		}
@@ -5787,7 +5819,8 @@ input_frame_shown(
  * that visibility does not hide (an SVG element is drawn with the picture
  * of its outermost svg, an area with its img, input_box_node).  One in the
  * content that content-visibility auto skips now is drawn when it would be
- * with that content shown (page_auto_shown).
+ * with that content shown (page_auto_shown), and one inside a drawn canvas,
+ * which stands for what the canvas shows, when it would have a box.
  */
 static int
 input_rendered(
@@ -5807,6 +5840,11 @@ input_rendered(
 	/* Its first box (the search ends there). */
 	box = layout_box_of(tree, drawn);
 	if (box == NULL) {
+		/* The content of a canvas has no boxes. */
+		shown = input_canvas_rendered(page, tree, node);
+		if (shown)
+			return 1;
+
 		/* One without a box is not drawn, unless content-visibility auto skips it (the focus shows it), as it does in the page's own document only. */
 		if (tree != &page->layout)
 			return 0;
@@ -5822,6 +5860,61 @@ input_rendered(
 
 	/* The element is drawn. */
 	return 1;
+}
+
+/*
+ * Tells whether an element without a box is in the content of a canvas that is
+ * drawn, and would be drawn itself: nothing from it up to the canvas has no
+ * display, and visibility does not hide it.
+ */
+static int
+input_canvas_rendered(
+	struct page *page,
+	const struct layout_tree *tree,
+	const struct dom_node *node)
+{
+	const struct dom_node *canvas;
+	const struct dom_node *walk;
+	const struct layout_box *box;
+	struct css_style *style;
+	int found;
+	int shown;
+	int error;
+
+	/* The nearest canvas around an element. */
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	canvas = dom_flat_parent(node);
+	found = 0;
+	while (canvas != NULL && !found) {
+		found = dom_element_is(canvas, DOM_NS_HTML, DOM_TAG_CANVAS);
+		if (!found)
+			canvas = dom_flat_parent(canvas);
+	}
+	if (!found)
+		return 0;
+
+	/* The canvas has a box. */
+	box = layout_box_of(tree, canvas);
+	if (box == NULL)
+		return 0;
+
+	/* The styles of the element and of what is between the two, which the layout made no boxes of. */
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return 0;
+	shown = 1;
+	for (walk = node; walk != canvas && shown; walk = dom_flat_parent(walk)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		error = page_computed_style(page, (struct dom_element *)walk, style);
+		if (error != 0 || style->display == CSS_DISPLAY_NONE || (walk == node && style->visibility != 0))
+			shown = 0;
+	}
+	free(style);
+
+	/* Reports whether it would be drawn. */
+	return shown;
 }
 
 /*

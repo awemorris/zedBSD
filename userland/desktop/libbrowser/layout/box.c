@@ -246,6 +246,7 @@ static int box_table_column_add(struct layout_tree *tree, struct layout_box *tab
 static int box_is_table_part(const struct layout_box *box);
 static struct layout_box *box_anonymous_of(struct layout_tree *tree, const struct layout_box *parent, int display);
 static int box_flex_items(struct layout_tree *tree, struct layout_box *box);
+static int box_transition_hold(struct layout_tree *tree, struct layout_box *top);
 static int box_build_transition(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *root);
 static void box_anonymous_style(const struct css_style *parent, struct css_style *style);
 static int box_marker(struct layout_tree *tree, struct layout_box *box, int number);
@@ -2196,7 +2197,9 @@ layout_paint_map_plain(
 	const struct layout_box *box,
 	const struct layout_paint_map *map)
 {
+	const struct layout_box *child;
 	float larger;
+	int blank;
 
 	/* A perspective, or a move about the eye that the painting of items one by one does not make. */
 	if (map->e != 0.0f || map->f != 0.0f || map->g != 0.0f || map->h != 0.0f)
@@ -2208,10 +2211,17 @@ layout_paint_map_plain(
 	if (map->a < 0.0f || map->d < 0.0f)
 		return 0;
 
-	/* Two factors, over something that may be text. */
+	/* About the same factor on both axes. */
 	larger = fmaxf(map->a, map->d);
-	if (box->first_child != NULL && fabsf(map->a - map->d) > 0.01f * larger)
-		return 0;
+	if (fabsf(map->a - map->d) <= 0.01f * larger)
+		return 1;
+
+	/* Two factors, over something that may be text (the spaces between a box's tags paint nothing). */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		blank = box_is_whitespace(child);
+		if (!blank)
+			return 0;
+	}
 
 	/* Succeeded: a plain scale. */
 	return 1;
@@ -7291,8 +7301,13 @@ box_transition_pseudo(
 {
 	struct layout_box *box;
 
+	/* The time a script set to its animations is shown by a paused one too. */
+	if (name != NULL && pseudo >= CSS_PSEUDO_ELEMENT_VT_GROUP && pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW &&
+	    name->elapsed_set[pseudo - CSS_PSEUDO_ELEMENT_VT_GROUP])
+		siblings |= CSS_VT_TIMED;
+
 	*error = css_engine_compute_vt_pseudo(css, element, pseudo, name != NULL ? name->name : NULL, name != NULL ? name->classes : NULL, siblings,
-	    layout_transition_elapsed(tree->transition, name, pseudo - CSS_PSEUDO_ELEMENT_VT_GROUP), parent_style, style);
+	    layout_transition_elapsed(tree->transition, name, pseudo - CSS_PSEUDO_ELEMENT_VT_GROUP, NULL), parent_style, style);
 	if (*error != 0)
 		return NULL;
 
@@ -7326,6 +7341,37 @@ box_transition_pseudo(
 		box->out_of_flow = 1;
 	box_append(parent, box);
 	return box;
+}
+
+/*
+ * Puts the ::view-transition box in the viewport, where it stays as the page scrolls: that is its containing block whatever its
+ * position is, and one in the flow fills it from its corner.
+ */
+static int
+box_transition_hold(
+	struct layout_tree *tree,
+	struct layout_box *top)
+{
+	struct css_style *own;
+	int side;
+
+	/* A fixed one is there already. */
+	if (top->style->position == CSS_POSITION_FIXED)
+		return 0;
+	own = layout_style_w(tree, top);
+	if (own == NULL)
+		return ENOMEM;
+
+	/* A box of the flow has no offsets of its own. */
+	if (own->position != CSS_POSITION_ABSOLUTE) {
+		for (side = 0; side < 4; side++)
+			box_transition_px(&own->offset[side], 0);
+	}
+
+	/* Held: a fixed box. */
+	own->position = CSS_POSITION_FIXED;
+	top->out_of_flow = 1;
+	return 0;
 }
 
 /*
@@ -7384,6 +7430,13 @@ box_build_transition(
 	image_style = root_style + 3;
 	error = 0;
 	top = box_transition_pseudo(tree, css, element, root, root->style, CSS_PSEUDO_ELEMENT_VT_ROOT, NULL, CSS_VT_FIRST | CSS_VT_LAST, root_style, &error);
+	if (top != NULL) {
+		error = box_transition_hold(tree, top);
+		if (error != 0) {
+			free(root_style);
+			return error;
+		}
+	}
 	for (index = 0; top != NULL && error == 0 && index < transition->count; index++) {
 		name = &transition->names[index];
 		if (!name->has_old && !name->has_new)
@@ -7401,7 +7454,7 @@ box_build_transition(
 		if (group == NULL)
 			continue;
 		memset(&rect, 0, sizeof(rect));
-		layout_transition_group_rect(name, group->style, layout_transition_elapsed(transition, name, 0), &rect);
+		layout_transition_group_rect(name, group->style, layout_transition_elapsed(transition, name, 0, group->style), &rect);
 		group_own = layout_style_w(tree, group);
 		if (group_own == NULL) {
 			free(root_style);
@@ -7483,7 +7536,7 @@ box_build_transition(
 			/* The UA's animations fade the old image out and the new one in. */
 			if (image->style->animation_name != NULL &&
 			    vm_string_equal_ascii(image->style->animation_name, which == 0 ? "-ua-view-transition-fade-out" : "-ua-view-transition-fade-in")) {
-				progress = layout_transition_progress(image->style, layout_transition_elapsed(transition, name, which == 0 ? 2 : 3));
+				progress = layout_transition_progress(image->style, layout_transition_elapsed(transition, name, which == 0 ? 2 : 3, image->style));
 				image_own->opacity = which == 0 ? 1.0f - progress : progress;
 			}
 		}

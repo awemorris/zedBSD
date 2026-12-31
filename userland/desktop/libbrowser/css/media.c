@@ -273,6 +273,7 @@ static void media_alone_value(struct css_media_test *test);
 static int media_name_find(const struct css_token *token, unsigned features);
 static int media_kind_of(int feature);
 static int media_font_unit(const struct css_token *token);
+static int media_measured_unit(const struct css_token *token);
 static int media_varies(const struct css_token *tokens, size_t count, unsigned features, int *varies);
 static int media_value(const struct css_token *tokens, size_t count, int kind, const struct css_media_env *env, float *value);
 static int media_ratio(const struct css_token *tokens, size_t count, const struct css_media_env *env, float *value);
@@ -303,6 +304,7 @@ static int media_calc_sum(const struct css_token *tokens, size_t count, size_t *
 static int media_calc_close(const struct css_token *tokens, size_t count, size_t *index);
 static float media_font_measure(const struct css_media_env *env, int measure, int root);
 static int media_length_unit(const struct css_token *token, const struct css_media_env *env, float *value);
+static int media_query_unit(const struct css_token *token, const struct css_media_env *env, float *size);
 static int media_resolution_unit(const struct css_token *token, float *value);
 
 /*
@@ -2078,9 +2080,30 @@ media_font_unit(
 	return 0;
 }
 
+/* Tells whether a token's unit is one a font measures (ex, ch, cap, ic and their root forms). */
+static int
+media_measured_unit(
+	const struct css_token *token)
+{
+	static const char *const units[] = {"ex", "ch", "rex", "rch", "cap", "rcap", "ic", "ric"};
+	size_t index;
+	int same;
+
+	/* Compares with each of them. */
+	for (index = 0; index < sizeof(units) / sizeof(units[0]); index++) {
+		same = css_ident_equal(token, units[index]);
+		if (same)
+			return 1;
+	}
+
+	/* Not one of them. */
+	return 0;
+}
+
 /*
  * Tells whether a value must be measured at each test: it has a viewport
- * unit, or, in a container's query, a unit of its font.
+ * unit or a unit a font measures, or, in a container's query, any unit of its
+ * font.
  */
 static int
 media_varies(
@@ -2095,6 +2118,7 @@ media_varies(
 	int fixed;
 	int measured;
 	int font;
+	int measured_unit;
 
 	/* A stand-in environment tells a viewport unit from an unknown one. */
 	memset(&probe, 0, sizeof(probe));
@@ -2113,13 +2137,14 @@ media_varies(
 		fixed = media_length_unit(&tokens[index], NULL, &ignored);
 		measured = media_length_unit(&tokens[index], &probe, &ignored);
 		font = media_font_unit(&tokens[index]);
+		measured_unit = media_measured_unit(&tokens[index]);
 
 		/* A viewport unit is one that only the environment gives. */
 		if (fixed != 0 && measured == 0)
 			*varies = 1;
 
-		/* A container's font is known only when it is measured. */
-		if (font && (features & CSS_MEDIA_FEATURES_CONTAINER) != 0U)
+		/* A font is known only when it is measured: the initial one for the units that are not ratios of its size, a container's for all. */
+		if (measured_unit || (font && (features & CSS_MEDIA_FEATURES_CONTAINER) != 0U))
 			*varies = 1;
 	}
 
@@ -2427,6 +2452,10 @@ media_test_holds(
 		return holds;
 	}
 
+	/* Nor is a size of a container without one. */
+	if (env->sizeless)
+		return -1;
+
 	/* A discrete feature was decided when it was read. */
 	feature = media_names[test->name].feature;
 	if (feature == MEDIA_FEATURE_DISCRETE)
@@ -2629,10 +2658,11 @@ media_font_measure(
 	float size;
 	float ratio;
 
-	/* The environment's own measure, where it has a font to ask. */
+	/* The environment's own measure, where it has a font to ask; a negative one leaves the ratio. */
 	if (env != NULL && env->measure != NULL) {
 		measured = env->measure(env->measure_context, measure, root);
-		return measured;
+		if (measured >= 0.0f)
+			return measured;
 	}
 
 	/* The size the unit is a ratio of. */
@@ -2680,6 +2710,7 @@ media_length_unit(
 	float rem;
 	float line;
 	float root_line;
+	int error;
 
 	/* The font sizes. */
 	number = (float)token->number;
@@ -2776,9 +2807,16 @@ media_length_unit(
 		return 0;
 	}
 
-	/* The viewport units (with the d, s and l forms of the same size). */
+	/* The container-relative units, of the query containers around the one a condition is about, else of the viewport. */
 	if (env == NULL)
 		return EINVAL;
+	error = media_query_unit(token, env, &scale);
+	if (error == 0) {
+		*value = number * scale / 100.0f;
+		return 0;
+	}
+
+	/* The viewport units (with the d, s and l forms of the same size). */
 	rest = *token;
 	if (rest.length >= 3U && (rest.text[1] == 'v' || rest.text[1] == 'V') &&
 	    (rest.text[0] == 'd' || rest.text[0] == 'D' ||
@@ -2798,6 +2836,46 @@ media_length_unit(
 	else
 		return EINVAL;
 	*value = number * scale / 100.0f;
+	return 0;
+}
+
+/* Gives the size a container-relative unit is a hundredth of in an environment; EINVAL for any other unit. */
+static int
+media_query_unit(
+	const struct css_token *token,
+	const struct css_media_env *env,
+	float *size)
+{
+	static const char *const units[] = {"cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"};
+	float sides[2];
+	size_t unit;
+	int vertical;
+	int same;
+
+	/* Which of them it is. */
+	for (unit = 0; unit < sizeof(units) / sizeof(units[0]); unit++) {
+		same = css_ident_equal(token, units[unit]);
+		if (same)
+			break;
+	}
+	if (unit == sizeof(units) / sizeof(units[0]))
+		return EINVAL;
+
+	/* The two sizes. */
+	sides[0] = env->viewport_width;
+	sides[1] = env->viewport_height;
+	for (vertical = 0; vertical < 2 && env->query_size != NULL; vertical++)
+		sides[vertical] = env->query_size(env->measure_context, vertical);
+
+	/* The inline and block sizes follow the writing mode of what the condition is about. */
+	if (unit < 4U)
+		*size = sides[unit < 2U ? unit : (unit - 2U) ^ (size_t)(env->vertical != 0)];
+	else if ((unit == 4U) == (sides[0] < sides[1]))
+		*size = sides[0];
+	else
+		*size = sides[1];
+
+	/* Succeeded: the size. */
 	return 0;
 }
 

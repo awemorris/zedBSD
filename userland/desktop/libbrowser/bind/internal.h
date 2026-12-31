@@ -627,6 +627,8 @@ struct bind_window {
 	int dark;
 	/* A frame's document is holding its painting (a view transition's update callback is running): the page shows the last one. */
 	int frame_hold;
+	/* Whether the updates of its rendering wait: no animation frame of it runs (a view transition's update callback has not settled). */
+	int frames_suppressed;
 	/* The document's origin, fixed when the document is made; a later change of its URL does not change it. */
 	struct bind_origin origin;
 	/* The document's origin is an opaque one (always the same as the origin's kind): its origin is null. */
@@ -678,6 +680,10 @@ struct bind_window {
 	int unloading;
 	/* Set when a frame's window goes with its element or the page around it, not for another document: its history hands nothing over. */
 	int going;
+	/* Set when a frame's element left its document (not the page around it): its navigations under way are aborted. */
+	int removed;
+	/* Set when a frame's documents heard beforeunload for the navigation its script is about to make (bind_frame_navigate takes it). */
+	int unload_asked;
 	/* Set while the window's document is hidden (visibilityState "hidden"): page_hidden or background. */
 	int hidden;
 	/* Set from the page's pagehide until it is shown again (the document is left or kept for the history). */
@@ -762,6 +768,8 @@ struct bind_window {
 	 */
 	int custom_forms;
 	int custom_form_ids;
+	/* Whether a script's reset() resets a form now: its custom elements hear of it before that call returns. */
+	int reset_called;
 	/*
 	 * The prelude's function the page's parser calls to build a custom element (traced, NULL until the prelude sets it), and
 	 * how many of its constructors and first attribute callbacks run now: they may not write into the parser.
@@ -898,6 +906,8 @@ struct bind_window {
 	int top_navigation_foreign;
 	/* Whether a script asked for it without a user's activation (the request then carries no Sec-Fetch-User). */
 	int top_navigation_scripted;
+	/* Whether window.stop() was called and the program has not given up the load it may have started (bind_take_stop). */
+	int top_stop;
 	/* That window's referrer URL when it was another's (NULL: the window's own document's; "": none). */
 	char *top_navigation_referrer;
 	/* The rules that go with the navigation, which its redirects are asked of (NULL: none). */
@@ -1001,6 +1011,8 @@ struct bind_window {
 	/* The prelude's function of the video frame callbacks (NULL until the prelude sets it), and whether a new picture waits for it. */
 	struct vm_cell *video_frame_hook;
 	int video_frames;
+	/* The function the next update of the rendering calls once at its end (a view transition's capture of the old state; NULL: none). */
+	struct vm_cell *rendering_end;
 	/* The head of the OffscreenCanvases whose pictures wait for the next rendering update (canvas-placeholder.c). */
 	struct vm_cell *canvas_noted;
 	/* The message prelude's function that sends the picture of one whose canvas is in another agent (NULL until set). */
@@ -2752,6 +2764,8 @@ int bind_surface_event_attach(struct bind_window *window, uint32_t number, vm_va
 int bind_fire_visibility_event(struct vm_cover cover, struct bind_window *window, vm_value target, int skipped);
 /* Makes a trusted PromiseRejectionEvent of the window; the caller has pinned *value's slot. */
 int bind_surface_rejection_event(struct bind_window *window, const char *type, int cancelable, vm_value promise, vm_value reason, vm_value *value, struct bind_event **event);
+/* Makes a trusted WebGLContextEvent of the window; the caller has pinned *value's slot. */
+int bind_surface_webgl_event(struct bind_window *window, const char *type, int cancelable, const char *message, vm_value *value, struct bind_event **event);
 struct dom_node *bind_surface_event_source(const struct bind_event *event);
 int bind_event_init_mouse(struct vm_realm *realm, vm_value init, struct bind_event *event);
 void bind_event_set_mouse(const struct bind_window *window, struct bind_event *event, const struct bind_mouse *mouse);
