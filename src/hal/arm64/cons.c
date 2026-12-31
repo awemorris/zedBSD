@@ -18,6 +18,8 @@
  *
  * The console keeps a grid of text cells and paints it as the loader's text
  * screen and the kernel's console look: dark characters on a white screen.
+ * The kernel's console takes the grid and the screen over from a copy of
+ * them (drivers/generic/early-text.h).
  *
  * Input is not handled here. The UART's receive side belongs to a
  * driver, which turns its bytes into input events like any other
@@ -29,6 +31,7 @@
  */
 
 #include <hal/hal.h>
+#include "drivers/generic/early-text.h"
 #include "drivers/generic/text-draw.h"
 #include "bsp.h"
 #include "watch.h"
@@ -101,11 +104,19 @@ static volatile unsigned output_lock;
  */
 static bool cons_hidden;
 
+/*
+ * The copy of the screen the kernel's console goes on from.  Filled under
+ * the output lock by arm64_cons_early_text(), and read by the caller after
+ * that.
+ */
+static struct drv_early_text early_text;
+
 static bool output_enter(void);
 static void output_leave(bool interrupts_enabled);
 static void draw_locked(unsigned row, unsigned column);
 static void update_cursor_locked(void);
 static void draw_all_locked(void);
+static void fill_early_text_locked(const struct drv_text_layout *layout);
 static void clear_row_locked(unsigned row);
 static void clear_locked(void);
 static void scroll_locked(void);
@@ -248,6 +259,37 @@ arm64_cons_reveal_fatal(
 }
 
 /*
+ * Copies what the screen shows for the kernel's console to go on from.
+ * Returns NULL without a framebuffer, while a quiet start keeps the screen
+ * black, and once the framebuffer was given up.
+ */
+const struct drv_early_text *
+arm64_cons_early_text(
+	void)
+{
+	const struct drv_text_layout *layout;
+	const struct drv_early_text *taken;
+	bool interrupts_enabled;
+	int ready;
+
+	/* Copies the grid as it stands, with no character half drawn. */
+	interrupts_enabled = output_enter();
+
+	taken = NULL;
+	ready = arm64_framebuffer_ready();
+	layout = arm64_framebuffer_layout();
+	if (ready && layout != NULL && !cons_hidden) {
+		fill_early_text_locked(layout);
+		taken = &early_text;
+	}
+
+	output_leave(interrupts_enabled);
+
+	/* Succeeded: the copy, or NULL when there is nothing to go on from. */
+	return taken;
+}
+
+/*
  * Gives the framebuffer up to the kernel's console, which took the early
  * console's window of it over and removes it.  The kernel prints through
  * its own console by then, so nothing here paints again; the view goes
@@ -368,6 +410,40 @@ draw_all_locked(
 
 	/* Puts the cursor back on its cell. */
 	update_cursor_locked();
+}
+
+/* Writes the grid, the cursor and the place of the grid into the copy for the kernel's console. */
+static void
+fill_early_text_locked(
+	const struct drv_text_layout *layout)
+{
+	uint32_t width;
+	uint32_t height;
+	const struct cell *c;
+	unsigned row;
+	unsigned column;
+
+	/* The screen and the grid's place on it. */
+	arm64_framebuffer_size(&width, &height);
+	early_text.version = DRV_EARLY_TEXT_VERSION;
+	early_text.width = width;
+	early_text.height = height;
+	early_text.columns = layout->columns;
+	early_text.rows = layout->rows;
+	early_text.cell_width = layout->cell_width;
+	early_text.cell_height = layout->cell_height;
+	early_text.left = layout->left;
+	early_text.top = layout->top;
+	early_text.cursor_row = cursor_row;
+	early_text.cursor_column = cursor_column;
+
+	/* The cells, row after row of the screen's columns. */
+	for (row = 0; row < layout->rows; row++) {
+		for (column = 0; column < layout->columns; column++) {
+			c = &shadow[row][column];
+			early_text.cells[row * layout->columns + column] = (uint16_t)(((uint16_t)c->attribute << 8) | c->character);
+		}
+	}
 }
 
 /* Fills one row with blanks. */

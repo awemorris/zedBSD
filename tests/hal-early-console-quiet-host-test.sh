@@ -97,6 +97,8 @@ for arch in arm64 riscv64; do
 	done
 	run "$arch" early 3
 	run "$arch" early 60
+	run "$arch" record ""
+	run "$arch" record "kmsg=quiet"
 done
 run arm64 watch
 

@@ -20,13 +20,17 @@
  *                   far, later characters follow, a second reveal does nothing.
  *   handed          once the kernel's console is published the reveal paints
  *                   nothing.
- *   look W H ORDER  the text of a screen of that size and pixel order (rgbx or
+ *   look W H ORDER [PPM]
+ *                   the text of a screen of that size and pixel order (rgbx or
  *                   bgrx) is the same, pixel by pixel, as the shared text
- *                   drawing paints it.
+ *                   drawing paints it; PPM names a file for a picture of it.
  *   early N         N lines written before the screen is attached appear on
  *                   it, the last ones and the cursor kept.
  *   watch           (arm64) the stall report's cells are white on blue, down
  *                   to the last row of the grid.
+ *   record LINE     the record handed to the kernel's console describes what
+ *                   the screen shows, and there is none before a screen, after
+ *                   it is given up or on a quiet start.
  *
  * The expected screens are painted here from a model of the grid kept by the
  * test, never from the console's own copy.  Every scene also checks that
@@ -41,6 +45,7 @@
 #include <hal/hal.h>
 #include <kern/boot.h>
 
+#include "drivers/generic/early-text.h"
 #include "drivers/generic/text-draw.h"
 
 #if defined(TEST_ARM64)
@@ -126,8 +131,11 @@ static void scene_quiet(void);
 static void scene_loud(const char *line);
 static void scene_reveal(void);
 static void scene_handed(void);
-static void scene_look(void);
+static void scene_look(const char *picture);
+static void save_picture(const char *path);
 static void scene_early(unsigned lines);
+static void scene_record(const char *line);
+static void release(void);
 #if defined(TEST_ARM64)
 static void scene_watch(void);
 #endif
@@ -166,15 +174,17 @@ main(
 	} else if (argc >= 2 && strcmp(argv[1], "handed") == 0) {
 		scene_handed();
 	} else if (argc >= 5 && strcmp(argv[1], "look") == 0) {
-		scene_look();
+		scene_look(argc > 5 ? argv[5] : NULL);
 	} else if (argc >= 3 && strcmp(argv[1], "early") == 0) {
 		scene_early((unsigned)atoi(argv[2]));
+	} else if (argc >= 3 && strcmp(argv[1], "record") == 0) {
+		scene_record(argv[2]);
 #if defined(TEST_ARM64)
 	} else if (argc >= 2 && strcmp(argv[1], "watch") == 0) {
 		scene_watch();
 #endif
 	} else {
-		fprintf(stderr, "usage: %s quiet|loud LINE|reveal|handed|look W H rgbx|bgrx|early N|watch\n", argv[0]);
+		fprintf(stderr, "usage: %s quiet|loud LINE|reveal|handed|look W H rgbx|bgrx|early N|record LINE|watch\n", argv[0]);
 		return 2;
 	}
 	check(memcmp(screen, shown, screen_pixels * 4U) == 0, "every changed pixel is written through");
@@ -323,6 +333,14 @@ reveal(
 	arm64_cons_reveal_fatal();
 }
 
+/* Gives the screen up as the kernel's console does. */
+static void
+release(
+	void)
+{
+	arm64_cons_framebuffer_release();
+}
+
 #else
 
 /* The board's names and the loader's handoff are not part of these scenes. */
@@ -405,6 +423,14 @@ reveal(
 	void)
 {
 	riscv64_cons_reveal_fatal();
+}
+
+/* Gives the screen up as the kernel's console does. */
+static void
+release(
+	void)
+{
+	riscv64_cons_detach_screen();
 }
 
 #endif
@@ -642,12 +668,46 @@ scene_handed(
 /* A screen of a given size and order shows the text as the shared drawing paints it. */
 static void
 scene_look(
-	void)
+	const char *picture)
 {
 	setup("");
 	write_lines();
 	put("the last line, with no newline");
 	check_screen("the screen is the shared drawing's");
+	if (picture != NULL)
+		save_picture(picture);
+}
+
+/* Writes the screen to a PPM file. */
+static void
+save_picture(
+	const char *path)
+{
+	FILE *file;
+	uint32_t pixel;
+	unsigned index;
+	unsigned red;
+	unsigned blue;
+
+	file = fopen(path, "wb");
+	if (file == NULL) {
+		check(0, "the picture is written");
+		return;
+	}
+	fprintf(file, "P6\n%u %u\n255\n", screen_width, screen_height);
+	for (index = 0; index < screen_pixels; index++) {
+		pixel = screen[index];
+		red = (pixel >> 16) & 0xffU;
+		blue = pixel & 0xffU;
+		if (screen_rgbx) {
+			red = pixel & 0xffU;
+			blue = (pixel >> 16) & 0xffU;
+		}
+		fputc((int)red, file);
+		fputc((int)((pixel >> 8) & 0xffU), file);
+		fputc((int)blue, file);
+	}
+	fclose(file);
 }
 
 /* Lines written before the screen is attached appear on it, the last ones kept. */
@@ -669,6 +729,62 @@ scene_early(
 	check_screen("the early lines are on the screen");
 	put("\nand after\n");
 	check_screen("the text goes on");
+}
+
+/*
+ * The record for the kernel's console: none before a screen and after it is
+ * given up, none on a quiet start, and otherwise the grid as the screen
+ * shows it.
+ */
+static void
+scene_record(
+	const char *line)
+{
+	const struct drv_early_text *record;
+	struct drv_text_layout layout;
+	unsigned row;
+	unsigned column;
+	unsigned wrong;
+	uint16_t wanted;
+
+	start(line);
+	record = hal_get_arch_handoff("early.text");
+	check(record == NULL, "no record before a screen");
+	attach();
+	take_grid();
+	write_lines();
+	put("cursor here");
+
+	record = hal_get_arch_handoff("early.text");
+	if (strstr(line, "kmsg=quiet") != NULL) {
+		check(record == NULL, "no record of a quiet screen");
+		return;
+	}
+	check(record != NULL, "a record of the screen");
+	if (record == NULL)
+		return;
+
+	/* The grid's place, the cursor and every cell. */
+	drv_text_layout_make(&layout, screen_width, screen_height);
+	check(record->version == DRV_EARLY_TEXT_VERSION, "the record's version");
+	check(record->width == screen_width && record->height == screen_height, "the screen's size");
+	check(record->columns == layout.columns && record->rows == layout.rows, "the grid's size");
+	check(record->cell_width == layout.cell_width && record->cell_height == layout.cell_height, "the cell's size");
+	check(record->left == layout.left && record->top == layout.top, "the grid's corner");
+	check(record->cursor_row == model_row && record->cursor_column == model_column, "the cursor");
+	wrong = 0;
+	for (row = 0; row < layout.rows; row++) {
+		for (column = 0; column < layout.columns; column++) {
+			wanted = (uint16_t)(0x0700U | (uint8_t)model[row][column]);
+			if (record->cells[row * layout.columns + column] != wanted)
+				wrong++;
+		}
+	}
+	check(wrong == 0, "the cells");
+
+	release();
+	record = hal_get_arch_handoff("early.text");
+	check(record == NULL, "no record once the screen is given up");
 }
 
 #if defined(TEST_ARM64)

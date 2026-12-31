@@ -162,6 +162,19 @@ arm64_framebuffer_clear(
 }
 
 /*
+ * Reports the screen's size in pixels; zero before a framebuffer was taken.
+ */
+void
+arm64_framebuffer_size(
+	uint32_t *pixel_width,
+	uint32_t *pixel_height)
+{
+	/* The size arm64_framebuffer_adopt() kept. */
+	*pixel_width = width;
+	*pixel_height = height;
+}
+
+/*
  * Reports where the grid of text cells stands on the screen, or NULL before
  * a framebuffer was taken.
  */

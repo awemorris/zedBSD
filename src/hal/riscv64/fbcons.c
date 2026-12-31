@@ -150,6 +150,20 @@ riscv64_fbcons_layout(
 }
 
 /*
+ * Reports the attached screen's size in pixels; zero before a screen was
+ * attached.
+ */
+void
+riscv64_fbcons_size(
+	uint32_t *width,
+	uint32_t *height)
+{
+	/* The size the board described. */
+	*width = fbcons_screen.width;
+	*height = fbcons_screen.height;
+}
+
+/*
  * Paints every pixel of the screen with one colour, 0xRRGGBB, and writes it
  * through.
  */

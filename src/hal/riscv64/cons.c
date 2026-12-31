@@ -13,11 +13,13 @@
  * of text cells from the first character on, so that the lines
  * printed before a board's screen is attached appear on it once it is;
  * from then on each change is drawn as it is made and written through to
- * the display.  Once the kernel publishes its own console, hal_putc() no
- * longer comes here.
+ * the display.  The kernel's console takes the grid and the screen over
+ * from a copy of them (drivers/generic/early-text.h); once the kernel
+ * publishes its own console, hal_putc() no longer comes here.
  */
 
 #include <hal/hal.h>
+#include "drivers/generic/early-text.h"
 #include "drivers/generic/text-draw.h"
 #include "bootinfo.h"
 #include "spin.h"
@@ -74,6 +76,14 @@ static volatile unsigned cons_lock;
  */
 static bool cons_hidden;
 
+/*
+ * The copy of the screen the kernel's console goes on from.  Filled under
+ * cons_lock by riscv64_cons_early_text(), and read by the caller after
+ * that.
+ */
+static struct drv_early_text early_text;
+
+static void fill_early_text_locked(const struct drv_text_layout *layout);
 static void paint_cell_locked(unsigned row, unsigned column);
 static void draw_cell_locked(unsigned row, unsigned column);
 static void draw_all_locked(void);
@@ -161,6 +171,37 @@ riscv64_cons_reveal_fatal(
 }
 
 /*
+ * Copies what the screen shows for the kernel's console to go on from.
+ * Returns NULL without a screen, while a quiet start keeps it black, and
+ * once the screen was given up.
+ */
+const struct drv_early_text *
+riscv64_cons_early_text(
+	void)
+{
+	const struct drv_text_layout *layout;
+	const struct drv_early_text *taken;
+	bool enabled;
+	int ready;
+
+	/* Copies the grid as it stands, with no character half drawn. */
+	enabled = riscv64_spin_lock(&cons_lock);
+
+	taken = NULL;
+	ready = riscv64_fbcons_ready();
+	layout = riscv64_fbcons_layout();
+	if (ready && layout != NULL && !cons_hidden) {
+		fill_early_text_locked(layout);
+		taken = &early_text;
+	}
+
+	riscv64_spin_unlock(&cons_lock, enabled);
+
+	/* Succeeded: the copy, or NULL when there is nothing to go on from. */
+	return taken;
+}
+
+/*
  * Gives the screen up to the kernel's console, which took the early
  * console's window of it over and removes it.  The kernel prints through
  * its own console by then, so nothing here draws again; the screen goes
@@ -179,6 +220,44 @@ riscv64_cons_detach_screen(
 	riscv64_fbcons_detach();
 
 	riscv64_spin_unlock(&cons_lock, enabled);
+}
+
+/* Writes the grid, the cursor and the place of the grid into the copy for the kernel's console. */
+static void
+fill_early_text_locked(
+	const struct drv_text_layout *layout)
+{
+	uint32_t width;
+	uint32_t height;
+	const struct cons_cell *cell;
+	uint16_t word;
+	unsigned row;
+	unsigned column;
+
+	/* The screen and the grid's place on it. */
+	riscv64_fbcons_size(&width, &height);
+	early_text.version = DRV_EARLY_TEXT_VERSION;
+	early_text.width = width;
+	early_text.height = height;
+	early_text.columns = layout->columns;
+	early_text.rows = layout->rows;
+	early_text.cell_width = layout->cell_width;
+	early_text.cell_height = layout->cell_height;
+	early_text.left = layout->left;
+	early_text.top = layout->top;
+	early_text.cursor_row = cons_row;
+	early_text.cursor_column = cons_column;
+
+	/* The cells, row after row of the screen's columns; one never written is a blank. */
+	for (row = 0; row < layout->rows; row++) {
+		for (column = 0; column < layout->columns; column++) {
+			cell = &cons_grid[row][column];
+			word = (uint16_t)((CONS_ATTRIBUTE << 8) | ' ');
+			if (cell->character != 0)
+				word = (uint16_t)(((uint16_t)cell->attribute << 8) | cell->character);
+			early_text.cells[row * layout->columns + column] = word;
+		}
+	}
 }
 
 /* Paints one cell of the grid, a blank for one never written, without writing it through. */

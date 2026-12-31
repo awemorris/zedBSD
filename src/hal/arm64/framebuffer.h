@@ -31,5 +31,6 @@ void arm64_framebuffer_describe(void);
 void arm64_framebuffer_cell(unsigned row, unsigned column, int character, uint8_t attribute, int cursor);
 void arm64_framebuffer_clear(uint32_t color);
 const struct drv_text_layout *arm64_framebuffer_layout(void);
+void arm64_framebuffer_size(uint32_t *pixel_width, uint32_t *pixel_height);
 
 #endif

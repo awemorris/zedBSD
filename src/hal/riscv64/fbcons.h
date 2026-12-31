@@ -55,6 +55,11 @@ riscv64_fbcons_layout(
 	void);
 
 void
+riscv64_fbcons_size(
+	uint32_t *width,
+	uint32_t *height);
+
+void
 riscv64_fbcons_clear(
 	uint32_t color);
 
