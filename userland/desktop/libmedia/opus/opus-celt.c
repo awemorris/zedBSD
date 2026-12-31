@@ -113,6 +113,8 @@ media_opus_celt_reset(
 	unsigned band;
 
 	memset(celt, 0, sizeof(*celt));
+
+	/* No past energy makes anti-collapse add next to nothing. */
 	for (channel = 0; channel < 2U; channel++) {
 		for (band = 0; band < MEDIA_OPUS_BANDS; band++) {
 			celt->past1[channel][band] = OPUS_CELT_NO_ENERGY;
@@ -213,6 +215,8 @@ opus_celt_finish(
 	current.period = frame->period;
 	current.tapset = frame->tapset;
 	current.gain = frame->gain;
+
+	/* Each output channel's synthesis, into its own place of the pairs. */
 	for (channel = 0; channel < 2U; channel++) {
 		media_opus_celt_synthesize(&celt->work, &celt->output[channel], celt->bands.shape[channel],
 					   frame->shift, frame->transient, &celt->older, &celt->last,
@@ -237,10 +241,13 @@ opus_celt_mute(
 	unsigned channel;
 	unsigned band;
 
+	/* The coded channels keep no energy. */
 	for (channel = 0; channel < celt->frame.channels; channel++) {
 		for (band = 0; band < MEDIA_OPUS_BANDS; band++)
 			celt->energy[channel][band] = OPUS_CELT_NO_ENERGY;
 	}
+
+	/* No coefficients. */
 	memset(celt->bands.shape, 0, sizeof(celt->bands.shape));
 
 	opus_celt_finish(celt, stereo);
@@ -259,6 +266,7 @@ opus_celt_anti_collapse(
 	unsigned band;
 	unsigned channel;
 
+	/* Band by band, and channel by channel, in the order of the noise. */
 	for (band = celt->frame.start; band < celt->frame.end; band++) {
 		for (channel = 0; channel < celt->frame.channels; channel++)
 			opus_celt_collapse_band(celt, band, channel);
@@ -324,8 +332,9 @@ opus_celt_collapse_band(
 		if ((celt->bands.masks[channel][band] & (1U << block)) != 0U)
 			continue;
 
+		/* A sign from the noise for each bin of the block, which are blocks apart. */
 		for (index = 0; index < width; index++) {
-			celt->bands.seed = celt->bands.seed * 1664525U + 1013904223U;
+			celt->bands.seed = celt->bands.seed * MEDIA_OPUS_CELT_NOISE_STEP + MEDIA_OPUS_CELT_NOISE_ADD;
 			seed = celt->bands.seed;
 			if ((seed & 0x8000U) != 0U) {
 				vector[(index << frame->shift) + block] = height;
@@ -333,6 +342,8 @@ opus_celt_collapse_band(
 				vector[(index << frame->shift) + block] = -height;
 			}
 		}
+
+		/* The band has noise now. */
 		filled = 1;
 	}
 
@@ -356,6 +367,7 @@ opus_celt_past_energy(
 	unsigned channel,
 	unsigned band)
 {
+	/* The louder of the two, for a mono frame. */
 	if (channels == 1U && past[1][band] > past[0][band])
 		return past[1][band];
 
@@ -385,16 +397,22 @@ opus_celt_denormalize(
 
 	frame = &celt->frame;
 	length = MEDIA_OPUS_CELT_OVERLAP << frame->shift;
+
+	/* Each band's unit vector times its energy, the energy in log2 with the band's mean. */
 	for (channel = 0; channel < frame->channels; channel++) {
 		shape = celt->bands.shape[channel];
 		for (band = frame->start; band < frame->end; band++) {
 			exponent = celt->energy[channel][band] + (float)media_opus_celt_means[band] / 16.0f;
+
+			/* Damaged input cannot ask for an infinite gain. */
 			if (exponent > OPUS_CELT_EXPONENT_MOST)
 				exponent = OPUS_CELT_EXPONENT_MOST;
 			gain = (float)pow(2.0, (double)exponent);
 
 			from = (unsigned)media_opus_celt_edges[band] << frame->shift;
 			after = (unsigned)media_opus_celt_edges[band + 1U] << frame->shift;
+
+			/* The gain over the band's bins. */
 			for (bin = from; bin < after; bin++)
 				shape[bin] *= gain;
 		}
@@ -406,6 +424,7 @@ opus_celt_denormalize(
 		memset(shape + after, 0, (length - after) * sizeof(shape[0]));
 	}
 
+	/* A mono frame sounds on both channels. */
 	if (frame->channels == 1U)
 		memcpy(celt->bands.shape[1], celt->bands.shape[0], length * sizeof(celt->bands.shape[0][0]));
 }
@@ -420,9 +439,12 @@ opus_celt_remember(
 	unsigned band;
 
 	frame = &celt->frame;
+
+	/* A mono frame's energy is that of both channels. */
 	if (frame->channels == 1U)
 		memcpy(celt->energy[1], celt->energy[0], sizeof(celt->energy[0]));
 
+	/* Both channels remember, whether the frame coded them or not. */
 	for (channel = 0; channel < 2U; channel++) {
 		for (band = 0; band < MEDIA_OPUS_BANDS; band++) {
 			/* A band outside the frame keeps nothing. */

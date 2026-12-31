@@ -30,6 +30,10 @@
 #define MEDIA_OPUS_CELT_HISTORY	1026U
 #define MEDIA_OPUS_CELT_BINS	176U
 
+/* The noise generator of the band shapes and anti-collapse: its multiplier and increment. */
+#define MEDIA_OPUS_CELT_NOISE_STEP	1664525U
+#define MEDIA_OPUS_CELT_NOISE_ADD	1013904223U
+
 /* The transform's largest size: half the longest block. */
 #define MEDIA_OPUS_CELT_POINTS	480U
 

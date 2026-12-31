@@ -150,6 +150,8 @@ media_opus_celt_synthesize(
 		memory = sound[index] + OPUS_CELT_DEEMPHASIS * memory;
 		stereo[2U * index] = memory * OPUS_CELT_OUTPUT_SCALE;
 	}
+
+	/* Keeps the last value for the next frame. */
 	output->deemphasis = memory;
 
 	/* The newest samples stay as the past for the next frame. */
@@ -191,6 +193,8 @@ opus_celt_synth_initialize(
 			angle = -OPUS_CELT_PI * (double)point / (double)coefficients;
 			opus_celt_after[base + point] = opus_celt_unit(angle);
 		}
+
+		/* The next length's rotations follow. */
 		base += coefficients / 2U;
 	}
 }
@@ -268,6 +272,7 @@ opus_celt_combine_two(
 	struct media_opus_celt_complex odd;
 	unsigned index;
 
+	/* The sum and difference of the two parts, the second turned by its root. */
 	for (index = 0; index < part; index++) {
 		even = output[index];
 		odd = opus_celt_multiply(output[part + index], opus_celt_roots[index * step]);
@@ -292,6 +297,7 @@ opus_celt_combine_four(
 	struct media_opus_celt_complex odd_difference;
 	unsigned index;
 
+	/* One butterfly of four for each place in the parts. */
 	for (index = 0; index < part; index++) {
 		/* Each part turned by its root. */
 		term[0] = output[index];
@@ -337,6 +343,7 @@ opus_celt_combine_any(
 	unsigned to;
 	unsigned root;
 
+	/* One butterfly of radix for each place in the parts. */
 	for (index = 0; index < part; index++) {
 		/* Each part turned by its root. */
 		for (from = 0; from < radix; from++)
@@ -351,6 +358,8 @@ opus_celt_combine_any(
 				sum.re += turned.re;
 				sum.im += turned.im;
 			}
+
+			/* The point of the whole transform. */
 			output[to * part + index] = sum;
 		}
 	}
