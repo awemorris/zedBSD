@@ -174,7 +174,10 @@ struct loader_context {
 	int menu_asked;
 	int partitions_found;
 
-	/* This start is of the one-time configuration, whose text once_settings holds. */
+	/*
+	 * This start is of the one-time configuration, whose text once_settings
+	 * holds; 0 again once that failed.
+	 */
 	int once_used;
 
 	/*
@@ -407,6 +410,7 @@ static void console_hex64(struct loader_context *context, const char *label, uin
 static void start_kernel(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, enum start_failure kind, struct loader_failure *failure, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, int framebuffer_present, struct zbl_elf64_plan *plan, EFI_PHYSICAL_ADDRESS *kernel_address, UINTN *kernel_pages);
 static enum start_failure usual_start(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, int framebuffer_present, unsigned *held, int typed, int again, struct loader_failure *failure);
 static void show_chosen(struct loader_context *context, struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, const struct zbl6_framebuffer *framebuffer, int framebuffer_present);
+static int once_tried(const struct loader_context *context);
 static enum start_failure configuration_failure(void);
 static void failure_text(enum start_failure kind, const struct loader_failure *failure, const struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, char *text, UINTN size);
 static void kernel_failure_text(const struct loader_failure *failure, const struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, char *text, UINTN size, UINTN *at);
@@ -1329,6 +1333,7 @@ start_kernel(
 	int typed;
 	int again;
 	int usual;
+	int failed_once;
 
 	/*
 	 * With settings to start from, the keys typed so far tell whether a plain
@@ -1391,6 +1396,25 @@ start_kernel(
 		tried = 0;
 		if (tried_known)
 			tried = &tried_configuration;
+
+		/*
+		 * A one-time configuration that failed is not tried again: the menu
+		 * and leaving it go on from the usual settings, when they can be used.
+		 */
+		failed_once = once_tried(context);
+		if (failed_once) {
+			tried = &once_settings;
+			context->once_used = 0;
+			context->menu_ready = 0;
+			status = use_chosen_configuration(context, discovered, configuration);
+			configured = 0;
+			if (!EFI_ERROR(status)) {
+				configured = 1;
+				byte_copy(&unchanged_configuration, configuration, sizeof(unchanged_configuration));
+				byte_copy(&unchanged_root_files, &discovered->root_files, sizeof(unchanged_root_files));
+				byte_copy(&unchanged_tried, &tried_configuration, sizeof(unchanged_tried));
+			}
+		}
 		action = run_menu(context, discovered, configuration, gop, framebuffer, mapping, reason, tried);
 		if (action == ZBL_MENU_NONE)
 			fail_discovered(context, discovered, failure->operation, failure->status);
@@ -1535,6 +1559,28 @@ show_chosen(
 					      "kmsg=console");
 	if (console_asked && !logo_shown)
 		console_flush(context);
+}
+
+/* Reports whether what was tried is the one-time configuration this start is of. */
+static int
+once_tried(
+	const struct loader_context *context)
+{
+	uint64_t tried;
+	uint64_t once;
+
+	/* Any other start has none. */
+	if (!context->once_used)
+		return 0;
+
+	/* Compares the texts by their hashes; the menu may have started another one. */
+	tried = zbl_boot_hash(tried_configuration.text, tried_configuration.size);
+	once = zbl_boot_hash(once_settings.text, once_settings.size);
+	if (tried != once)
+		return 0;
+
+	/* It is the one-time configuration. */
+	return 1;
 }
 
 /* Tells which failure the configuration files left the start in, by what zedbsd.cfg was found to be. */

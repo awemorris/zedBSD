@@ -2552,7 +2552,7 @@ test_once(void)
 	run(10000);
 	check_booted(2, "panic.wait=7");
 
-	/* A start that fails tells what was tried, and Start zedBSD tries it again, as leaving does. */
+	/* A start that fails tells what was tried, and is not tried again: Start zedBSD and leaving start the usual one. */
 	once_world("settings of one start that fail", USUAL, once_nothing);
 	run(2000);
 	check_failed("The kernel /nothing was not found on the EFI partition.", once_nothing);
@@ -2561,11 +2561,55 @@ test_once(void)
 	once_world("settings of one start that fail, Start zedBSD", USUAL, once_nothing);
 	KEY_ESC(200);
 	KEY_ENTER(210);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(strstr(boot_parameters, "panic.wait") == 0, "no line of the one start's");
+	check(boot_menu.machine->notice == 0, "no notice after the failure");
+	check(pictures_allocated == 2, "the menu was opened once");
+
+	once_world("settings of one start that fail, then leaving", USUAL, once_nothing);
+	KEY_ESC(200);
+	KEY_ESC(210);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(strstr(boot_parameters, "panic.wait") == 0, "no line of the one start's");
+
+	/* The menu opened before the failure gives way to a new one. */
+	once_world("Start zedBSD that fails, then Start zedBSD", USUAL, once_nothing);
+	KEY_PLAIN(10);
+	KEY_ENTER(20);
+	KEY_ESC(200);
+	KEY_ENTER(210);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(pictures_allocated == 4, "the menu was opened twice");
+
+	/* Another choice that fails leaves the settings of one start to be started. */
+	once_world("another choice that fails, then Start zedBSD", USUAL, ONCE_TEXT);
+	remove_entry("vmunix");
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_ENTER(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_DOWN(60);
+	KEY_DOWN(70);
+	KEY_ENTER(80);
+	KEY_ESC(300);
+	KEY_ENTER(310);
+	run(5000);
+	check_booted(2, "panic.wait=7");
+
+	/* Without usual settings there is nothing left for Start zedBSD, and leaving comes back. */
+	once_world("settings of one start that fail, a refused zedbsd.cfg", twice, once_nothing);
+	KEY_ESC(200);
+	KEY_ENTER(210);
+	KEY_ESC(220);
 	run(2000);
 	check_failed("The kernel /nothing was not found on the EFI partition.", once_nothing);
 	check(pictures_allocated == 4, "the failure screen came back");
 
-	once_world("settings of one start that fail, then the usual ones", USUAL, once_nothing);
+	once_world("settings of one start that fail, Start once", USUAL, once_nothing);
 	KEY_DOWN(200);
 	KEY_ENTER(210);
 	for (index = 220; index <= 250; index += 10)

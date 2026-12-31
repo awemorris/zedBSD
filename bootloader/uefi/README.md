@@ -78,7 +78,8 @@ the machine is left by switching it off and on.  The loader prints
 `loader: zedonce.cfg is booted this time`, or the reason it was not used,
 on its console.  When the boot menu is opened at such a start, "Start zedBSD"
 and the end of its 60 seconds start the one-time configuration, and the menu
-says so; what is chosen in the menu is made from `zedbsd.cfg`.  From zedBSD,
+says so; what is chosen in the menu is made from `zedbsd.cfg`.  Once the
+one-time configuration has failed, both start `zedbsd.cfg`.  From zedBSD,
 the volume with `zedbsd.cfg` is mounted at
 `/boot/boot0`: `cp test.cfg /boot/boot0/zedonce.cfg; sync; reboot`.
 
