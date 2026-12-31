@@ -267,6 +267,9 @@ vm_pin_round_end(
 	if (heap->script_depth != 0U || heap->native_depth != 0U || heap->lent != 0U)
 		return;
 
+	/* A job that ended without a checkpoint keeps nothing any more either. */
+	vm_kept_clear(heap);
+
 	/* No function holds the address of the memory that waits. */
 	heap_later_free(heap);
 

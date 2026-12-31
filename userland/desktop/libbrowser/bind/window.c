@@ -3627,6 +3627,23 @@ bind_window_set_target_name(
 }
 
 /*
+ * Appends the name of a window that no frame element holds the name of, as
+ * UTF-8, to out (nothing for a window without one).  Returns 0 or ENOMEM.
+ */
+int
+bind_window_target_name(
+	const struct bind_window *window,
+	struct wb_buffer *out)
+{
+	/* A window without a name appends nothing. */
+	if (window->target_name == NULL)
+		return 0;
+
+	/* Succeeded or not: the string's UTF-8 form is appended. */
+	return vm_string_to_utf8(window->target_name, out);
+}
+
+/*
  * Makes the interfaces and the window's own properties on the global
  * object.
  */
@@ -5828,6 +5845,7 @@ window_release(
 		free(((struct bind_tape_item *)wb_vector_at(&window->bytes_carried, index))->bytes);
 	wb_vector_release(&window->bytes_carried);
 	wb_buffer_release(&window->embedder_origins);
+	wb_buffer_release(&window->ancestor_list);
 	bind_csp_release(window);
 	free(window->declared_policy);
 	bind_window_release_text_target(window);
@@ -5902,6 +5920,7 @@ window_trace(
 	/* The console, the location, the hyperlink follower, the listeners and the timers. */
 	VM_HEAP_VISIT_FIELD(heap, window->console);
 	VM_HEAP_VISIT_FIELD(heap, window->location);
+	VM_HEAP_VISIT_FIELD(heap, window->ancestor_strings);
 	vm_heap_visit(heap, &window->follow_hyperlink);
 	vm_heap_visit(heap, &window->submit_form);
 	vm_heap_visit(heap, &window->validate_form);

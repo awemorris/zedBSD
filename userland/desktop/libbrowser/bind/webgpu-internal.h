@@ -63,6 +63,9 @@ enum gpu_object_kind {
 	GPU_OBJECT_PIPELINE_LAYOUT,
 	GPU_OBJECT_GROUP,
 	GPU_OBJECT_COMPUTE_PIPELINE,
+	GPU_OBJECT_ENCODER,
+	GPU_OBJECT_COMPUTE_PASS,
+	GPU_OBJECT_COMMANDS,
 	GPU_OBJECT_KINDS
 };
 
@@ -319,6 +322,20 @@ int gpu_uncaptured_handler_set(struct vm_realm *realm, vm_value this_value, cons
 void gpu_errors_uncaptured(struct gpu_record *record, struct webgpu_event *event);
 
 /* webgpu-pipeline.c: shader modules, layouts, bind groups and compute pipelines. */
+
+/* Makes the object a create operation reads a descriptor for. */
+typedef int gpu_make_function(struct vm_realm *realm, struct gpu_reading *reading, vm_value device, const void *request, vm_value *result);
+
+/* Reads the descriptor of a create operation of a device, and makes its object. */
+int gpu_create(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, const char *function, const struct gpu_dictionary *dictionary, void *request, gpu_make_function *make, vm_value *result);
+/* The device's body when commands of it may be queued; NULL for a husk. */
+struct gpu_body *gpu_live_device(vm_value device);
+/* The handle of an object a reading kept, for a command of the device's run; *husk is set for one with none. */
+int gpu_taken(struct gpu_reading *reading, uint32_t number, enum gpu_object_kind kind, const struct gpu_body *device, struct webgpu_object **handle, int *husk);
+/* Keeps an object of a kind of a reading and writes its number. */
+int gpu_keep_object(struct gpu_reading *reading, vm_value value, enum gpu_object_kind kind, const char *problem, void *place);
+/* The kind of the interface the running label accessor or debug operation was made for. */
+int gpu_callee_kind(struct vm_realm *realm, enum gpu_object_kind *kind);
 int gpu_create_shader_module(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int gpu_create_bind_group_layout(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int gpu_create_pipeline_layout(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -331,6 +348,20 @@ int gpu_message_member(struct vm_realm *realm, vm_value this_value, const vm_val
 int gpu_get_bind_group_layout(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int gpu_made_label(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int gpu_made_label_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+/* webgpu-encoder.c: command encoders, compute passes, command buffers and submit. */
+int gpu_create_command_encoder(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_encoder_begin_compute_pass(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_encoder_copy_buffer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_encoder_clear_buffer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_encoder_finish(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_pass_set_pipeline(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_pass_set_bind_group(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_pass_dispatch(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_pass_dispatch_indirect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_pass_end(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_recorder_debug(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_queue_submit_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* webgpu-buffer.c: buffers, the queue's writes and its work's end. */
 /* Takes away the memory of every buffer of a device before the client unmaps them, and detaches what was given. */

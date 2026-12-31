@@ -193,9 +193,13 @@ R	SVGAnimatedBoolean	object
 R	SVGAnimatedAngle	object
 R	SVGAngle	object
 
-# Miscellaneous: an interface only; nothing in the page creates an object of it.
-X	DOMStringList	lazy	illegal	none
+# The list of strings location.ancestorOrigins gives (bind/environment.c makes it with bind/surface-js/string-list.js).
+X	DOMStringList	lazy	illegal	wrap
 R	DOMStringList	object
+M	DOMStringList	length	script:string-list
+M	DOMStringList	contains	script:string-list
+M	DOMStringList	item	script:string-list
+M	DOMStringList	@@iterator	array
 
 # Web Crypto: the window's crypto object (made with the window; bind/subtle.c gives it Crypto's prototype), the keys and the SubtleCrypto
 # object, whose algorithms are the script group "subtle" (bind/subtle.c forwards each member to it).
@@ -1788,7 +1792,7 @@ M	GPUDevice	label	native:bind_webgpu_get,bind_webgpu_set
 M	GPUDevice	createBindGroup	native:bind_webgpu_call
 M	GPUDevice	createBindGroupLayout	native:bind_webgpu_call
 M	GPUDevice	createBuffer	native:bind_webgpu_call
-M	GPUDevice	createCommandEncoder	absent
+M	GPUDevice	createCommandEncoder	native:bind_webgpu_call
 M	GPUDevice	createComputePipeline	native:bind_webgpu_call
 M	GPUDevice	createComputePipelineAsync	native:bind_webgpu_call
 M	GPUDevice	createPipelineLayout	native:bind_webgpu_call
@@ -1827,9 +1831,40 @@ R	GPUQueue	object
 M	GPUQueue	label	native:bind_webgpu_get,bind_webgpu_set
 M	GPUQueue	copyExternalImageToTexture	absent
 M	GPUQueue	onSubmittedWorkDone	native:bind_webgpu_call
-M	GPUQueue	submit	absent
+M	GPUQueue	submit	native:bind_webgpu_call
 M	GPUQueue	writeBuffer	native:bind_webgpu_call
 M	GPUQueue	writeTexture	absent
+X	GPUCommandEncoder	lazy	illegal	wrap
+R	GPUCommandEncoder	object
+M	GPUCommandEncoder	label	native:bind_webgpu_get,bind_webgpu_set
+M	GPUCommandEncoder	beginComputePass	native:bind_webgpu_call
+M	GPUCommandEncoder	beginRenderPass	absent
+M	GPUCommandEncoder	clearBuffer	native:bind_webgpu_call
+M	GPUCommandEncoder	copyBufferToBuffer	native:bind_webgpu_call
+M	GPUCommandEncoder	copyBufferToTexture	absent
+M	GPUCommandEncoder	copyTextureToBuffer	absent
+M	GPUCommandEncoder	copyTextureToTexture	absent
+M	GPUCommandEncoder	finish	native:bind_webgpu_call
+M	GPUCommandEncoder	insertDebugMarker	native:bind_webgpu_call
+M	GPUCommandEncoder	popDebugGroup	native:bind_webgpu_call
+M	GPUCommandEncoder	pushDebugGroup	native:bind_webgpu_call
+M	GPUCommandEncoder	resolveQuerySet	absent
+X	GPUComputePassEncoder	lazy	illegal	wrap
+R	GPUComputePassEncoder	object
+M	GPUComputePassEncoder	label	native:bind_webgpu_get,bind_webgpu_set
+M	GPUComputePassEncoder	dispatchWorkgroups	native:bind_webgpu_call
+M	GPUComputePassEncoder	dispatchWorkgroupsIndirect	native:bind_webgpu_call
+M	GPUComputePassEncoder	end	native:bind_webgpu_call
+M	GPUComputePassEncoder	insertDebugMarker	native:bind_webgpu_call
+M	GPUComputePassEncoder	popDebugGroup	native:bind_webgpu_call
+M	GPUComputePassEncoder	pushDebugGroup	native:bind_webgpu_call
+M	GPUComputePassEncoder	setBindGroup	native:bind_webgpu_call
+M	GPUComputePassEncoder	setImmediates	absent
+M	GPUComputePassEncoder	setPipeline	native:bind_webgpu_call
+M	GPUComputePassEncoder	writeTimestamp	absent
+X	GPUCommandBuffer	lazy	illegal	wrap
+R	GPUCommandBuffer	object
+M	GPUCommandBuffer	label	native:bind_webgpu_get,bind_webgpu_set
 X	GPUShaderModule	lazy	illegal	wrap
 R	GPUShaderModule	object
 M	GPUShaderModule	label	native:bind_webgpu_get,bind_webgpu_set

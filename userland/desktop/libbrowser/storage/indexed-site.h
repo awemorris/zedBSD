@@ -18,6 +18,15 @@
  * deleted before it is.  A database that is set aside leaves the list but
  * keeps every record; until C says so, nothing of the site is opened.
  *
+ * Each site keeps to its own limit of bytes and every site of a store on disk
+ * to one limit together (storage/indexed-room.h).  A store on disk decides
+ * them when it opens its first site, from the free space and what every C
+ * says is kept: the whole limit is the smaller of 4 GiB and a fifth of the
+ * free space and the kept bytes together (4 GiB when the free space is not
+ * known), and a site's the smaller of 1 GiB and a quarter of the whole;
+ * neither is ever below what is kept already.  A store in memory only gives
+ * each site 64 MiB.
+ *
  * A database deleted while a checkpoint or a change of version of it still
  * runs is marked removed (struct wb_idb_database): no M of it is written
  * after its remove was queued, and the queue carries out what it is given in

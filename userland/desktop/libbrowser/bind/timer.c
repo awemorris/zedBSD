@@ -50,6 +50,13 @@
 /* How long a round of timers runs before it ends for a waiting input or frame, in microseconds. */
 #define TIMER_ROUND_BUDGET_US 16000
 
+/*
+ * How long a round calls cleanup functions of FinalizationRegistry objects, in microseconds.  They come ahead of the
+ * timers, so a page of which very many targets died at once has the other calls in the rounds that follow, with its
+ * timers, its input and its frames in between.
+ */
+#define FINALIZATION_ROUND_US 4000
+
 /* The times at which a page that is not seen runs its scripts' timers: multiples of this, in milliseconds. */
 #define TIMER_HIDDEN_PERIOD 1000.0
 
@@ -128,6 +135,72 @@ bind_frames_waiting(
 }
 
 /*
+ * Tells whether a FinalizationRegistry whose cleanup function is of the
+ * window's realm waits for its calls; a window that is gone has none.
+ */
+int
+bind_finalization_waits(
+	const struct bind_window *window)
+{
+	const struct vm_finalization *waiting;
+
+	/* A retired window, and a worker that closed itself, run nothing more. */
+	if (window->detached || window->scope_closed)
+		return 0;
+
+	/* The heap has the ones of all its realms. */
+	waiting = vm_finalization_first(window->realm);
+	if (waiting == NULL)
+		return 0;
+
+	/* Succeeded: there is a call to make. */
+	return 1;
+}
+
+/*
+ * Makes the calls that wait in the window's realm, each registry's in a task
+ * of its own, for as long as a round has for them.  Returns 0, or an error
+ * that stops the page's work (ENOMEM, VM_TERMINATED).
+ */
+int
+bind_finalization_steps(
+	struct vm_cover cover,
+	struct bind_window *window)
+{
+	int64_t started;
+	int64_t left;
+	void *unit;
+	int status;
+	int waits;
+
+	/* A call may have more of them wait, or the window go. */
+	started = wb_stats_now_us();
+	for (;;) {
+		waits = bind_finalization_waits(window);
+		if (!waits)
+			break;
+
+		/* What is left of the round. */
+		left = started + FINALIZATION_ROUND_US - wb_stats_now_us();
+		if (left <= 0)
+			break;
+
+		/* The calls of one registry, then their microtasks: a unit of work of its own (a task of the event loop). */
+		unit = bind_unit_begin(window, 0);
+		status = js_finalization_run_covered(cover, window->realm, left);
+		status = bind_callback_status(window, status, "a finalization callback");
+		if (status == 0)
+			status = bind_checkpoint_covered(cover, window);
+		bind_unit_end(unit);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the rest, if any, is for the next round. */
+	return 0;
+}
+
+/*
  * Reports when the next timer is due, of the window and the frames that
  * run on its thread; zero when there is none.
  */
@@ -164,6 +237,13 @@ bind_next_timer(
 
 	/* A scheduled task that waits runs in the next round, also where the window is not seen. */
 	waits = bind_scheduler_waits(window);
+	if (waits) {
+		*due = window->now;
+		found = 1;
+	}
+
+	/* The calls for the targets of FinalizationRegistry objects that died do as well. */
+	waits = bind_finalization_waits(window);
 	if (waits) {
 		*due = window->now;
 		found = 1;
@@ -452,6 +532,14 @@ bind_run_timers_covered(
 
 	/* The changes of the cookies cookieStore listens for. */
 	status = bind_cookie_steps(window);
+	if (status != 0) {
+		if (owner != NULL)
+			vm_heap_remove_root(window->realm->heap, &owner);
+		return status;
+	}
+
+	/* The calls for the targets of FinalizationRegistry objects that died. */
+	status = bind_finalization_steps(cover, window);
 	if (status != 0) {
 		if (owner != NULL)
 			vm_heap_remove_root(window->realm->heap, &owner);

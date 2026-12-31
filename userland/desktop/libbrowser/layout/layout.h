@@ -1395,6 +1395,26 @@ struct layout_pin {
 	layout_unit baked;
 };
 
+/*
+ * Where a sticky box stands and how far it may move along one axis
+ * (layout_sticky_limits): the scroll container it is held in (NULL: the
+ * viewport), the start and end of its border box where the flow put it,
+ * how far it may move back (low, not above 0) and on (high, not below 0),
+ * and its offsets from the start (has_lead) and the end (has_trail) of the
+ * scrollport.
+ */
+struct layout_sticky_limits {
+	const struct layout_box *port;
+	layout_unit start;
+	layout_unit end;
+	layout_unit low;
+	layout_unit high;
+	int has_lead;
+	int has_trail;
+	layout_unit lead;
+	layout_unit trail;
+};
+
 /* Why the drawing may not move a tree's boxes by their pins (layout_tree.pin_flags). */
 #define LAYOUT_PIN_NESTED	0x1U	/* a sticky box moved inside another moving box, or held by a scrollport another box moves the box against */
 #define LAYOUT_PIN_FOLLOW	0x2U	/* a box an anchor inside a sticky box places (it follows the sticky box from outside it) */
@@ -2516,6 +2536,7 @@ void layout_try_remember(int remember);
 int layout_try_remembers(void);
 int layout_sticky_build(struct layout_tree *tree);
 int layout_sticky_apply(struct layout_tree *tree, layout_unit scroll_x, layout_unit scroll_y);
+int layout_sticky_limits(const struct layout_box *box, int horizontal, struct layout_sticky_limits *limits);
 layout_unit layout_pin_shift(const struct layout_pin *pin, layout_unit scroll_y);
 layout_unit layout_whole_scroll(layout_unit scroll_y);
 int layout_pins_follow(const struct layout_pin *painted, const struct layout_pin *now, uint32_t count, layout_unit scroll_y);

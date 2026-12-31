@@ -1359,7 +1359,7 @@ view_arrives(
 	const char *path)
 {
 	static char url[256];
-	static char expression[300];
+	static char expression[320];
 
 	url_of(url, sizeof(url), origin, path);
 	snprintf(expression, sizeof(expression), "location.href === '%s' && document.readyState === 'complete'", url);

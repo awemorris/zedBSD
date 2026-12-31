@@ -108,7 +108,8 @@ void wb_idb_database_forget(struct wb_idb_database *database, const struct wb_id
 /*
  * Tells whether a checkpoint should start at now: the log is large, or
  * somewhat large and either quiet for 5 seconds or its last connection is
- * closing, or a commit waits for room; and not while one runs, after a
+ * closing, or a commit waits for room, or the database's site wants room
+ * back (pressed) and there is a log record; and not while one runs, after a
  * failure until its delay passed, or for a lost database or one in memory
  * only.
  */

@@ -402,7 +402,7 @@ order_kind(
 		return WB_IDB_REQUEST_BEGIN;
 	if (number % 13U == 0)
 		return WB_IDB_REQUEST_OPEN;
-	return WB_IDB_REQUEST_GET;
+	return WB_IDB_REQUEST_ESTIMATE;
 }
 
 /*
@@ -488,7 +488,7 @@ leave_main(
 
 		requests = (unsigned)rand_r(&leaver->seed) % 8U;
 		for (i = 0; i < requests; i++) {
-			error = engine_window_send(window, WB_IDB_REQUEST_GET, i + 1U);
+			error = engine_window_send(window, WB_IDB_REQUEST_ESTIMATE, i + 1U);
 			if (error != 0)
 				leaver->failures++;
 		}
@@ -524,7 +524,7 @@ test_ring_failure(void)
 	window.fail = 3;
 
 	/* The answer rings until the ring goes through. */
-	CHECK(engine_window_send(&window, WB_IDB_REQUEST_GET, 1) == 0);
+	CHECK(engine_window_send(&window, WB_IDB_REQUEST_ESTIMATE, 1) == 0);
 	CHECK(engine_window_wait_rings(&window, 4));
 	CHECK(engine_window_expect(&window, WB_IDB_ANSWER_RESULT, 1, WB_IDB_FAILURE_UNKNOWN));
 
@@ -555,20 +555,20 @@ test_request_limit(void)
 	CHECK(engine_window_open(&rig, &window, "limit", 0) == 0);
 
 	/* One that alone is too large. */
-	CHECK(send_weighing(&window, WB_IDB_REQUEST_PUT, 1, 300U * 1024U * 1024U) == ENOBUFS);
+	CHECK(send_weighing(&window, WB_IDB_REQUEST_ESTIMATE, 1, 300U * 1024U * 1024U) == ENOBUFS);
 
 	/* The thread is held, so that what is sent stays counted. */
 	engine_rig_gate(&rig, 1);
-	CHECK(send_weighing(&window, WB_IDB_REQUEST_PUT, 2, 200U * 1024U * 1024U) == 0);
+	CHECK(send_weighing(&window, WB_IDB_REQUEST_ESTIMATE, 2, 200U * 1024U * 1024U) == 0);
 	CHECK(engine_rig_wait_held(&rig));
-	CHECK(send_weighing(&window, WB_IDB_REQUEST_PUT, 3, 100U * 1024U * 1024U) == ENOBUFS);
+	CHECK(send_weighing(&window, WB_IDB_REQUEST_ESTIMATE, 3, 100U * 1024U * 1024U) == ENOBUFS);
 	CHECK(send_weighing(&window, WB_IDB_REQUEST_COMMIT, 4, 100U * 1024U * 1024U) == 0);
 	engine_rig_gate(&rig, 0);
 
 	/* Once they are done there is room again. */
 	CHECK(engine_window_expect(&window, WB_IDB_ANSWER_RESULT, 2, WB_IDB_FAILURE_UNKNOWN));
 	CHECK(engine_window_barrier(&window, 5));
-	CHECK(send_weighing(&window, WB_IDB_REQUEST_PUT, 6, 200U * 1024U * 1024U) == 0);
+	CHECK(send_weighing(&window, WB_IDB_REQUEST_ESTIMATE, 6, 200U * 1024U * 1024U) == 0);
 	CHECK(engine_window_expect(&window, WB_IDB_ANSWER_RESULT, 6, WB_IDB_FAILURE_UNKNOWN));
 
 	engine_window_leave(&window);
@@ -751,7 +751,7 @@ test_close(void)
 	CHECK(engine_rig_open(&rig, 0, 0) == 0);
 	CHECK(engine_window_open(&rig, &idle, "close", 0) == 0);
 	engine_rig_gate(&rig, 1);
-	CHECK(engine_window_send(&idle, WB_IDB_REQUEST_GET, 1) == 0);
+	CHECK(engine_window_send(&idle, WB_IDB_REQUEST_ESTIMATE, 1) == 0);
 	CHECK(engine_rig_wait_held(&rig));
 	CHECK(pthread_create(&closer, NULL, close_main, &rig) == 0);
 	error = 0;
@@ -934,7 +934,7 @@ test_allocations(void)
 				CHECK(window.client == NULL);
 				failed = 1;
 			} else {
-				request = wb_idb_request_new(WB_IDB_REQUEST_GET);
+				request = wb_idb_request_new(WB_IDB_REQUEST_ESTIMATE);
 				if (request == NULL) {
 					failed = 1;
 				} else {
@@ -958,7 +958,7 @@ test_allocations(void)
 			if (failed != 0 && request != NULL)
 				CHECK(wb_idb_client_send(window.client, request) == 0);
 			if (request == NULL)
-				CHECK(engine_window_send(&window, WB_IDB_REQUEST_GET, 1) == 0);
+				CHECK(engine_window_send(&window, WB_IDB_REQUEST_ESTIMATE, 1) == 0);
 			CHECK(engine_window_expect(&window, WB_IDB_ANSWER_RESULT, 1, WB_IDB_FAILURE_UNKNOWN));
 			engine_window_leave(&window);
 		} else {

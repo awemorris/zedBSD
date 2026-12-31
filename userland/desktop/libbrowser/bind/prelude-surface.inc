@@ -2641,6 +2641,77 @@ static const struct prelude_piece prelude_group_streams_bytes[] = {
 	{ prelude_group_streams_bytes_1, sizeof(prelude_group_streams_bytes_1) - 1U },
 	{ prelude_group_streams_bytes_2, sizeof(prelude_group_streams_bytes_2) - 1U },
 };
+static const char prelude_group_string_list_0[] =
+	"(function (host) {\n"
+	"  // DOMStringList: a fixed list of strings, what location.ancestorOrigins gives (bind/environment.c).  The source names\n"
+	"  // no global and calls no method of a built-in prototype: it reads the text it is given character by character.\n"
+	"  var call = host.call;\n"
+	"  var create = host.create;\n"
+	"  var defineProperty = host.defineProperty;\n"
+	"  var weakMapGet = host.weakMapGet;\n"
+	"  var weakMapSet = host.weakMapSet;\n"
+	"  var TypeError = host.TypeError;\n"
+	"  var records = host.registry(new host.WeakMap());\n"
+	"\n"
+	"  // The strings of a receiver, or a TypeError.\n"
+	"  function strings(receiver) {\n"
+	"    var list = call(weakMapGet, records, receiver);\n"
+	"    if (list === undefined) throw new TypeError('Illegal invocation');\n"
+	"    return list;\n"
+	"  }\n"
+	"\n"
+	"  function missing(op) {\n"
+	"    return new TypeError(`Failed to execute '${op}' on 'DOMStringList': 1 argument required, but only 0 present.`);\n"
+	"  }\n"
+	"\n"
+	"  // Makes the list of the lines of a text, each ended by LF, with a read-only property for each place.\n"
+	"  function make(text) {\n"
+	"    var object = create(host.prototype('DOMStringList'));\n"
+	"    var list = { __proto__: null, length: 0 };\n"
+	"    var line = '';\n"
+	"    var i;\n"
+	"    for (i = 0; i < text.length; i++) {\n"
+	"      if (text[i] !== '\\n') {\n"
+	"        line = `${line}${text[i]}`;\n"
+	"        continue;\n"
+	"      }\n"
+	"      list[list.length] = line;\n"
+	"      defineProperty(object, list.length, { __proto__: null, value: line, enumerable: true, configurable: true, writable: false });\n"
+	"      list.length++;\n"
+	"      line = '';\n"
+	"    }\n"
+	"    call(weakMapSet, records, object, list);\n"
+	"    host.brand(object, 'DOMStringList');\n"
+	"    return object;\n"
+	"  }\n"
+	"\n"
+	"  return {\n"
+	"    __make: make,\n"
+	"    DOMStringList: {\n"
+	"      get_length: function (receiver) { return strings(receiver).length; },\n"
+	"      item: function (receiver, index) {\n"
+	"        var list = strings(receiver);\n"
+	"        var place;\n"
+	"        if (arguments.length < 2) throw missing('item');\n"
+	"        place = index >>> 0;\n"
+	"        return place < list.length ? list[place] : null;\n"
+	"      },\n"
+	"      contains: function (receiver, value) {\n"
+	"        var list = strings(receiver);\n"
+	"        var wanted;\n"
+	"        var i;\n"
+	"        if (arguments.length < 2) throw missing('contains');\n"
+	"        wanted = `${value}`;\n"
+	"        for (i = 0; i < list.length; i++)\n"
+	"          if (list[i] === wanted) return true;\n"
+	"        return false;\n"
+	"      }\n"
+	"    }\n"
+	"  };\n"
+	"})\n";
+static const struct prelude_piece prelude_group_string_list[] = {
+	{ prelude_group_string_list_0, sizeof(prelude_group_string_list_0) - 1U },
+};
 static const char prelude_group_subtle_0[] =
 	"(function (host) {\n"
 	"  // The implementation of SubtleCrypto and CryptoKey: one object of functions by interface and member, each taking the\n"
@@ -12211,6 +12282,7 @@ static const struct prelude_group prelude_groups[] = {
 	{ "locks", prelude_group_locks, sizeof(prelude_group_locks) / sizeof(prelude_group_locks[0]) },
 	{ "scheduler", prelude_group_scheduler, sizeof(prelude_group_scheduler) / sizeof(prelude_group_scheduler[0]) },
 	{ "streams-bytes", prelude_group_streams_bytes, sizeof(prelude_group_streams_bytes) / sizeof(prelude_group_streams_bytes[0]) },
+	{ "string-list", prelude_group_string_list, sizeof(prelude_group_string_list) / sizeof(prelude_group_string_list[0]) },
 	{ "subtle", prelude_group_subtle, sizeof(prelude_group_subtle) / sizeof(prelude_group_subtle[0]) },
 	{ "svg-values", prelude_group_svg_values, sizeof(prelude_group_svg_values) / sizeof(prelude_group_svg_values[0]) },
 	{ "trusted-types", prelude_group_trusted_types, sizeof(prelude_group_trusted_types) / sizeof(prelude_group_trusted_types[0]) },

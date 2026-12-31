@@ -971,6 +971,25 @@ wb_idb_io_random(
 }
 
 /*
+ * Asks the backend for its free space.
+ */
+int
+wb_idb_io_space(
+	struct wb_idb_io *io,
+	uint64_t *free_bytes)
+{
+	int error;
+
+	/* The queue asks after what was given before. */
+	error = wb_storage_queue_space(io->queue, free_bytes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the backend said. */
+	return 0;
+}
+
+/*
  * Gives the first name starting with prefix.
  */
 struct wb_idb_entry *
