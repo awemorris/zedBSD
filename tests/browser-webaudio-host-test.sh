@@ -206,10 +206,10 @@ page=$root/tests/browser-webaudio/live.html
 judge live-hidden $? hidden
 (cd "$work" && BROWSER_WEBAUDIO=1 BROWSER_AUTOPLAY=1 timeout 120 "$browser" --render --settle-ms=30000 \
 	--output=live.ppm --width=200 --height=200 "$page" >/dev/null 2>live.log)
-judge live $? "l1" "l2" "l5" "l6" "l7" "l8" "l9" "l10" "l11" "l12" "l13" "l14" "l16"
+judge live $? "l1" "l2" "l5" "l6" "l7" "l8" "l9" "l10" "l11" "l12" "l13" "l14" "l15" "l16"
 (cd "$work" && BROWSER_WEBAUDIO=1 BROWSER_AUTOPLAY=1 VM_GC_MOVE=64 VM_GC_BODIES=1 timeout 600 "$browser" --render \
 	--settle-ms=30000 --output=live-moving.ppm --width=200 --height=200 "$page" >/dev/null 2>live-moving.log)
-judge live-moving $? "l1" "l2" "l5" "l6" "l7" "l8" "l9" "l10" "l11" "l12" "l13" "l14" "l16"
+judge live-moving $? "l1" "l2" "l5" "l6" "l7" "l8" "l9" "l10" "l11" "l12" "l13" "l14" "l15" "l16"
 
 # The page given 2 s ends with contexts still playing, which the browser is not to wait for.
 sed "s/^var MODE = 'all';/var MODE = 'leave';/" "$page" >"$work/live-leave.html"

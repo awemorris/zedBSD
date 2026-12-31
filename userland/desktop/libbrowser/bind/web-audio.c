@@ -359,7 +359,6 @@ static void web_audio_stop(struct web_audio_rendering *playing);
 static int web_audio_live_start(struct web_audio_rendering *playing);
 static int web_audio_live_open(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_live_run(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int web_audio_live_stir(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_live_close(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_live_position(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_activated(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -455,7 +454,6 @@ const struct bind_group_native bind_web_audio_natives[] = {
 	{ "processingEvent", 1, web_audio_processing_event },
 	{ "liveOpen", 1, web_audio_live_open },
 	{ "liveRun", 2, web_audio_live_run },
-	{ "liveStir", 1, web_audio_live_stir },
 	{ "liveClose", 1, web_audio_live_close },
 	{ "livePosition", 2, web_audio_live_position },
 	{ "activated", 0, web_audio_activated },
@@ -4121,7 +4119,7 @@ web_audio_live_open(
 	return 0;
 }
 
-/* liveRun(context, on): plays (1) or holds (0) an AudioContext whose playing was made. */
+/* liveRun(context, on): plays (1), looked at at once, or holds (0) an AudioContext whose playing was made. */
 static int
 web_audio_live_run(
 	struct vm_realm *realm,
@@ -4162,33 +4160,6 @@ web_audio_live_run(
 	wb_static_mutex_unlock(&web_audio_lock);
 
 	/* Succeeded: it plays or holds. */
-	return 0;
-}
-
-/* liveStir(context): has the thread look at an AudioContext again at once, as a source was started. */
-static int
-web_audio_live_stir(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct web_audio_handle *handle;
-	int status;
-
-	UNUSED_PARAMETER(this_value);
-	*result = VM_VALUE_UNDEFINED;
-
-	/* The context's handle. */
-	handle = NULL;
-	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_CONTEXT, &handle);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: one that plays is stirred. */
-	if (handle->holds.playing != NULL && handle->holds.playing->live != NULL)
-		webaudio_live_stir(handle->holds.playing->live);
 	return 0;
 }
 
