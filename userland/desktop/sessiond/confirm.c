@@ -561,9 +561,9 @@ confirm_need(
 }
 
 /*
- * Records a change that passkey was asked to make: what was changed, the account, how the
- * person was confirmed, and how it went (reason NULL when it was made).  No
- * secret and nothing of one is told.
+ * Records a change that passkey was asked to make: what was changed, the
+ * account, how the person was confirmed, and how it went (reason NULL when
+ * it was made).  No secret and nothing of one is told.
  */
 static void
 confirm_record(
