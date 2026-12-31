@@ -10,10 +10,13 @@
  *
  * The menu is drawn on a picture of the whole screen.  A second picture holds
  * what is on the screen, so only the rows that changed are written; with one
- * picture every row is written.  The keys and the seconds come from the
- * loader's wait, and what the menu asks of the machine is done here, except
- * what reads the disk, which the caller does, and a start or a leave, which
- * ends the run.  Every page taken is given back when the run ends.
+ * picture every row is written.  The command line is rows of text instead,
+ * drawn with the text view, and only the rows that changed are written.  The
+ * keys and the seconds come from the loader's wait, except while a command
+ * runs, when a key is only looked for and the command goes on.  What the menu
+ * asks of the machine is done here, except what reads the disk, which the
+ * caller does, and a start or a leave, which ends the run.  Every page and
+ * pool taken is given back when the run ends.
  */
 
 #include "menu-run.h"
@@ -21,6 +24,7 @@
 #include "boot-entries.h"
 #include "menu-firmware.h"
 #include "screen.h"
+#include "text-view.h"
 #include "bootloader/common/boot-menu-draw.h"
 
 /* The bytes of one pixel and of one page. */
@@ -51,15 +55,27 @@ struct menu_pictures {
 	int written;
 };
 
+/* What the menu is shown with: its pictures, and the text view while the command line is shown. */
+struct menu_display {
+	struct menu_pictures pictures;
+	struct zbl_uefi_text_view view;
+	int text;
+};
+
 static int pictures_open(struct menu_pictures *pictures, EFI_BOOT_SERVICES *boot, const EFI_GRAPHICS_OUTPUT_PROTOCOL *gop);
 static uint32_t *picture_take(struct menu_pictures *pictures);
 static void pictures_close(struct menu_pictures *pictures);
+static int display_draw(struct menu_display *display, const struct zbl_uefi_menu_run *run);
+static void display_close(struct menu_display *display);
+static void console_draw(struct menu_display *display, const struct zbl_uefi_menu_run *run, int all);
+static int view_row_differs(const struct zbl_ok_view *old, const struct zbl_ok_view *view);
+static void view_copy(struct zbl_ok_view *to, const struct zbl_ok_view *from);
 static void pictures_draw(struct menu_pictures *pictures, const struct zbl_uefi_menu_run *run);
 static int row_differs(const struct menu_pictures *pictures, uint32_t row);
 static void rows_write(const struct menu_pictures *pictures, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, uint32_t first, uint32_t count);
-static void machine_reset(struct zbl_uefi_menu_run *run, struct menu_pictures *pictures, enum zbl_uefi_reset kind, const char *text);
-static void firmware_settings(struct zbl_uefi_menu_run *run, struct menu_pictures *pictures);
-static void other_start(struct zbl_uefi_menu_run *run, struct menu_pictures *pictures);
+static void machine_reset(struct zbl_uefi_menu_run *run, struct menu_display *display, enum zbl_uefi_reset kind, const char *text);
+static void firmware_settings(struct zbl_uefi_menu_run *run, struct menu_display *display);
+static void other_start(struct zbl_uefi_menu_run *run, struct menu_display *display);
 static size_t words_add(char *words, size_t used, size_t size, const char *text);
 
 /*
@@ -73,61 +89,88 @@ zbl_uefi_menu_run(
 	struct zbl_uefi_menu_run *run,
 	enum zbl_menu_action first)
 {
-	struct menu_pictures pictures;
+	struct menu_display display;
 	struct zbl_menu_key key;
 	enum zbl_uefi_wait_event event;
 	enum zbl_menu_action action;
 	int complete;
+	int console;
+	int drawn;
+	int got;
 	int opened;
 
 	/* Without a screen to draw on or storage for a picture there is no menu. */
-	opened = pictures_open(&pictures, run->system->BootServices, run->gop);
+	opened = pictures_open(&display.pictures, run->system->BootServices, run->gop);
 	if (!opened)
 		return ZBL_MENU_NONE;
+	display.text = 0;
 
 	/* Does what was asked, then takes the next key or second. */
 	action = first;
 	for (;;) {
+		drawn = 1;
 		switch (action) {
 		case ZBL_MENU_BOOT:
 		case ZBL_MENU_LEAVE:
-			pictures_close(&pictures);
+			/* The command line shows what it wrote last, as what is about to start. */
+			console = zbl_menu_console(run->menu);
+			if (console)
+				(void)display_draw(&display, run);
+			display_close(&display);
 			return action;
 		case ZBL_MENU_DRAW:
-			pictures_draw(&pictures, run);
+		case ZBL_MENU_RUN:
+			drawn = display_draw(&display, run);
 			break;
 		case ZBL_MENU_LIST:
 			/* The screen says the disk is read before it is. */
-			pictures_draw(&pictures, run);
+			drawn = display_draw(&display, run);
+			if (!drawn)
+				break;
 			complete = run->read_list(run->context);
 			zbl_menu_listed(run->menu, complete);
-			pictures_draw(&pictures, run);
+			drawn = display_draw(&display, run);
 			break;
 		case ZBL_MENU_FIRMWARE:
-			firmware_settings(run, &pictures);
-			pictures_draw(&pictures, run);
+			firmware_settings(run, &display);
+			drawn = display_draw(&display, run);
 			break;
 		case ZBL_MENU_START_OTHER:
-			other_start(run, &pictures);
-			pictures_draw(&pictures, run);
+			other_start(run, &display);
+			drawn = display_draw(&display, run);
 			break;
 		case ZBL_MENU_RESTART:
-			machine_reset(run, &pictures, ZBL_UEFI_RESET_RESTART, TEXT_RESTART);
-			pictures_draw(&pictures, run);
+			machine_reset(run, &display, ZBL_UEFI_RESET_RESTART, TEXT_RESTART);
+			drawn = display_draw(&display, run);
 			break;
 		case ZBL_MENU_POWER_OFF:
-			machine_reset(run, &pictures, ZBL_UEFI_RESET_POWER_OFF, TEXT_POWER_OFF);
-			pictures_draw(&pictures, run);
+			machine_reset(run, &display, ZBL_UEFI_RESET_POWER_OFF, TEXT_POWER_OFF);
+			drawn = display_draw(&display, run);
 			break;
 		case ZBL_MENU_SAVE_AND_BOOT:
 			zbl_menu_refuse(run->menu, TEXT_NO_SAVE);
-			pictures_draw(&pictures, run);
+			drawn = display_draw(&display, run);
 			break;
 		case ZBL_MENU_NONE:
-		case ZBL_MENU_RUN:
 		case ZBL_MENU_DISKS:
 		case ZBL_MENU_DIRECTORY:
 			break;
+		}
+
+		/* A command line that cannot be drawn has no menu. */
+		if (!drawn) {
+			display_close(&display);
+			return ZBL_MENU_NONE;
+		}
+
+		/* A command still running goes on at once, after a look for one key. */
+		if (action == ZBL_MENU_RUN) {
+			got = zbl_uefi_menu_keys_read(run->wait->keys, &key);
+			if (got)
+				action = zbl_menu_key(run->menu, &key);
+			else
+				action = zbl_menu_run(run->menu);
+			continue;
 		}
 
 		/* Waits a turn for a key; every second moves the menu's countdown. */
@@ -138,6 +181,132 @@ zbl_uefi_menu_run(
 		else if (event == ZBL_UEFI_WAIT_SECOND)
 			action = zbl_menu_second(run->menu);
 	}
+}
+
+/*
+ * Shows the menu as it is: the command line as rows of text, anything else as
+ * the picture.  Returns 0 when the command line cannot be drawn.
+ */
+static int
+display_draw(
+	struct menu_display *display,
+	const struct zbl_uefi_menu_run *run)
+{
+	int console;
+	int opened;
+
+	/* The picture, over the whole screen once the text view is given back. */
+	console = zbl_menu_console(run->menu);
+	if (!console) {
+		if (display->text) {
+			zbl_uefi_text_view_close(&display->view);
+			display->text = 0;
+			display->pictures.written = 0;
+		}
+
+		pictures_draw(&display->pictures, run);
+		return 1;
+	}
+
+	/* The command line's rows that changed. */
+	if (display->text) {
+		console_draw(display, run, 0);
+		return 1;
+	}
+
+	/* The view is opened, which clears the screen, and every row is drawn. */
+	opened = zbl_uefi_text_view_open(&display->view, run->system->BootServices, run->gop);
+	if (!opened)
+		return 0;
+	display->text = 1;
+	zbl_menu_console_size(run->menu, display->view.layout.columns, display->view.layout.rows);
+	console_draw(display, run, 1);
+
+	/* Succeeded: the command line is on the screen. */
+	return 1;
+}
+
+/* Gives back the text view and the pictures. */
+static void
+display_close(
+	struct menu_display *display)
+{
+	if (display->text) {
+		zbl_uefi_text_view_close(&display->view);
+		display->text = 0;
+	}
+	pictures_close(&display->pictures);
+}
+
+/* Draws the command line's rows: all of them, or those that differ from what is on the screen. */
+static void
+console_draw(
+	struct menu_display *display,
+	const struct zbl_uefi_menu_run *run,
+	int all)
+{
+	struct zbl_ok_view view;
+	unsigned rows;
+	unsigned index;
+	int differs;
+	int mark;
+
+	/* No more rows than the room kept for what is on the screen. */
+	rows = display->view.layout.rows;
+	if (rows > ZBL_OK_ROWS_MAX)
+		rows = ZBL_OK_ROWS_MAX;
+
+	for (index = 0U; index < rows; index++) {
+		zbl_menu_console_row(run->menu, index, &view);
+		differs = 1;
+		if (!all)
+			differs = view_row_differs(&run->drawn[index], &view);
+		if (!differs)
+			continue;
+
+		/* The text view names the rows without the mark its own way. */
+		mark = view.mark;
+		if (mark == ZBL_OK_NO_MARK)
+			mark = ZBL_TEXT_NO_MARK;
+		zbl_uefi_text_view_row(&display->view, index, view.text, view.length, view.cursor, mark);
+		view_copy(&run->drawn[index], &view);
+	}
+}
+
+/* Reports whether a row of the command line differs from what is on the screen. */
+static int
+view_row_differs(
+	const struct zbl_ok_view *old,
+	const struct zbl_ok_view *view)
+{
+	unsigned index;
+
+	/* The length, the cursor, the logo's row and the text. */
+	if (old->length != view->length || old->cursor != view->cursor || old->mark != view->mark)
+		return 1;
+	for (index = 0U; index < view->length; index++) {
+		if (old->text[index] != view->text[index])
+			return 1;
+	}
+
+	/* The row is the same. */
+	return 0;
+}
+
+/* Keeps a row as it was drawn. */
+static void
+view_copy(
+	struct zbl_ok_view *to,
+	const struct zbl_ok_view *from)
+{
+	unsigned index;
+
+	/* Field by field, the text as far as it reaches. */
+	to->length = from->length;
+	to->cursor = from->cursor;
+	to->mark = from->mark;
+	for (index = 0U; index < from->length; index++)
+		to->text[index] = from->text[index];
 }
 
 /*
@@ -301,13 +470,13 @@ rows_write(
 static void
 machine_reset(
 	struct zbl_uefi_menu_run *run,
-	struct menu_pictures *pictures,
+	struct menu_display *display,
 	enum zbl_uefi_reset kind,
 	const char *text)
 {
 	/* The firmware may take seconds, so the menu says first what is happening. */
 	zbl_menu_refuse(run->menu, text);
-	pictures_draw(pictures, run);
+	(void)display_draw(display, run);
 
 	/* Resets the machine; the text gives way to the reason when it does not. */
 	zbl_uefi_reset_system(run->system, kind);
@@ -321,7 +490,7 @@ machine_reset(
 static void
 other_start(
 	struct zbl_uefi_menu_run *run,
-	struct menu_pictures *pictures)
+	struct menu_display *display)
 {
 	const struct zbl_menu_other *other;
 	char words[ZBL_MENU_TEXT_SIZE];
@@ -344,7 +513,7 @@ other_start(
 	used = words_add(words, 0U, sizeof(words), TEXT_TO_OTHER);
 	used = words_add(words, used, sizeof(words), other->name);
 	(void)words_add(words, used, sizeof(words), TEXT_TO_OTHER_END);
-	machine_reset(run, pictures, ZBL_UEFI_RESET_RESTART, words);
+	machine_reset(run, display, ZBL_UEFI_RESET_RESTART, words);
 
 	/* The restart did not happen; a later one must not start the other system. */
 	zbl_uefi_entry_next_clear(run->system);
@@ -375,7 +544,7 @@ words_add(
 static void
 firmware_settings(
 	struct zbl_uefi_menu_run *run,
-	struct menu_pictures *pictures)
+	struct menu_display *display)
 {
 	EFI_STATUS status;
 
@@ -387,5 +556,5 @@ firmware_settings(
 	}
 
 	/* The settings open after the restart. */
-	machine_reset(run, pictures, ZBL_UEFI_RESET_RESTART, TEXT_TO_SETTINGS);
+	machine_reset(run, display, ZBL_UEFI_RESET_RESTART, TEXT_TO_SETTINGS);
 }

@@ -17,8 +17,8 @@
  * exit status is 0 for ok, 1 for fail, 2 for an internal error.  It reads
  * nothing from its command line or its environment.
  *
- * set-pin also writes a password into /etc/shadow.  Passwords and PINs are
- * checked here with the C library's crypt() alone;
+ * set-pin also writes a password into /etc/shadow.  Passwords, PINs and
+ * recovery codes are checked here with the C library's crypt() alone;
  * the security key style is passkey-fido2's (/usr/libexec/passkey-fido2,
  * ws172-p003), which gets the same request, as do a key's own operations
  * (ws199-p001: key-info, key-set-pin, key-change-pin, key-reset,
@@ -30,9 +30,14 @@
  *
  * The wrong PINs in a row are counted here (tries.h), whichever program
  * asks; five turn the PIN off until the password or a key proves the account.
+ *
+ * An account without a password may also sign in with its recovery code
+ * (recovery.h).  Wrong codes are not counted: a code of 100 bits cannot be
+ * guessed, and a count would let anybody shut the account's last way in.
  */
 
 #include "passkey.h"
+#include "recovery.h"
 #include "tries.h"
 
 #include "userland/base/common/account.h"
@@ -64,34 +69,21 @@
 #define PASSKEY_CHANGE_KEY	1
 #define PASSKEY_CHANGE_METHODS	2
 
-/* The shadow field of an account that has no password. */
-#define PASSKEY_SHADOW_NONE	"*passkey"
-
 /* The exit statuses. */
 #define PASSKEY_EXIT_OK		0
 #define PASSKEY_EXIT_FAIL	1
 #define PASSKEY_EXIT_INTERNAL	2
-
-/*
- * What an account's shadow line lets passkey do: nothing (a locked,
- * expired or system account), use a PIN or a key beside its password, or
- * the same for an account that has none.
- */
-enum passkey_shadow {
-	PASSKEY_SHADOW_REFUSED,
-	PASSKEY_SHADOW_PASSWORD,
-	PASSKEY_SHADOW_PASSKEY
-};
 
 static void passkey_setup(void);
 static int passkey_read(char *buffer, size_t capacity, size_t *length);
 static int passkey_fail(const char *reason);
 static int passkey_ok(uid_t uid, const char *extra);
 static int passkey_account(const char *name, struct passwd *account, char *buffer, size_t size);
-static enum passkey_shadow passkey_shadow_kind(const char *name, uid_t uid);
+static enum account_kind passkey_shadow_kind(const char *name, uid_t uid);
 static int passkey_usable(const char *name, uid_t uid);
 static int passkey_file(char *text, size_t capacity, size_t *length, int need_private);
 static int passkey_auth_pin(const char *name, uid_t uid, char *pin);
+static int passkey_auth_recovery(const char *name, uid_t uid, char *code);
 static int passkey_styles(const char *name, uid_t uid, int enrolled);
 static int passkey_change_pin(const char *name, uid_t uid, const char *pin);
 static int passkey_set_pin(const char *name, uid_t uid, const char *pin, const char *password);
@@ -188,6 +180,13 @@ main(
 		status = passkey_styles(request.fields[1], account.pw_uid, 1);
 		break;
 	case PASSKEY_OP_AUTH:
+		/* The recovery code is none of the sign-in methods, so the account's choice of them does not turn it off. */
+		same = strcmp(request.fields[2], "recovery");
+		if (same == 0) {
+			status = passkey_auth_recovery(request.fields[1], account.pw_uid, request.fields[3]);
+			break;
+		}
+
 		/* A method the account turned off is refused before its secret is looked at (WS200). */
 		secret = request.fields[3];
 		method = PASSKEY_METHOD_PASSWORD;
@@ -381,11 +380,11 @@ passkey_account(
 }
 
 /*
- * Tells what an account's shadow line allows: a person's account (user ID
- * 1000 and up) that is neither locked nor expired has a password, or none
- * when its field is just *passkey.
+ * Tells what an account's shadow line stands for.  A system account (user
+ * ID below 1000), one without a line and an expired one are answered as a
+ * locked one.
  */
-static enum passkey_shadow
+static enum account_kind
 passkey_shadow_kind(
 	const char *name,
 	uid_t uid)
@@ -393,31 +392,27 @@ passkey_shadow_kind(
 	struct spwd shadow;
 	struct spwd *found;
 	char buffer[LOGIN_VERIFY_BUFFER];
-	enum passkey_shadow kind;
+	enum account_kind kind;
 	int expired;
-	int passwordless;
 	int error;
 
 	/* A person's account. */
 	if (uid < PASSKEY_UID_FIRST)
-		return PASSKEY_SHADOW_REFUSED;
+		return ACCOUNT_KIND_LOCKED;
 
 	/* Its shadow line. */
 	found = NULL;
 	error = getspnam_r(name, &shadow, buffer, sizeof(buffer), &found);
-	if (error != 0 || found == NULL)
-		return PASSKEY_SHADOW_REFUSED;
+	if (error != 0 || found == NULL) {
+		passkey_wipe(buffer, sizeof(buffer));
+		return ACCOUNT_KIND_LOCKED;
+	}
 
-	/* Locked or expired, or without a password, or with one. */
-	kind = PASSKEY_SHADOW_PASSWORD;
-	if (shadow.sp_pwdp[0] == '!' || shadow.sp_pwdp[0] == '*' || shadow.sp_pwdp[0] == '\0')
-		kind = PASSKEY_SHADOW_REFUSED;
-	passwordless = strcmp(shadow.sp_pwdp, PASSKEY_SHADOW_NONE);
-	if (passwordless == 0)
-		kind = PASSKEY_SHADOW_PASSKEY;
+	/* What its password field stands for; an expired account is as a locked one. */
+	kind = account_password_kind(shadow.sp_pwdp, strlen(shadow.sp_pwdp));
 	expired = login_expired(&shadow);
 	if (expired != 0)
-		kind = PASSKEY_SHADOW_REFUSED;
+		kind = ACCOUNT_KIND_LOCKED;
 	passkey_wipe(buffer, sizeof(buffer));
 
 	/* Succeeded: what the line allows. */
@@ -426,18 +421,18 @@ passkey_shadow_kind(
 
 /*
  * Tells whether an account may use a PIN or a key: a person's (user ID 1000
- * and up), its password neither locked nor expired.
+ * and up), not expired, with a password or with *passkey in its place.
  */
 static int
 passkey_usable(
 	const char *name,
 	uid_t uid)
 {
-	enum passkey_shadow kind;
+	enum account_kind kind;
 
-	/* Only an account with a password, as before there were others. */
+	/* A password, or *passkey in its place; not locked, and not without a password at all. */
 	kind = passkey_shadow_kind(name, uid);
-	if (kind != PASSKEY_SHADOW_PASSWORD)
+	if (kind != ACCOUNT_KIND_HASH && kind != ACCOUNT_KIND_PASSKEY)
 		return 0;
 
 	/* It may. */
@@ -545,6 +540,85 @@ passkey_auth_pin(
 	return passkey_ok(uid, NULL);
 }
 
+/*
+ * Checks a recovery code against the account's line, and wipes it.  Only an
+ * account without a password signs in with one; the line stays, and signs in
+ * again until a password is set.
+ */
+static int
+passkey_auth_recovery(
+	const char *name,
+	uid_t uid,
+	char *code)
+{
+	static char text[PASSKEY_FILE_MAX];
+	char line[PASSKEY_REQUEST_MAX];
+	char typed[PASSKEY_RECOVERY_SIZE];
+	enum account_kind kind;
+	const char *hash;
+	char *made;
+	size_t length;
+	int good;
+	int same;
+	int error;
+
+	/* An account with a password signs in with it, whatever line was left behind. */
+	kind = passkey_shadow_kind(name, uid);
+	if (kind == ACCOUNT_KIND_HASH) {
+		passkey_wipe(code, strlen(code));
+		return passkey_fail("not-enrolled");
+	}
+
+	/* A locked, empty or expired account, or one of the system's, signs in with nothing. */
+	if (kind != ACCOUNT_KIND_PASSKEY) {
+		passkey_wipe(code, strlen(code));
+		return passkey_fail("locked-account");
+	}
+
+	/* The code as it is hashed, however it was typed; the typed text is not needed after it. */
+	error = passkey_recovery_normalize(code, typed);
+	passkey_wipe(code, strlen(code));
+	if (error != 0)
+		return passkey_fail("bad-secret");
+
+	/* A private file with the account's recovery line. */
+	error = passkey_file(text, sizeof(text), &length, 1);
+	if (error == 0)
+		error = passkey_record_find(text, length, name, uid, "recovery", 0U, line, sizeof(line));
+	if (error != 0) {
+		passkey_wipe(typed, sizeof(typed));
+		return passkey_fail(error == EPERM ? "internal" : "not-enrolled");
+	}
+
+	/* The hash after "name:uid:recovery:". */
+	hash = strstr(line, ":recovery:");
+	if (hash == NULL) {
+		passkey_wipe(typed, sizeof(typed));
+		return passkey_fail("not-enrolled");
+	}
+	hash += strlen(":recovery:");
+
+	/* The code hashed as the account's was. */
+	made = crypt(typed, hash);
+	passkey_wipe(typed, sizeof(typed));
+	good = 0;
+	if (made != NULL) {
+		same = strcmp(made, hash);
+		if (same == 0)
+			good = 1;
+	}
+
+	/* A wrong code is only refused; nothing is counted. */
+	if (!good)
+		return passkey_fail("bad-secret");
+
+	/* The account is proved, so its PIN's tries start again, before the answer is out. */
+	passkey_tries_clear(uid);
+
+	/* Succeeded. */
+	return passkey_ok(uid, NULL);
+}
+
 /* Answers the account's styles (styles), or its PIN and keys without secrets (enrolled). */
 static int
 passkey_styles(
@@ -556,12 +630,14 @@ passkey_styles(
 	struct passkey_options options;
 	char extra[PASSKEY_REQUEST_MAX];
 	char styles[PASSKEY_METHODS_MAX];
+	enum account_kind kind;
 	size_t length;
 	unsigned methods;
 	unsigned effective;
 	int pins;
 	int keys;
 	int usable;
+	int has_password;
 	int error;
 
 	/* What the file holds for the account (none when it cannot be read as it must be). */
@@ -572,7 +648,15 @@ passkey_styles(
 		pins = passkey_record_count(text, length, name, uid, "pin");
 		keys = passkey_record_count(text, length, name, uid, "fido2");
 	}
-	usable = passkey_usable(name, uid);
+
+	/* Whether its PIN and keys may be used, and whether it has a password: the shadow line read once. */
+	kind = passkey_shadow_kind(name, uid);
+	usable = 0;
+	if (kind == ACCOUNT_KIND_HASH || kind == ACCOUNT_KIND_PASSKEY)
+		usable = 1;
+	has_password = 1;
+	if (kind == ACCOUNT_KIND_PASSKEY)
+		has_password = 0;
 
 	/* The account's options, and its sign-in methods (WS200). */
 	passkey_options_default(&options);
@@ -582,7 +666,7 @@ passkey_styles(
 
 	/* styles: those of the methods set up and turned on, the PIN and the keys only when usable. */
 	if (!enrolled) {
-		effective = passkey_methods_effective(methods, usable && pins > 0, usable && keys > 0);
+		effective = passkey_methods_effective(methods, has_password, usable && pins > 0, usable && keys > 0);
 		passkey_methods_text(effective, styles, sizeof(styles));
 		snprintf(extra, sizeof(extra), "styles=%s", styles);
 		return passkey_ok(uid, extra);
@@ -737,7 +821,7 @@ passkey_set_pin(
 	char pin_hash[ACCOUNT_HASH_MAX];
 	char password_hash[ACCOUNT_HASH_MAX];
 	char line[PASSKEY_REQUEST_MAX];
-	enum passkey_shadow kind;
+	enum account_kind kind;
 	sigset_t held;
 	sigset_t previous;
 	size_t length;
@@ -756,14 +840,14 @@ passkey_set_pin(
 
 	/* An account that may have a PIN. */
 	kind = passkey_shadow_kind(name, uid);
-	if (kind == PASSKEY_SHADOW_REFUSED)
+	if (kind != ACCOUNT_KIND_HASH && kind != ACCOUNT_KIND_PASSKEY)
 		return passkey_fail("locked-account");
 
 	/* An empty password changes none, which an account without one cannot have. */
 	changes = 0;
 	if (password[0] != '\0')
 		changes = 1;
-	if (kind == PASSKEY_SHADOW_PASSKEY && !changes)
+	if (kind == ACCOUNT_KIND_PASSKEY && !changes)
 		return passkey_fail("bad-request");
 
 	/* A new password keeps the rules of one a user chooses. */
@@ -1005,11 +1089,13 @@ passkey_method_off(
 {
 	static char text[PASSKEY_FILE_MAX];
 	struct passkey_options options;
+	enum account_kind kind;
 	size_t length;
 	unsigned methods;
 	unsigned effective;
 	int pins;
 	int keys;
+	int has_password;
 	int error;
 
 	/* The file, its options and what the account has. */
@@ -1021,7 +1107,11 @@ passkey_method_off(
 	methods = passkey_options_methods(&options);
 	pins = passkey_record_count(text, length, name, uid, "pin");
 	keys = passkey_record_count(text, length, name, uid, "fido2");
-	effective = passkey_methods_effective(methods, pins > 0, keys > 0);
+	kind = passkey_shadow_kind(name, uid);
+	has_password = 1;
+	if (kind == ACCOUNT_KIND_PASSKEY)
+		has_password = 0;
+	effective = passkey_methods_effective(methods, has_password, pins > 0, keys > 0);
 
 	/* Among the methods, or taken in their stead. */
 	if ((methods & method) != 0U)

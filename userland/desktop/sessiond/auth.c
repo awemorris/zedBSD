@@ -1217,6 +1217,10 @@ auth_listing(
 	snprintf(styles, sizeof(styles), "password");
 	if (listed != NULL)
 		sessiond_policy_styles(listed + strlen("styles="), exchange->count, styles, sizeof(styles));
+
+	/* Nothing left to offer (none had, or the PIN alone and it is off): the password is named, so the screen has one. */
+	if (styles[0] == '\0')
+		snprintf(styles, sizeof(styles), "password");
 	snprintf(reply, sizeof(reply), "STYLES %s", styles);
 	auth_reply(exchange, reply);
 }

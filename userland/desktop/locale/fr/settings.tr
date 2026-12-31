@@ -2007,6 +2007,21 @@ msg	The PIN is not accepted: use four to six digits.	PIN refusé : utilisez quat
 msg	This desktop cannot set a PIN.	Ce bureau ne peut pas définir de PIN.
 msg	Another check is under way. Try again in a moment.	Une autre vérification est en cours. Réessayez dans un instant.
 msg	The PIN could not be changed.	Le PIN n’a pas pu être changé.
+# The Secure PIN's rows and refusals (page-users-pin.c).
+msg	The digits that sign in and unlock on this computer's screen. One of the two is used.	Des chiffres pour se connecter et déverrouiller sur l’écran de cet ordinateur. Un seul des deux est utilisé.
+msg	Kept by this computer's security chip.	Protégé par la puce de sécurité de cet ordinateur.
+msg	Kept in a file on this computer.	Conservé dans un fichier sur cet ordinateur.
+msg	In use.	Utilisé.
+msg	Not used, since you have a Secure PIN.	Non utilisé, car vous avez un Secure PIN.
+msg	The security chip is not the one used before. Setting it up again replaces the old Secure PIN.	La puce de sécurité n’est plus la même. La reconfigurer remplace l’ancien Secure PIN.
+msg	Set Up	Configurer
+msg	Use This	Utiliser celui-ci
+msg	Change Secure PIN	Modifier le Secure PIN
+msg	Secure PIN	Secure PIN
+msg	The security chip did not answer. Nothing was changed.	La puce de sécurité n’a pas répondu. Rien n’a été modifié.
+msg	Another system has locked the security chip, so the Secure PIN cannot be used.	Un autre système a verrouillé la puce de sécurité, le Secure PIN ne peut donc pas être utilisé.
+msg	This security chip cannot hold a Secure PIN.	Cette puce de sécurité ne peut pas conserver de Secure PIN.
+msg	The security chip takes no new PIN for now, after too many wrong tries. Leave the computer on and try again later.	Après trop d’essais erronés, la puce de sécurité n’accepte pas de nouveau PIN pour le moment. Laissez l’ordinateur allumé et réessayez plus tard.
 msg	Set PIN	Définir le PIN
 msg	New PIN	Nouveau PIN
 msg	Four to six digits	Quatre à six chiffres
