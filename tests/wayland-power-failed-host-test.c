@@ -16,7 +16,9 @@
  * while; nothing typed and no held secret is left behind; a security key's
  * attempt is stopped; a login granted meanwhile drops the request; the
  * message is laid out on its lines; and the PIN's keypad stays where it is
- * while a PIN is typed, sent and refused under it.
+ * while a PIN is typed, sent and refused under it.  A refusal of the PIN
+ * that is not the person's mistake (the security chip of a Secure PIN) is
+ * worded by what is left, and takes the PIN away when it cannot be used.
  *
  * Built and run by wayland-power-failed-host-test.sh.
  */
@@ -755,6 +757,76 @@ test_still(
 	greeter_style = 0U;
 }
 
+/*
+ * A PIN the chip did not judge: the words by what is left, on the login and
+ * the lock screen; a PIN that cannot be used goes from the styles; a busy
+ * chip keeps it; and any other word is the ordinary one.
+ */
+static void
+test_pin_refused(
+	void)
+{
+	static const struct {
+		unsigned styles;
+		const char *reason;
+		const char *said;
+		unsigned left;
+		unsigned style;
+	} rows[] = {
+		{ KL_BACKEND_STYLE_PASSWORD | KL_BACKEND_STYLE_PIN, "chip-gone",
+		  "\nThe Secure PIN cannot be used now. Use your password.", KL_BACKEND_STYLE_PASSWORD, KL_BACKEND_STYLE_PASSWORD },
+		{ KL_BACKEND_STYLE_PASSWORD | KL_BACKEND_STYLE_PIN, "device",
+		  "\nThe Secure PIN cannot be used now. Use your password.", KL_BACKEND_STYLE_PASSWORD, KL_BACKEND_STYLE_PASSWORD },
+		{ KL_BACKEND_STYLE_PIN | KL_BACKEND_STYLE_KEY, "chip-gone",
+		  "\nThe Secure PIN cannot be used now. Use another way to sign in.", KL_BACKEND_STYLE_KEY, KL_BACKEND_STYLE_KEY },
+		{ KL_BACKEND_STYLE_PIN, "device",
+		  "\nThe Secure PIN cannot be used now. Use your password.", KL_BACKEND_STYLE_PASSWORD, KL_BACKEND_STYLE_PASSWORD },
+		{ KL_BACKEND_STYLE_PASSWORD | KL_BACKEND_STYLE_PIN, "busy",
+		  "Busy. Try again.", KL_BACKEND_STYLE_PASSWORD | KL_BACKEND_STYLE_PIN, KL_BACKEND_STYLE_PIN },
+		{ KL_BACKEND_STYLE_PASSWORD | KL_BACKEND_STYLE_PIN, "bad-secret",
+		  "Wrong PIN. Try again.", KL_BACKEND_STYLE_PASSWORD | KL_BACKEND_STYLE_PIN, KL_BACKEND_STYLE_PIN },
+		{ KL_BACKEND_STYLE_PASSWORD | KL_BACKEND_STYLE_PIN, "pin-off",
+		  "Use your password.", KL_BACKEND_STYLE_PASSWORD, KL_BACKEND_STYLE_PASSWORD },
+		{ KL_BACKEND_STYLE_PASSWORD | KL_BACKEND_STYLE_PIN, "internal",
+		  "The login failed.", KL_BACKEND_STYLE_PASSWORD | KL_BACKEND_STYLE_PIN, KL_BACKEND_STYLE_PIN }
+	};
+	static const int32_t wide[2] = { 1280, 800 };
+	struct greeter_lines lines;
+	struct greeter_layout layout;
+	unsigned index;
+	unsigned locked;
+	char what[512];
+	int same;
+
+	/* Each reason, on the login and the lock screen. */
+	for (index = 0U; index < 2U * sizeof(rows) / sizeof(rows[0]); index++) {
+		locked = index % 2U;
+		test_face(wide, 1U, locked, KL_BACKEND_STYLE_PIN);
+		greeter_styles = rows[index / 2U].styles;
+		test_reason = rows[index / 2U].reason;
+		greeter_waiting = 1U;
+		kwl_handoff_answer(&test_server, locked ? KL_BACKEND_SESSION_UNLOCK : KL_BACKEND_SESSION_AUTH, EACCES);
+		same = strcmp(greeter_message, rows[index / 2U].said) == 0;
+		snprintf(what, sizeof(what), "pin refused: %s, row %u: said '%s'", rows[index / 2U].reason, index / 2U, greeter_message);
+		test_check(same, what);
+		same = greeter_styles == rows[index / 2U].left && greeter_style == rows[index / 2U].style;
+		snprintf(what, sizeof(what), "pin refused: %s, row %u: styles %u style %u", rows[index / 2U].reason, index / 2U,
+		    greeter_styles, greeter_style);
+		test_check(same, what);
+	}
+
+	/* A long message of a PIN that cannot be used is drawn on two lines, nothing cut. */
+	test_face(wide, 1U, 0U, KL_BACKEND_STYLE_PIN);
+	test_reason = "chip-gone";
+	greeter_waiting = 1U;
+	kwl_handoff_answer(&test_server, KL_BACKEND_SESSION_AUTH, EACCES);
+	greeter_layout(&test_server, &layout);
+	greeter_message_break(&test_server, &lines, layout.column[1] + 16, layout.message_most);
+	test_check(lines.count == 2U && lines.length[0] * 7U <= (unsigned)layout.column[1] + 16U &&
+	    lines.length[1] * 7U <= (unsigned)layout.column[1] + 16U, "pin refused: the long message takes two lines");
+	test_reason = "";
+}
+
 int
 main(
 	void)
@@ -767,6 +839,7 @@ main(
 	test_lines();
 	test_covered();
 	test_still();
+	test_pin_refused();
 
 	/* The count, and failure when a check failed. */
 	printf("wayland-power-failed-host-test: %u checks, %u failed\n", test_checks, test_failures);

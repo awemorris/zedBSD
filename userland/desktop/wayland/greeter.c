@@ -89,6 +89,7 @@
 #include "lock-keypad.h"
 #include "lock-keypad-draw.h"
 #include "lock-swipe.h"
+#include "pin-words.h"
 #include "record.h"
 #include "tablet.h"
 #include "text-wrap.h"
@@ -395,6 +396,13 @@ static unsigned greeter_style_chosen;
 static unsigned greeter_styles_wanted;
 static unsigned greeter_styles_asked;
 
+/*
+ * Set while the selected user's PIN is the Secure PIN, as sessiond last said
+ * (kept beside greeter_styles, whose bits are the places the screen offers);
+ * 0 from greeter_styles_reset until the answer.
+ */
+static unsigned greeter_secure_pin;
+
 /* Enter pressed while the session manager answered something else: the secret goes once it is free. */
 static unsigned greeter_submit_pending;
 
@@ -498,6 +506,8 @@ static void greeter_unlock(struct kwl_server *server);
 static void greeter_refused(struct kwl_server *server);
 static unsigned greeter_next_style(void);
 static unsigned greeter_first_style(void);
+static const char *greeter_pin_name(void);
+static int greeter_pin_refused(const char *reason);
 static void greeter_key_refused(const char *reason);
 static void greeter_styles_reset(void);
 static void greeter_styles_ask(struct kwl_server *server);
@@ -1969,7 +1979,7 @@ greeter_draw_field(
 	/* The hint while it is empty: the style the field takes. */
 	hint_text = kl_tr("Password");
 	if (greeter_style == KL_BACKEND_STYLE_PIN)
-		hint_text = kl_tr("PIN");
+		hint_text = greeter_pin_name();
 	if (greeter_style == KL_BACKEND_STYLE_KEY)
 		hint_text = kl_tr("Security key PIN");
 	if (greeter_password_length == 0U) {
@@ -2572,7 +2582,8 @@ greeter_power_failed(
  * Breaks the message under the field into the lines it is drawn on: none
  * while it is not shown; one for a text of one line, as it always was (cut
  * in its middle when too long); for a power failure's two texts, parted by a
- * new line, each wrapped to limit pixels, the second below the first.
+ * new line, each wrapped to limit pixels, the second below the first.  A text
+ * after a new line alone (greeter_pin_refused) is wrapped on its own.
  */
 static void
 greeter_message_break(
@@ -2817,6 +2828,7 @@ greeter_refused(
 {
 	const char *reason;
 	int same;
+	int worded;
 
 	/* The PIN is off now (five wrong ones): the password. */
 	reason = kl_backend_session_reason(server->backend);
@@ -2839,6 +2851,13 @@ greeter_refused(
 	if (same == 0) {
 		snprintf(greeter_message, sizeof(greeter_message), "%s", kl_tr("This account is locked."));
 		return;
+	}
+
+	/* A PIN the security chip did not judge (a Secure PIN): not the user's mistake either. */
+	if (greeter_style == KL_BACKEND_STYLE_PIN) {
+		worded = greeter_pin_refused(reason);
+		if (worded != 0)
+			return;
 	}
 
 	/* The check itself failed (passkey is missing or broke): not the user's mistake. */
@@ -2880,6 +2899,52 @@ greeter_refused(
 	snprintf(greeter_message, sizeof(greeter_message), "%s", kl_tr("Wrong password. Try again."));
 }
 
+/*
+ * Says why a PIN was not judged and, when it cannot be used now, takes it
+ * out of the ways offered.  Returns 1 when the reason is one of these, 0
+ * when it is not.
+ */
+static int
+greeter_pin_refused(
+	const char *reason)
+{
+	const char *said;
+	unsigned styles;
+	unsigned left;
+	int lost;
+
+	/* What would be left without the PIN, as the pin-off refusal leaves it. */
+	styles = greeter_styles & ~KL_BACKEND_STYLE_PIN;
+	if (styles == 0U)
+		styles = KL_BACKEND_STYLE_PASSWORD;
+	left = 0U;
+	if ((styles & KL_BACKEND_STYLE_PASSWORD) != 0U)
+		left |= KWL_PIN_LEFT_PASSWORD;
+	if ((styles & KL_BACKEND_STYLE_KEY) != 0U)
+		left |= KWL_PIN_LEFT_OTHER;
+
+	/* Words it, or leaves it to the other refusals. */
+	said = kwl_pin_words(reason, left, &lost);
+	if (said == NULL)
+		return 0;
+
+	/*
+	 * A PIN that cannot be used goes from the ways offered.  Its message is
+	 * long, so it starts with a new line, which greeter_message_break wraps;
+	 * the other words are short and stay on one line.
+	 */
+	if (lost != 0) {
+		greeter_styles = styles;
+		greeter_style_take(greeter_first_style());
+		snprintf(greeter_message, sizeof(greeter_message), "\n%s", kl_tr(said));
+	} else {
+		snprintf(greeter_message, sizeof(greeter_message), "%s", kl_tr(said));
+	}
+
+	/* Succeeded: the reason was one of these. */
+	return 1;
+}
+
 /* Takes the lock screen away: the desktop shows, and the idle time starts again. */
 static void
 greeter_unlock(
@@ -2915,6 +2980,7 @@ greeter_styles_reset(
 	void)
 {
 	greeter_styles = KL_BACKEND_STYLE_PASSWORD;
+	greeter_secure_pin = 0U;
 	greeter_style_take(KL_BACKEND_STYLE_PASSWORD);
 	greeter_style_chosen = 0U;
 	greeter_styles_wanted = 1U;
@@ -2972,6 +3038,9 @@ greeter_styles_take(
 	greeter_styles = styles & (KL_BACKEND_STYLE_PASSWORD | KL_BACKEND_STYLE_PIN | KL_BACKEND_STYLE_KEY);
 	if (greeter_styles == 0U)
 		greeter_styles = KL_BACKEND_STYLE_PASSWORD;
+	greeter_secure_pin = 0U;
+	if ((styles & KL_BACKEND_STYLE_SECURE_PIN) != 0U)
+		greeter_secure_pin = 1U;
 	server->dirty = 1;
 	printf("KWL GREETER styles=%u\n", greeter_styles);
 
@@ -3096,7 +3165,7 @@ greeter_draw_styles(
 		/* Its name. */
 		label = kl_tr("Password");
 		if (layout->style_bits[index] == KL_BACKEND_STYLE_PIN)
-			label = kl_tr("PIN");
+			label = greeter_pin_name();
 		if (layout->style_bits[index] == KL_BACKEND_STYLE_KEY)
 			label = kl_tr("Security Key");
 		greeter_draw_centered(server, command, SIZE_BAR, rect[0] + rect[2] / 2, rect[1] + rect[3] / 2 + 5, label, rect[2] - 8, color);
@@ -3184,6 +3253,19 @@ greeter_next_style(void)
 
 	/* None offered: the password. */
 	return KL_BACKEND_STYLE_PASSWORD;
+}
+
+/* Gives the name of the user's PIN, in the screen's language: the Secure PIN's own when it is one. */
+static const char *
+greeter_pin_name(
+	void)
+{
+	/* The Secure PIN keeps its name. */
+	if (greeter_secure_pin != 0U)
+		return kl_tr("Secure PIN");
+
+	/* The ordinary PIN. */
+	return kl_tr("PIN");
 }
 
 /* Gives the first style offered in the order password, PIN, security key (the password when none is). */
