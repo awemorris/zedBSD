@@ -15,7 +15,8 @@ mkdir -p "$WORK"
 cd "$ROOT" || exit 1
 
 $CC -std=gnu99 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all -I. \
-    tests/wayland-confirm-form-host-test.c userland/desktop/wayland/confirm-form.c -o "$WORK/test" ||
+    tests/wayland-confirm-form-host-test.c userland/desktop/wayland/confirm-form.c \
+    userland/desktop/wayland/pin-words.c -o "$WORK/test" ||
 	{ echo "build: FAIL"; echo FAIL; exit 1; }
 
 timeout 120 "$WORK/test" > "$WORK/test.log" 2>&1

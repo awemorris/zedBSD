@@ -2673,7 +2673,7 @@ from passkey's own ([the request](security.md#the-request)):
 
 A Secure PIN that the chip did not judge (`chip-gone`, `device` or `busy`) is
 not counted and is told without a delay
-([The Secure PIN](security.md#the-secure-pin-not-used-yet)).
+([The Secure PIN](security.md#the-secure-pin)).
 
 The session's other requests about the PIN and the keys (below) are told
 passkey's own word.

@@ -891,4 +891,8 @@ msg	Use four to six digits.	4〜6 桁の数字にしてください。
 msg	The two do not match. Choose again.	2 つの入力が一致しません。もう一度決めてください。
 msg	Use at least 8 characters.	8 文字以上にしてください。
 msg	The PIN was set	PIN を設定しました
+msg	The Secure PIN cannot be used now. Use your password.	今は Secure PIN を使えません。パスワードを使ってください。
+msg	The Secure PIN cannot be used now. Use your recovery code.	今は Secure PIN を使えません。復旧コードを使ってください。
+msg	The Secure PIN cannot be used now. Use another way to sign in.	今は Secure PIN を使えません。ほかの方法でサインインしてください。
+msg	The Secure PIN was set	Secure PIN を設定しました
 msg	If this was not you, look at Sign-in in Settings.	心当たりが無ければ、設定の「サインイン」で確かめてください。

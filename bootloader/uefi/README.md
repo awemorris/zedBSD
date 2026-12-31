@@ -26,9 +26,11 @@ It waits `menu.wait=` seconds (0 to 30, 1 without the line; the line is not
 passed to the kernel), then blacks the screen, draws the logo and reads the
 kernel.  Return opens the boot menu's command line and any other key the menu;
 a modifier, or a key with one, changes the boot (below) and opens nothing.  A
-key typed before the screen is up opens the menu without it, except Return,
-which is dropped as it may be left from the firmware's own menu.  With
-`menu.wait=0` there is no first screen.  A notice, that `zedbsd.bak` is booted
+key typed while the loader runs, before the screen is up, opens the menu
+without it, except Return, which is dropped as it may be left from the
+firmware's own menu.  With `menu.wait=0` there is no first screen, and the
+loader does not stop to wait for a key: it boots, and the menu opens only when
+a key was typed while the loader ran.  A notice, that `zedbsd.bak` is booted
 or that `zedonce.cfg` is rejected, is shown on the screen, which then waits at
 least 10 s even with `menu.wait=0`; settings saved that did not reach the login
 are told without a longer wait.  In the menu, Escape on the main screen opens
@@ -73,7 +75,10 @@ configuration, a missing `video=` mode, a missing or unusable kernel or zedBSD
 partition) shows the failure screen: the boot menu with the reason at its top,
 from which another kernel or other settings can be started, or the machine
 restarted.  It waits for a choice, starts nothing by itself and writes
-nothing.  A start from it that fails shows it again.  Where the screen
+nothing.  A start from it that fails shows it again.  Escape on it goes to the
+menu's main screen, and Escape there leaves the menu: without a usable
+configuration the failure screen comes back, and otherwise (a missing `video=`
+mode, kernel or zedBSD partition) the command line opens.  Where the screen
 cannot be drawn (no GOP, a GOP smaller than 640x400 or without `Blt`, no
 memory), the loader stops with the name of the failed step and its status.
 A start of the one-time configuration (below) is the exception, as it may be
@@ -103,7 +108,8 @@ file name; with no such file it draws nothing.
 
 An image built with `CONFIG_BOOT_SPLASH=y` that starts by UEFI has
 `kmsg=quiet`, `logo=firmware` and `menu.wait=0`, so no first screen draws over
-the picture (a key typed by then still opens the menu); other images name no
+the picture and the loader does not stop for a key (a key typed while it ran
+still opens the menu); other images name no
 logo, and a person adds `logo=` with a picture of their own.
 
 A one-time configuration changes the next boot only.  When the volume that

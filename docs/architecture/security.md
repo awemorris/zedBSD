@@ -505,7 +505,7 @@ row are also kept in a file, `/var/db/sessiond/pin-tries` (root's alone, mode
 0600 in a directory of mode 0700, one line `UID TRIES` for each account with
 some), written before passkey is started; the other counts are never written,
 so that an attempt leaves as little trace as it can. A Secure PIN that the chip
-did not judge gives its count back ([The Secure PIN](#the-secure-pin-not-used-yet)). An attempt is counted before passkey is started and the count is
+did not judge gives its count back ([The Secure PIN](#the-secure-pin)). An attempt is counted before passkey is started and the count is
 cleared only by a success, so a crash or a timeout in the middle of an
 attempt counts as a failure. After a failure the answer waits: 2 seconds,
 doubling after every three failures in a row, up to 16 seconds, for every
@@ -618,6 +618,16 @@ last way in. `styles` and `enrolled` do not tell of it.
 
 No program makes a code yet, and the login and lock screens do not ask for
 one.
+
+The console `login` asks an account without a password for its PIN or its
+recovery code (`Secure PIN or recovery code:`): four to six digits are checked
+as the PIN, anything else as the code. `passwd` asks the same of the account's
+own user in place of the current password, and writes the new one; the account
+then has a password, so the code signs in nobody any more, while its PIN or
+Secure PIN stays. Both do it in
+[`passkey-check.c`](../../userland/base/login/passkey-check.c), which runs
+`passkey` with nothing of the caller's and ends it when it does not answer in
+15 seconds. `su` and SSH do not ask for either.
 
 ### The Secure PIN
 
@@ -740,6 +750,16 @@ Settings              compositor                    sessiond             passkey
 | The card | [`confirm-form.h`](../../userland/desktop/wayland/confirm-form.h) (what each step takes), [`confirm-ask.h`](../../userland/desktop/wayland/confirm-ask.h) (the input and the drawing) |
 | The change under way | [`sessiond/confirm.h`](../../userland/desktop/sessiond/confirm.h); the lines and the rules in [`confirm-rules.h`](../../userland/desktop/sessiond/confirm-rules.h) |
 
+**What Settings and the screens are told.** Settings hears the state of the
+PIN (none, a PIN, or a Secure PIN) and whether the computer can hold a Secure
+PIN; the desktop tells it that it cannot until a screen offers to set one up.
+The login screen, the lock screen and the card name a Secure PIN by its own
+name. When the chip does not judge it (`chip-gone`, `device`) they say that the
+Secure PIN cannot be used now, with what is left to sign in with (the password,
+the recovery code on the card, or another way), and take it out of the ways
+offered; `busy` asks to try again. The words are in
+[`pin-words.h`](../../userland/desktop/wayland/pin-words.h).
+
 **Who decides.** `sessiond` keeps the change from the asking to its end and
 alone decides whether the person has to confirm who they are. Neither the
 application nor the compositor has a word for "confirmed": the compositor
@@ -769,7 +789,7 @@ no mark.
 **What confirms.** The PIN or the Secure PIN, or the password; the recovery
 code for an account without a password. A wrong one counts and waits as a
 wrong one of the lock screen does, and a Secure PIN the chip did not judge does
-not ([The Secure PIN](#the-secure-pin-not-used-yet)). A security key does not
+not ([The Secure PIN](#the-secure-pin)). A security key does not
 confirm a change of the PIN yet.
 
 **Not implemented yet.** Nothing writes a recovery code yet, so an account that

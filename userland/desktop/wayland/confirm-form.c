@@ -15,6 +15,7 @@
  */
 
 #include "confirm-form.h"
+#include "pin-words.h"
 
 #include <string.h>
 
@@ -665,8 +666,25 @@ form_again_message(
 	unsigned tried,
 	unsigned ways)
 {
+	const char *said;
+	unsigned left;
 	int differs;
 	int pin_lost;
+	int lost;
+
+	/* A PIN the security chip did not judge says why, and names what is left. */
+	if (tried == KWL_CONFIRM_WAY_PIN) {
+		left = 0U;
+		if ((ways & KWL_CONFIRM_WAY_PASSWORD) != 0U)
+			left |= KWL_PIN_LEFT_PASSWORD;
+		if ((ways & KWL_CONFIRM_WAY_RECOVERY) != 0U)
+			left |= KWL_PIN_LEFT_RECOVERY;
+
+		/* The ways offered are sessiond's, which has already taken the PIN away or kept it. */
+		said = kwl_pin_words(reason, left, &lost);
+		if (said != NULL)
+			return said;
+	}
 
 	/* The PIN is lost when it is turned off, or when it was tried and is no longer offered. */
 	pin_lost = 0;
