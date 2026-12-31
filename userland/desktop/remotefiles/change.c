@@ -1065,9 +1065,12 @@ rf_change_unlink(
 {
 	struct rf_change **link;
 
-	/* Closes the chain over it. */
-	if (change->held_by != NULL)
+	/* Closes the chain over it; what was taken over from it is given back to no other. */
+	if (change->held_by != NULL) {
 		change->held_by->over = change->over;
+		change->held_by->borrowed = 0;
+		change->held_by->owed = 0;
+	}
 	if (change->over != NULL)
 		change->over->held_by = change->held_by;
 	change->held_by = NULL;
@@ -1230,12 +1233,12 @@ change_discard(
 	 * given back, and the older one finds the server's file not the one it
 	 * knows.
 	 */
-	if (older != NULL && change->busy == 0 && older->busy == 0 && change->owed != 0) {
+	same = 0;
+	if (older != NULL && change->busy == 0 && older->busy == 0 && (change->owed != 0 || change->borrowed != 0))
 		same = rf_version_same(&older->edit->seen, &change->older_seen);
-		if (same != 0)
-			older->edit->seen = change->owed_seen;
-	}
-	if (older != NULL && older->file == NULL && change->busy == 0 && change->file != NULL && change->borrowed != 0 && change->written != 0) {
+	if (same != 0 && change->owed != 0)
+		older->edit->seen = change->owed_seen;
+	if (same != 0 && older->file == NULL && change->file != NULL && change->borrowed != 0 && change->written != 0) {
 		older->file = change->file;
 		older->generation = change->generation;
 		older->written = change->written;
@@ -1252,8 +1255,13 @@ change_discard(
 	/* Closes the chain over it. */
 	if (older != NULL)
 		older->held_by = newer;
-	if (newer != NULL)
+	if (newer != NULL) {
 		newer->over = older;
+
+		/* What it took over was this one's, which is gone: it gives nothing back. */
+		newer->borrowed = 0;
+		newer->owed = 0;
+	}
 	change->over = NULL;
 	change->held_by = NULL;
 
