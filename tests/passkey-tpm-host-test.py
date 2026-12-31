@@ -3,9 +3,9 @@
 #
 # SPDX-License-Identifier: Zlib
 
-"""Signing in, chip-state and make-line with /usr/libexec/passkey-tpm, the
-whole program, run by tests/passkey-tpm-host-test.sh with the program and its
-test directory.
+"""Signing in, chip-state, make-line and enroll-tpm with
+/usr/libexec/passkey-tpm, the whole program, run by
+tests/passkey-tpm-host-test.sh with the program and its test directory.
 
 Every case serves a false chip (tests/passkey-tpm-chip.py) holding the key of
 an account's line on the socket "chip" of the directory, writes the accounts
@@ -17,6 +17,7 @@ the description of the request.
 """
 
 import errno
+import fcntl
 import glob
 import importlib.util
 import os
@@ -84,6 +85,9 @@ class Test:
         found = []
         for name in ("accounts", "passkey"):
             path = os.path.join(self.directory, name)
+            if not os.path.exists(path):
+                found.append(None)
+                continue
             status = os.stat(path)
             text = None
             if status.st_mode & 0o400:
@@ -697,6 +701,391 @@ def state_bad_file(test):
     test.row("chip-state with /etc/passkey not root's alone or not readable: internal, no claim")
 
 
+# enroll-tpm: a new key and its line in the place of the account's PIN.
+
+PIN_LINE = "awe:1000:pin:$6$salt$pinhash"
+FIDO_LINE = "awe:1000:fido2:abc:def:0:rp:label:2026-01-01"
+OPTIONS_LINE = "awe:1000:options:methods=password:key-pin=1:key-touch=1"
+RECOVERY_LINE = "awe:1000:recovery:xyz"
+OTHER_PIN_LINE = "bob:1001:pin:$6$salt$otherpin"
+
+# What an awe's line of the key looks like, its parent's digest first.
+NEW_LINE = re.compile(r"awe:1000:tpm:1:o:([A-Za-z0-9_-]{43}):[A-Za-z0-9_-]+:[A-Za-z0-9_-]+:(\d{4}-\d\d-\d\d)\Z")
+
+NEW_PIN = "654321"
+
+
+def enroll(name="awe", secret=NEW_PIN, chip="same"):
+    return "enroll-tpm\n%s\n%s\n%s\n" % (name, secret, chip)
+
+
+def text_of(test):
+    """/etc/passkey as it is."""
+    with open(os.path.join(test.directory, "passkey")) as file:
+        return file.read()
+
+
+def other_line(chip, name="bob", uid=1001):
+    """A line of another account's key, made in the chip given."""
+    return served.enrolled_line(chip, name, uid, PIN)
+
+
+def foreign_line(name="bob", uid=1001):
+    """A line of another account's key, made under another parent."""
+    return other_line(served.ServedChip(), name, uid)
+
+
+def enrolled(test, chip, label, request, kept, claims=1, uid=UID):
+    """Enrolls, which must succeed, and notes what the file then is not: the header, kept, the new line."""
+    days = {time.strftime("%Y-%m-%d")}
+    test.expect(label, chip, request, "ok uid=%d\n" % uid, status=0, claims=claims, most=8.0)
+    days.add(time.strftime("%Y-%m-%d"))
+    path = os.path.join(test.directory, "passkey")
+    if not os.path.exists(path):
+        test.problems.append("%s: no file" % label)
+        return None
+    test.check("%s: mode" % label, os.stat(path).st_mode & 0o7777 == 0o600)
+    lines = text_of(test).split("\n")
+    if len(lines) != len(kept) + 3 or lines[-1] != "":
+        test.problems.append("%s: file %r" % (label, lines))
+        return None
+    test.check("%s: kept lines %r" % (label, lines[1:-2]), lines[0] + "\n" == HEADER and lines[1:-2] == list(kept))
+    match = NEW_LINE.match(lines[-2])
+    test.check("%s: new line %r" % (label, lines[-2][:80]), match is not None)
+    if match is None:
+        return None
+    test.check("%s: parent" % label, match.group(1) == served._base64url(chip.query("name")[2:]))
+    test.check("%s: date %s" % (label, match.group(2)), match.group(2) in days)
+    return lines[-2]
+
+
+def refused(test, chip, label, request, word, claims=1, left=True, least=0.0, most=8.0):
+    """Enrolls, which must fail with the word and leave the two files as they were."""
+    before = test.files()
+    test.expect(label, chip, request, fail(word), claims=claims, left=left, least=least, most=most)
+    test.check("%s: a file changed" % label, test.files() == before)
+
+
+def enroll_from_pin(test):
+    chip = test.chip()
+    others = (OTHER_PIN_LINE, FIDO_LINE, OPTIONS_LINE, RECOVERY_LINE, "# a comment")
+    test.passkey(OTHER_PIN_LINE, PIN_LINE, FIDO_LINE, OPTIONS_LINE, RECOVERY_LINE, "# a comment")
+    line = enrolled(test, chip, "over a PIN", enroll(), others)
+    test.check("Create not sent", CREATE in chip.codes)
+    test.check("tries %d" % chip.tries, chip.tries == 0)
+    if line is not None:
+        test.expect("sign in", chip, auth(secret=NEW_PIN), OK, status=0, claims=2)
+    test.row("enroll 1: over a PIN: its line gives way to the key's; all other lines stay; the new PIN signs in")
+
+
+def enroll_first(test):
+    chip = test.chip()
+    test.passkey()
+    enrolled(test, chip, "nothing yet", enroll(), ())
+    test.expect("sign in", chip, auth(secret=NEW_PIN), OK, status=0, claims=2)
+    chip = test.chip()
+    os.chmod(os.path.join(test.directory, "passkey"), 0o600)
+    os.rename(os.path.join(test.directory, "passkey"), os.path.join(test.directory, "passkey.moved"))
+    enrolled(test, chip, "no file", enroll(), ())
+    test.row("enroll 1: nothing to replace, also without the file: ok and the line")
+
+
+def enroll_change(test):
+    chip = test.chip()
+    enrolled(test, chip, "change", enroll(), ())
+    test.expect("new PIN", chip, auth(secret=NEW_PIN), OK, status=0, claims=2)
+    test.expect("old PIN", chip, auth(), fail("bad-secret"), claims=3)
+    test.row("enroll 1: a change of the PIN: the new one signs in, the old one is bad-secret")
+
+
+def enroll_digits(test):
+    chip = test.chip()
+    enrolled(test, chip, "0000", enroll(secret="0000"), ())
+    test.expect("sign in 0000", chip, auth(secret="0000"), OK, status=0, claims=2)
+    enrolled(test, chip, "same digits", enroll(secret="0000"), (), claims=3)
+    enrolled(test, chip, "the old PIN's digits", enroll(secret=PIN), (), claims=4)
+    test.row("enroll 2: 0000 and the digits of the PIN before are taken")
+
+
+def enroll_bad_request(test):
+    chip = test.chip()
+    requests = (enroll(chip="Same"), enroll(chip=""), enroll(chip="yes"), enroll(chip="changed "),
+                enroll(secret="123"), enroll(secret="1234567"), enroll(secret="12a4"), enroll(secret=""),
+                "enroll-tpm\nawe\n%s\n" % NEW_PIN, enroll() + "more\n")
+    for request in requests:
+        refused(test, chip, repr(request), request, "bad-request", claims=0)
+    test.row("enroll 3: another word for the chip, a PIN that is none: bad-request, no claim")
+
+
+def enroll_no_account(test):
+    chip = test.chip()
+    refused(test, chip, "unknown", enroll(name="nobody"), "no-such-user", claims=0)
+    for name in ("locked", "expired", "system"):
+        refused(test, chip, name, enroll(name=name), "locked-account", claims=0)
+    test.row("enroll 4: an unknown name: no-such-user; an account that may not sign in: locked-account")
+
+
+def enroll_bad_file(test):
+    chip = test.chip()
+    test.passkey(chip.line, mode=0o644)
+    refused(test, chip, "readable", enroll(), "internal", claims=0)
+    test.passkey(chip.line)
+    test.write("owner-other", "1")
+    refused(test, chip, "owner", enroll(), "internal", claims=0)
+    test.write("owner-other", "")
+    test.passkey(chip.line, mode=0o000)
+    refused(test, chip, "unreadable", enroll(), "internal", claims=0)
+    test.write("passkey", "# zedBSD passkey 2\n" + PIN_LINE + "\n")
+    refused(test, chip, "later version", enroll(), "internal", claims=1)
+    test.passkey(chip.line)
+    test.row("enroll 5: a file that cannot be read, is not root's alone or is of a later version: internal")
+
+
+def another_chip(test, chip, request, label):
+    """A chip other than the one the lines were made with: refused for "same", taken for "changed"."""
+    kept = text_of(test)
+    refused(test, chip, label + " same", request, "chip-changed", claims=1)
+    for code in (START, CREATE):
+        test.check("%s: command 0x%x was sent" % (label, code), code not in chip.codes)
+    test.check("%s: file" % label, text_of(test) == kept)
+
+
+def enroll_other_chip(test):
+    chip = test.chip()
+    chip.make_parent_key(False)
+    another_chip(test, chip, enroll(), "own line")
+    enrolled(test, chip, "own line changed", enroll(chip="changed"), (), claims=2)
+    test.row("enroll 6, 7: the own line's parent is not the chip's: chip-changed, nothing sent from the PIN; "
+             "\"changed\": ok")
+
+
+def enroll_unread_line(test):
+    chip = test.chip()
+    test.passkey(UNREAD)
+    another_chip(test, chip, enroll(), "unread line")
+    enrolled(test, chip, "unread line changed", enroll(chip="changed"), (), claims=2)
+    chip = test.chip()
+    test.passkey(chip.line, chip.line)
+    another_chip(test, chip, enroll(), "two lines")
+    enrolled(test, chip, "two lines changed", enroll(chip="changed"), (), claims=2)
+    test.row("enroll 8: an own line that cannot be compared: chip-changed; \"changed\": ok")
+
+
+def enroll_others_same(test):
+    chip = test.chip()
+    mine = other_line(chip)
+    theirs = foreign_line("carol", 1002)
+    test.passkey(theirs, mine)
+    enrolled(test, chip, "one of the others", enroll(), (theirs, mine))
+    chip = test.chip()
+    mine = other_line(chip)
+    test.passkey(mine, PIN_LINE)
+    enrolled(test, chip, "another's, beside a PIN", enroll(), (mine,))
+    test.row("enroll 9: no own line, another account's line of this chip: ok")
+
+
+def enroll_others_differ(test):
+    chip = test.chip()
+    theirs = foreign_line()
+    test.passkey(theirs)
+    another_chip(test, chip, enroll(), "others")
+    enrolled(test, chip, "others changed", enroll(chip="changed"), (theirs,), claims=2)
+
+    # An own line beside a PIN counts as none, so the others decide.
+    chip = test.chip()
+    theirs = foreign_line()
+    test.passkey(chip.line, PIN_LINE, theirs)
+    chip.make_parent_key(False)
+    another_chip(test, chip, enroll(), "own line and PIN, others")
+    chip = test.chip()
+    chip.make_parent_key(False)
+    test.passkey(chip.line, PIN_LINE)
+    enrolled(test, chip, "own line and PIN, no others", enroll(), ())
+    test.row("enroll 10: no own line, others' lines of another chip only: chip-changed; \"changed\": ok")
+
+
+def enroll_no_lines(test):
+    chip = test.chip()
+    test.passkey(OTHER_PIN_LINE, "bob:1001:fido2:a:b:0:rp:x:2026-01-01")
+    enrolled(test, chip, "no key anywhere", enroll(), (OTHER_PIN_LINE, "bob:1001:fido2:a:b:0:rp:x:2026-01-01"))
+    test.row("enroll 11: no account has a line of the key: ok")
+
+
+def meanwhile(test, label, lines, change, word="changed-meanwhile", accounts=None):
+    """Changes a file while the key is being made; the file is then left as the change left it."""
+    chip = test.chip()
+    test.passkey(*lines)
+    seen = {}
+
+    def hook():
+        change(chip)
+        seen["files"] = test.files()
+
+    chip.hooks[CREATE] = hook
+    test.expect(label, chip, enroll(), fail(word), claims=1, most=8.0)
+    test.check("%s: a file changed after the change" % label, seen.get("files") == test.files())
+    test.write("accounts", ACCOUNTS)
+
+
+def key_meanwhile(test, label, change):
+    """The same for an account that has a line of this chip's key while the change is made."""
+    chip = test.chip()
+    seen = {}
+
+    def hook():
+        change(chip)
+        seen["files"] = test.files()
+
+    chip.hooks[CREATE] = hook
+    test.expect(label, chip, enroll(), fail("changed-meanwhile"), claims=1, most=8.0)
+    test.check("%s: a file changed after the change" % label, seen.get("files") == test.files())
+
+
+def enroll_changed_meanwhile(test):
+    awe = "awe 1000 $6$salt$hash -1\n"
+    meanwhile(test, "password", (), lambda chip: test.write("accounts", ACCOUNTS.replace(awe, awe.replace("$hash", "$new"))))
+    meanwhile(test, "PIN set", (), lambda chip: test.passkey(PIN_LINE))
+    meanwhile(test, "PIN changed", (PIN_LINE,), lambda chip: test.passkey(PIN_LINE + "x"))
+    meanwhile(test, "PIN removed", (PIN_LINE,), lambda chip: test.passkey())
+    meanwhile(test, "key added", (), lambda chip: test.passkey(chip.line))
+    key_meanwhile(test, "key changed", lambda chip: test.passkey(chip.line.replace(":20000101", ":20000102")))
+    key_meanwhile(test, "key removed", lambda chip: test.passkey())
+    meanwhile(test, "locked", (), lambda chip: test.write("accounts", ACCOUNTS.replace(awe, awe.replace("$6", "!$6"))))
+    meanwhile(test, "gone", (), lambda chip: test.write("accounts", ACCOUNTS.replace(awe, "")))
+    meanwhile(test, "another user ID", (), lambda chip: test.write("accounts", ACCOUNTS.replace("awe 1000", "awe 1005")))
+    test.row("enroll 12: the password, a PIN or key line, or the account changed meanwhile: changed-meanwhile")
+
+
+def enroll_others_meanwhile(test):
+    chip = test.chip()
+    test.passkey(PIN_LINE)
+    theirs = foreign_line()
+    chip.hooks[CREATE] = lambda: test.passkey(PIN_LINE, FIDO_LINE, OTHER_PIN_LINE, theirs, RECOVERY_LINE)
+    enrolled(test, chip, "meanwhile", enroll(), (FIDO_LINE, OTHER_PIN_LINE, theirs, RECOVERY_LINE))
+    test.row("enroll 13: the own security key and others' lines changed meanwhile: ok, the change stays")
+
+
+def enroll_locked_files(test):
+    chip = test.chip()
+    with open(os.path.join(test.directory, "shadow.lock"), "a") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        refused(test, chip, "lock held", enroll(), "busy", least=5.0)
+        fcntl.flock(holder, fcntl.LOCK_UN)
+    enrolled(test, chip, "lock free", enroll(), (), claims=2)
+    test.row("enroll 14: the accounts' lock held for more than 5 s: busy, the file unchanged")
+
+
+def left_behind(test):
+    """The names beside the files that start as a change's new file does."""
+    return sorted(name for name in os.listdir(test.directory) if name.startswith(".account."))
+
+
+def power_lost(test, label, chip, when):
+    """An enrolment that the power ends at the file's change."""
+    marker = os.path.join(test.directory, when)
+    test.write(when, "1")
+    output, code, seconds = test.run(enroll())
+    test.check("%s: answer %r status %d" % (label, output, code), output == "" and code == 9)
+    test.check("%s: claim not released" % label, test.server.settle(chip, chip.claims, 8.0))
+    os.rename(marker, marker + "." + label)
+
+
+def enroll_power_lost(test):
+    chip = test.chip()
+    test.passkey(PIN_LINE)
+    before = text_of(test)
+    power_lost(test, "before", chip, "die-before-rename")
+    test.check("before: file %r" % text_of(test), text_of(test) == before)
+    test.check("before: left %r" % left_behind(test), len(left_behind(test)) == 1)
+    enrolled(test, chip, "after a lost power", enroll(), (), claims=2)
+    test.check("the left file stays %r" % left_behind(test), left_behind(test) == [])
+
+    chip = test.chip()
+    test.passkey(PIN_LINE)
+    power_lost(test, "after", chip, "die-after-rename")
+    lines = text_of(test).split("\n")
+    test.check("after: file %r" % lines, len(lines) == 3 and NEW_LINE.match(lines[1]) is not None)
+    test.expect("after: sign in", chip, auth(secret=NEW_PIN), OK, status=0, claims=2)
+    enrolled(test, chip, "after: again", enroll(), (), claims=3)
+    test.row("enroll 15: the power lost right before the change or right after it: the old file or the new one")
+
+
+def enroll_sweep(test):
+    chip = test.chip()
+    path = lambda name: os.path.join(test.directory, name)
+    test.write(".account.Ab12Cd", "old")
+    test.write(".account.abc", "x")
+    test.write(".account.1234567", "x")
+    os.mkdir(path(".account.folder"))
+    os.symlink("passkey", path(".account.symlnk"))
+    test.write(".account.linked", "x")
+    os.link(path(".account.linked"), path("linked-too"))
+    enrolled(test, chip, "sweep", enroll(), ())
+    expected = [".account.1234567", ".account.abc", ".account.folder", ".account.linked", ".account.symlnk"]
+    test.check("left %r" % left_behind(test), left_behind(test) == expected)
+    test.row("enroll 16: after a success a left file is gone; other names, a directory and links stay")
+
+
+def enroll_chip_failures(test):
+    chip = test.chip()
+    chip.claim_errnos = [errno.ENODEV]
+    refused(test, chip, "no node", enroll(), "chip-none", claims=0)
+
+    chip = test.chip()
+    holder = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    holder.connect(os.path.join(test.directory, "chip"))
+    test.check("the test's own claim", struct.unpack(">I", holder.recv(4))[0] == 0)
+    before = test.files()
+    output, code, seconds = test.run(enroll())
+    test.check("busy: answer %r status %d" % (output, code), output == fail("busy") and code == 1)
+    test.check("busy: took %.2f s" % seconds, 6.0 <= seconds <= 6.5)
+    test.check("busy: a file changed", test.files() == before)
+    holder.close()
+    test.check("claim not released", test.server.settle(chip, 1, 8.0))
+
+    for label, interval, tries, mode, word in (("interval 0", 0, 0, "ok", "chip-unfit"),
+                                               ("no try left", 7200, 24, "ok", "chip-locked"),
+                                               ("owner", 7200, 0, "owned-auth", "chip-owned"),
+                                               ("unfit", 7200, 0, "unfit", "chip-unfit")):
+        chip = test.chip()
+        chip.interval = interval
+        chip.tries = tries
+        chip.mode = mode
+        refused(test, chip, label, enroll(), word)
+        test.check("%s: tries %d" % (label, chip.tries), chip.tries == tries)
+
+    chip = test.chip()
+    chip.mode = "public-bad"
+    refused(test, chip, "public", enroll(), "device")
+    chip = test.chip()
+    chip.hooks[CREATE] = lambda: setattr(chip, "mode", "hmac-bit")
+    refused(test, chip, "hmac", enroll(), "device")
+    chip = test.chip()
+    chip.silent.add(CREATE)
+    refused(test, chip, "silent", enroll(), "device", left=False, least=28.5, most=31.0)
+
+    chip = test.chip()
+    enrolled(test, chip, "before the replay", enroll(), ())
+    chip.replay = True
+    refused(test, chip, "replay", enroll(), "device", claims=2)
+
+    for code in (CAPABILITY, CREATE_PRIMARY, START, CREATE, LOAD, SIGN):
+        chip = test.chip()
+        chip.errnos[code] = [errno.EAGAIN]
+        refused(test, chip, "EAGAIN 0x%x" % code, enroll(), "device")
+        test.check("tries %d" % chip.tries, chip.tries == 0)
+    chip = test.chip()
+    chip.claim_errnos = [errno.EAGAIN]
+    refused(test, chip, "EAGAIN claim", enroll(), "device", claims=0)
+    test.row("enroll 17: every failure of the chip answers its word and leaves the file")
+
+
+ENROLL_CASES = (enroll_from_pin, enroll_first, enroll_change, enroll_digits, enroll_bad_request, enroll_no_account,
+                enroll_bad_file, enroll_other_chip, enroll_unread_line, enroll_others_same, enroll_others_differ,
+                enroll_no_lines, enroll_changed_meanwhile, enroll_others_meanwhile, enroll_locked_files,
+                enroll_power_lost, enroll_sweep, enroll_chip_failures)
+
+
 STATE_CASES = (state_no_line, state_match, state_gone, state_unread_line, state_owned_mark,
                state_owned_mark_made, state_owned, state_locked, state_unfit, state_weak, state_no_node,
                state_no_parent_answer, state_silent, state_busy, state_no_user, state_bad_file)
@@ -711,6 +1100,8 @@ def main():
                  line_again):
         case(test)
     for case in STATE_CASES:
+        case(test)
+    for case in ENROLL_CASES:
         case(test)
     for report in glob.glob(os.path.join(test.directory, "sanitizer*")):
         with open(report) as file:
