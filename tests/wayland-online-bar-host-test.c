@@ -205,6 +205,7 @@ void kwl_power_menu_dismiss(struct kwl_server *server, const char *via) { (void)
 void kwl_arrange_dismiss(struct kwl_server *server, const char *via) { (void)server; (void)via; }
 void kwl_arrange_menu_dismiss(struct kwl_server *server, const char *via) { (void)server; (void)via; }
 unsigned kwl_arrange_menu_open_output(void) { return KWL_PLANE_SLOTS; }
+int kwl_notify_log_showing(void) { return 0; }
 int kwl_settings_number(struct kwl_server *server, const char *name, int *number) { (void)server; (void)name; if (number != NULL) *number = 0; return -1; }
 void kwl_notify_log_dismiss(struct kwl_server *server, const char *via) { (void)server; (void)via; }
 unsigned kwl_network_open_output(void) { return KWL_PLANE_SLOTS; }

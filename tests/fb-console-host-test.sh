@@ -55,6 +55,11 @@ for console in loud quiet; do
 	done
 done
 run contrast
+run kept 1280 720
+run kept 640 480
+for which in none version width rows left cell cursor quiet; do
+	run other "$which"
+done
 
 if [ "$status" = 0 ]; then
 	echo "fb-console: PASS"

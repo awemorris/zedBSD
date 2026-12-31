@@ -1,0 +1,434 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>webgpu buffer</title>
+<body>
+<script>
+// Each line is "WEBGPU PASS group name" or "WEBGPU FAIL group name why"; the last one is "WEBGPU DONE".
+//
+// Buffers: createBuffer, mappedAtCreation, mapAsync, getMappedRange, unmap and destroy, the queue's writeBuffer and
+// onSubmittedWorkDone, and the life of a mapping's memory: a page that keeps an ArrayBuffer of it, or changes the
+// buffer from inside an operation that writes it, never reaches memory that went.  There is no copy between buffers
+// yet, so what reaches the GPU is read back through mapAsync of the buffer it was written to.
+
+function check(name, value, why) {
+	console.log(value ? 'WEBGPU PASS buffer ' + name : 'WEBGPU FAIL buffer ' + name + ' ' + (why || ''));
+}
+
+function thrown(run) {
+	try {
+		run();
+	} catch (error) {
+		return error;
+	}
+	return null;
+}
+
+async function rejected(promise) {
+	try {
+		await promise;
+	} catch (error) {
+		return error;
+	}
+	return null;
+}
+
+function named(error, name) {
+	return error instanceof DOMException && error.name === name;
+}
+
+// The error, as text for the report.
+function said(error) {
+	return error === null ? 'none' : error.name + ': ' + error.message;
+}
+
+function wait(milliseconds) {
+	return new Promise(resolve => setTimeout(resolve, milliseconds));
+}
+
+// Allocates and drops enough for the collector to run over what was let go.
+function churn() {
+	let kept = [];
+	for (let index = 0; index < 20000; index++)
+		kept.push({ index: index, text: 'x' + index, list: [index, index + 1] });
+	kept = null;
+}
+
+const U = () => GPUBufferUsage;
+
+async function deviceMade(gpu) {
+	const adapter = await (gpu || navigator.gpu).requestAdapter();
+	return adapter.requestDevice();
+}
+
+let device;
+
+// A buffer the GPU can be written to and read back from.
+function readable(size, usage) {
+	return device.createBuffer({ size: size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST | (usage || 0) });
+}
+
+// The bytes of a buffer made for reading.
+async function read(buffer) {
+	await buffer.mapAsync(GPUMapMode.READ);
+	const copy = Array.from(new Uint8Array(buffer.getMappedRange()));
+	buffer.unmap();
+	return copy;
+}
+
+function same(left, right) {
+	return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+async function shape() {
+	check('usage', GPUBufferUsage.MAP_READ === 1 && GPUBufferUsage.MAP_WRITE === 2 && GPUBufferUsage.COPY_SRC === 4 &&
+		GPUBufferUsage.COPY_DST === 8 && GPUBufferUsage.QUERY_RESOLVE === 512);
+	check('map-mode', GPUMapMode.READ === 1 && GPUMapMode.WRITE === 2);
+	check('not-made', thrown(() => new GPUBuffer()) instanceof TypeError);
+	check('this', thrown(() => GPUBuffer.prototype.unmap.call({})) instanceof TypeError);
+	check('this-promise', (await rejected(GPUBuffer.prototype.mapAsync.call({}, 1))) instanceof TypeError);
+	const buffer = device.createBuffer({ label: 'first', size: 16, usage: GPUBufferUsage.COPY_DST });
+	check('object', buffer instanceof GPUBuffer && buffer.size === 16 && buffer.usage === GPUBufferUsage.COPY_DST &&
+		buffer.mapState === 'unmapped' && buffer.label === 'first', buffer.size + ' ' + buffer.usage + ' ' + buffer.label);
+	buffer.label = 'second';
+	check('label', buffer.label === 'second');
+	check('arguments', thrown(() => device.createBuffer()) instanceof TypeError &&
+		thrown(() => device.createBuffer({ size: 4 })) instanceof TypeError &&
+		thrown(() => device.createBuffer({ usage: 4 })) instanceof TypeError &&
+		thrown(() => device.createBuffer({ size: -1, usage: 4 })) instanceof TypeError &&
+		thrown(() => buffer.getMappedRange(-1)) instanceof TypeError);
+	const refused = device.createBuffer({ size: 2 ** 40, usage: 0 });
+	check('refused', refused instanceof GPUBuffer && refused.size === 2 ** 40 && refused.usage === 0);
+}
+
+// mappedAtCreation and getMappedRange.
+async function created() {
+	const buffer = device.createBuffer({ size: 32, usage: GPUBufferUsage.MAP_WRITE | GPUBufferUsage.COPY_SRC, mappedAtCreation: true });
+	check('mapped', buffer.mapState === 'mapped', buffer.mapState);
+	check('words', thrown(() => device.createBuffer({ size: 3, usage: 4, mappedAtCreation: true })) instanceof RangeError);
+	check('too-large', thrown(() => device.createBuffer({ size: 2 ** 40, usage: 4, mappedAtCreation: true })) instanceof RangeError);
+	const lent = device.createBuffer({ size: 8, usage: 0, mappedAtCreation: true });
+	check('mapped-refused', lent.mapState === 'mapped' && lent.getMappedRange().byteLength === 8);
+	lent.unmap();
+
+	const first = buffer.getMappedRange(0, 8);
+	check('range', first instanceof ArrayBuffer && first.byteLength === 8 && new Uint8Array(first).every(value => value === 0));
+	check('range-offset', named(thrown(() => buffer.getMappedRange(12, 4)), 'OperationError'));
+	check('range-size', named(thrown(() => buffer.getMappedRange(8, 3)), 'OperationError'));
+	check('range-overlap', named(thrown(() => buffer.getMappedRange(0, 4)), 'OperationError'));
+	const second = buffer.getMappedRange(8, 8);
+	check('range-next', second.byteLength === 8);
+	check('range-outside', named(thrown(() => buffer.getMappedRange(24, 16)), 'OperationError'));
+	const rest = buffer.getMappedRange(16);
+	check('range-rest', rest.byteLength === 16);
+	check('range-all', named(thrown(() => buffer.getMappedRange()), 'OperationError'));
+
+	const empty = device.createBuffer({ size: 0, usage: GPUBufferUsage.COPY_DST, mappedAtCreation: true });
+	check('empty', empty.getMappedRange().byteLength === 0);
+	empty.unmap();
+
+	// A range cannot be taken away from the page.
+	check('transfer', thrown(() => first.transfer()) instanceof TypeError && first.byteLength === 8);
+	check('clone-transfer', thrown(() => structuredClone(first, { transfer: [first] })) !== null && first.byteLength === 8);
+	check('post-transfer', thrown(() => postMessage(first, '*', [first])) !== null && first.byteLength === 8);
+
+	// unmap detaches every range, and once is enough.
+	const view = new Uint32Array(rest);
+	buffer.unmap();
+	check('detached', first.byteLength === 0 && second.byteLength === 0 && rest.byteLength === 0 && view.length === 0 &&
+		buffer.mapState === 'unmapped', first.byteLength + ' ' + view.length + ' ' + buffer.mapState);
+	buffer.unmap();
+	check('unmap-twice', buffer.mapState === 'unmapped');
+	check('unmapped-range', named(thrown(() => buffer.getMappedRange()), 'OperationError'));
+}
+
+// What a write mapping holds reaches the GPU; what a read mapping is written with does not.
+async function reaches() {
+	const buffer = readable(16);
+	const written = device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST, mappedAtCreation: true });
+	new Uint8Array(written.getMappedRange()).set([1, 2, 3, 4, 5, 6, 7, 8]);
+	written.unmap();
+	const got = await read(written);
+	check('creation-reaches', same(got.slice(0, 8), [1, 2, 3, 4, 5, 6, 7, 8]) && got.slice(8).every(value => value === 0), got.join(','));
+	device.queue.writeBuffer(buffer, 0, new Uint8Array([9, 9, 9, 9]));
+	await buffer.mapAsync(GPUMapMode.READ);
+	new Uint8Array(buffer.getMappedRange()).fill(100);
+	buffer.unmap();
+	const again = await read(buffer);
+	check('read-not-written', same(again.slice(0, 8), [9, 9, 9, 9, 0, 0, 0, 0]), again.slice(0, 8).join(','));
+}
+
+// mapAsync and its states.
+async function maps() {
+	const buffer = readable(16);
+	const promise = buffer.mapAsync(GPUMapMode.READ);
+	check('pending', buffer.mapState === 'pending', buffer.mapState);
+	const second = await rejected(buffer.mapAsync(GPUMapMode.READ));
+	check('pending-twice', named(second, 'OperationError'), said(second));
+	check('pending-range', named(thrown(() => buffer.getMappedRange()), 'OperationError'));
+	const value = await promise;
+	check('resolved', value === undefined && buffer.mapState === 'mapped', String(value) + ' ' + buffer.mapState);
+	const mapped = await rejected(buffer.mapAsync(GPUMapMode.READ));
+	check('mapped-again', named(mapped, 'OperationError'), said(mapped));
+	check('mapped-stays', buffer.mapState === 'mapped');
+	buffer.unmap();
+
+	// Refused by the layer: an OperationError.
+	const writing = await rejected(buffer.mapAsync(GPUMapMode.WRITE));
+	check('refused-mode', named(writing, 'OperationError'), said(writing));
+	const unaligned = await rejected(buffer.mapAsync(GPUMapMode.READ, 4));
+	check('refused-offset', named(unaligned, 'OperationError'), said(unaligned));
+	const unusable = await rejected(device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST }).mapAsync(GPUMapMode.READ));
+	check('refused-usage', named(unusable, 'OperationError'), said(unusable));
+	const none = await rejected(buffer.mapAsync());
+	check('no-mode', none instanceof TypeError, said(none));
+	const negative = await rejected(buffer.mapAsync(1, -1));
+	check('negative', negative instanceof TypeError, said(negative));
+
+	// unmap and destroy cancel a map that waits.
+	const cancelled = rejected(buffer.mapAsync(GPUMapMode.READ));
+	buffer.unmap();
+	check('unmap-pending-state', buffer.mapState === 'unmapped');
+	const aborted = await cancelled;
+	check('unmap-pending', named(aborted, 'AbortError'), said(aborted));
+	await buffer.mapAsync(GPUMapMode.READ);
+	check('after-cancel', buffer.mapState === 'mapped');
+	buffer.unmap();
+	const destroyed = readable(16);
+	const gone = rejected(destroyed.mapAsync(GPUMapMode.READ));
+	destroyed.destroy();
+	const end = await gone;
+	check('destroy-pending', named(end, 'AbortError'), said(end));
+
+	// Two maps of one turn: in the task of the first, the second is still pending, and unmap cancels it.
+	const one = readable(16);
+	const two = readable(16);
+	const first = one.mapAsync(GPUMapMode.READ);
+	const other = rejected(two.mapAsync(GPUMapMode.READ));
+	await first;
+	const state = two.mapState;
+	check('before-task', state === 'pending' && named(thrown(() => two.getMappedRange()), 'OperationError'), state);
+	two.unmap();
+	const late = await other;
+	check('before-task-unmap', named(late, 'AbortError') && two.mapState === 'unmapped', said(late));
+	one.unmap();
+
+	// Two buffers that destroy each other in their thens.
+	const left = readable(16);
+	const right = readable(16);
+	const lefts = left.mapAsync(GPUMapMode.READ).then(() => { right.destroy(); return 'left'; }, () => 'left-rejected');
+	const rights = right.mapAsync(GPUMapMode.READ).then(() => { left.destroy(); return 'right'; }, () => 'right-rejected');
+	const both = await Promise.all([lefts, rights]);
+	check('cross', left.mapState === 'mapped' && right.mapState === 'unmapped' && both.join(' ') === 'left right-rejected',
+		left.mapState + ' ' + right.mapState + ' ' + both.join(' '));
+	left.destroy();
+
+	// unmap in the then of its own map.
+	const inner = readable(16);
+	await inner.mapAsync(GPUMapMode.READ).then(() => inner.unmap());
+	check('then-unmap', inner.mapState === 'unmapped');
+}
+
+async function destroyed() {
+	const buffer = device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_WRITE | GPUBufferUsage.COPY_SRC, mappedAtCreation: true });
+	const range = buffer.getMappedRange();
+	buffer.destroy();
+	check('destroy-detaches', range.byteLength === 0 && buffer.mapState === 'unmapped');
+	buffer.destroy();
+	buffer.unmap();
+	check('destroy-twice', buffer.mapState === 'unmapped');
+	const after = await rejected(buffer.mapAsync(GPUMapMode.WRITE));
+	check('destroy-map', named(after, 'OperationError'), said(after));
+}
+
+// writeBuffer, read back through the buffer it wrote.
+async function writes() {
+	const buffer = readable(32);
+	const bytes = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+	device.queue.writeBuffer(buffer, 0, bytes.buffer, 4, 4);
+	const words = new Uint32Array([100, 200, 300]);
+	device.queue.writeBuffer(buffer, 4, words, 1, 1);
+	device.queue.writeBuffer(buffer, 8, new DataView(bytes.buffer, 8), 0);
+	const snapshot = new Uint8Array([21, 22, 23, 24]);
+	device.queue.writeBuffer(buffer, 12, snapshot);
+	snapshot.fill(0);
+	bytes.fill(0);
+	words.fill(0);
+	const got = await read(buffer);
+	check('write-bytes', same(got.slice(0, 4), [5, 6, 7, 8]), got.join(','));
+	check('write-typed', same(got.slice(4, 8), [200, 0, 0, 0]), got.join(','));
+	check('write-view', same(got.slice(8, 12), [9, 10, 11, 12]), got.join(','));
+	check('write-snapshot', same(got.slice(12, 16), [21, 22, 23, 24]), got.join(','));
+	check('write-rest', got.slice(16).every(value => value === 0), got.join(','));
+
+	const four = new Uint8Array(4);
+	check('write-past', named(thrown(() => device.queue.writeBuffer(buffer, 0, four, 5)), 'OperationError'));
+	check('write-long', named(thrown(() => device.queue.writeBuffer(buffer, 0, four, 0, 5)), 'OperationError'));
+	check('write-words', named(thrown(() => device.queue.writeBuffer(buffer, 0, new Uint8Array(3))), 'OperationError'));
+	check('write-types', thrown(() => device.queue.writeBuffer({}, 0, four)) instanceof TypeError &&
+		thrown(() => device.queue.writeBuffer(buffer, 0, 'text')) instanceof TypeError &&
+		thrown(() => device.queue.writeBuffer(buffer, 0)) instanceof TypeError &&
+		thrown(() => device.queue.writeBuffer(buffer, -1, four)) instanceof TypeError);
+	const moved = new ArrayBuffer(8);
+	moved.transfer();
+	check('write-detached', thrown(() => device.queue.writeBuffer(buffer, 0, moved)) === null);
+	check('write-nothing', thrown(() => device.queue.writeBuffer(buffer, 0, new Uint8Array(0))) === null);
+
+	// The layer's errors are not thrown.
+	check('write-layer', thrown(() => device.queue.writeBuffer(buffer, 2, four)) === null);
+	const done = await device.queue.onSubmittedWorkDone();
+	check('done', done === undefined);
+	const other = await rejected(GPUQueue.prototype.onSubmittedWorkDone.call({}));
+	check('done-this', other instanceof TypeError);
+}
+
+// A mapping changed from inside an operation that writes it: nothing breaks, and what comes later finds no bytes.
+async function attacks() {
+	const make = () => device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_WRITE | GPUBufferUsage.COPY_SRC, mappedAtCreation: true });
+	let buffer = make();
+	let view = new Uint8Array(buffer.getMappedRange());
+	thrown(() => view.set({ length: 4, get 0() { buffer.unmap(); return 7; } }));
+	check('set', view.length === 0 && view[0] === undefined, view.length + ' ' + view[0]);
+	buffer = make();
+	view = new Uint8Array(buffer.getMappedRange());
+	view.set([3, 1, 2, 0]);
+	thrown(() => view.sort((a, b) => { buffer.unmap(); return a - b; }));
+	check('sort', view.length === 0);
+	buffer = make();
+	view = new Uint8Array(buffer.getMappedRange());
+	thrown(() => view.fill({ valueOf() { buffer.destroy(); return 1; } }));
+	check('fill', view.length === 0);
+	buffer = make();
+	view = new Uint32Array(buffer.getMappedRange());
+	thrown(() => { view[0] = { valueOf() { buffer.unmap(); return 5; } }; });
+	check('store', view.length === 0 && view[0] === undefined);
+	buffer = make();
+	const range = buffer.getMappedRange();
+	thrown(() => new Uint8Array(range).map(() => { buffer.unmap(); return 1; }));
+	check('map', range.byteLength === 0);
+	buffer = make();
+	const sized = buffer.getMappedRange(0, 8);
+	const inside = thrown(() => buffer.getMappedRange(8, { valueOf() { buffer.unmap(); return 8; } }));
+	check('range-conversion', named(inside, 'OperationError') && sized.byteLength === 0, said(inside));
+}
+
+// Objects that go while their memory is held, and memory that stays when its objects went.
+async function dying() {
+	let kept = [];
+	for (let index = 0; index < 8; index++) {
+		kept.push((() => {
+			const buffer = device.createBuffer({ size: 64, usage: GPUBufferUsage.MAP_WRITE | GPUBufferUsage.COPY_SRC, mappedAtCreation: true });
+			const view = new Uint32Array(buffer.getMappedRange());
+			view[0] = index;
+			return view;
+		})());
+	}
+	churn();
+	await wait(50);
+	churn();
+	device.createBuffer({ size: 4, usage: GPUBufferUsage.COPY_DST });
+	let good = true;
+	kept.forEach((view, index) => {
+		view[1] = index + 1;
+		good = good && view[0] === index && view[1] === index + 1;
+	});
+	check('range-outlives', good);
+	kept = null;
+
+	const held = device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST, mappedAtCreation: true });
+	(() => { new Uint8Array(held.getMappedRange()).set([4, 3, 2, 1]); })();
+	churn();
+	await wait(50);
+	churn();
+	held.unmap();
+	const got = await read(held);
+	check('dropped-range-written', same(got.slice(0, 4), [4, 3, 2, 1]), got.join(','));
+}
+
+// Many buffers of 16 MiB that are only let go: the memory goes back.  The shell compares the most the browser took
+// with that of a run of buffer.html?200, which makes fewer.
+async function many() {
+	const size = 16 << 20;
+	const count = Number(location.search.slice(1)) || 2000;
+	for (let index = 0; index < count; index++) {
+		const buffer = device.createBuffer({ size: size, usage: GPUBufferUsage.MAP_WRITE | GPUBufferUsage.COPY_SRC, mappedAtCreation: true });
+		const view = new Uint8Array(buffer.getMappedRange(0, 16));
+		view[0] = 1;
+		if (index % 100 === 1)
+			buffer.unmap();
+		else if (index % 100 === 2)
+			buffer.destroy();
+		if (index % 50 === 0)
+			await wait(0);
+	}
+	check('many', true);
+}
+
+// The device's destroy unmaps its buffers and cancels their maps.
+async function lost() {
+	const other = await deviceMade();
+	const mapped = other.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_WRITE | GPUBufferUsage.COPY_SRC, mappedAtCreation: true });
+	const range = mapped.getMappedRange();
+	const waiting = other.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+	const map = rejected(waiting.mapAsync(GPUMapMode.READ));
+	const done = other.queue.onSubmittedWorkDone();
+	other.destroy();
+	check('device-detaches', range.byteLength === 0 && mapped.mapState === 'unmapped');
+	const error = await map;
+	check('device-pending', named(error, 'AbortError'), said(error));
+	check('device-done', (await done) === undefined);
+	const late = other.createBuffer({ size: 8, usage: GPUBufferUsage.COPY_DST, mappedAtCreation: true });
+	check('device-after', late.getMappedRange().byteLength === 8);
+	late.unmap();
+	check('device-done-after', (await other.queue.onSubmittedWorkDone()) === undefined);
+}
+
+// A frame that goes while one of its buffers is mapped and one waits for its map.
+async function gone() {
+	const frame = document.createElement('iframe');
+	frame.srcdoc = '<p>frame</p>';
+	const loaded = new Promise(resolve => { frame.onload = resolve; });
+	document.body.appendChild(frame);
+	await loaded;
+	const own = await deviceMade(frame.contentWindow.navigator.gpu);
+	const usage = GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST;
+	const mapped = own.createBuffer({ size: 64, usage: usage, mappedAtCreation: true });
+	const range = mapped.getMappedRange();
+	const view = new Uint8Array(range);
+	view.fill(3);
+	const waiting = own.createBuffer({ size: 16, usage: usage });
+	let answered = false;
+	waiting.mapAsync(GPUMapMode.READ).then(() => { answered = true; }, () => { answered = true; });
+	const queue = own.queue;
+	frame.remove();
+	churn();
+	check('frame-detached', range.byteLength === 0 && view.length === 0 && view[0] === undefined, range.byteLength);
+	check('frame-state', mapped.mapState === 'unmapped' && waiting.mapState === 'unmapped', mapped.mapState + ' ' + waiting.mapState);
+	mapped.unmap();
+	mapped.destroy();
+	check('frame-range', thrown(() => mapped.getMappedRange()) !== null);
+	// The exceptions of the frame's methods are of the frame's realm.
+	const husk = await rejected(mapped.mapAsync(GPUMapMode.READ));
+	check('frame-map', husk !== null && husk.name === 'AbortError', said(husk));
+	const ended = await rejected(queue.onSubmittedWorkDone());
+	check('frame-done', ended !== null && ended.name === 'OperationError', said(ended));
+	check('frame-write', thrown(() => device.queue.writeBuffer(mapped, 0, new Uint8Array(4))) === null);
+	check('frame-create', own.createBuffer({ size: 4, usage: usage }) !== null);
+	await wait(300);
+	check('frame-waiting', !answered);
+}
+
+(async () => {
+	device = await deviceMade();
+	const steps = [shape, created, reaches, maps, destroyed, writes, attacks, dying, many, lost, gone];
+	for (const step of steps) {
+		try {
+			await step();
+		} catch (error) {
+			check(step.name, false, String(error));
+		}
+	}
+	console.log('WEBGPU DONE');
+})();
+</script>
+</body>
+</html>

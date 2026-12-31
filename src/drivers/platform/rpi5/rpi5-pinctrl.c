@@ -255,10 +255,11 @@ drv_rpi5_pinctrl_init(
 	/* Decides the stepping by the chip, the tree's when the chip does not tell. */
 	tree_variant = variant;
 	variant = chip_variant(tree_variant);
-	kern_logf("rpi5-pinctrl: %s registers (the tree names %s, register 0 is %08x)\n",
-		  pinctrl_variants[variant].compatible,
-		  pinctrl_variants[tree_variant].compatible,
-		  kern_mmio_read32(pinctrl.registers));
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi5-pinctrl: %s registers (the tree names %s, register 0 is %08x)\n",
+			pinctrl_variants[variant].compatible,
+			pinctrl_variants[tree_variant].compatible,
+			kern_mmio_read32(pinctrl.registers));
 
 	/* Only the stepping's own registers are ever touched. */
 	pinctrl.size = pinctrl_variants[variant].register_bytes;
@@ -381,11 +382,12 @@ drv_rpi5_pinctrl_report(
 	}
 
 	/* Prints them in one line. */
-	kern_logf("rpi5-pinctrl: %s %s: %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
-		  pinctrl.variant->compatible,
-		  when,
-		  words[0], words[1], words[2], words[3], words[4], words[5],
-		  words[6], words[7], words[8], words[9], words[10], words[11]);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi5-pinctrl: %s %s: %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
+			pinctrl.variant->compatible,
+			when,
+			words[0], words[1], words[2], words[3], words[4], words[5],
+			words[6], words[7], words[8], words[9], words[10], words[11]);
 }
 
 /*

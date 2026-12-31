@@ -17,7 +17,9 @@
  * Entries of one partition and file, as a firmware makes beside an entry of
  * the system's own, are offered once: the first of them that has a name, else
  * the first.  Two that both carry data of their own, and not the same, are two
- * starts and both offered.
+ * starts and both offered.  An entry of a whole disk, as a firmware makes for
+ * each one, starts the default file of the disk's only volume, and gives way
+ * to an entry that names the partition and has a name.
  *
  * Variables are data from outside: every length is checked before the bytes
  * it covers are read, and an entry that is not sound is passed over.
@@ -114,7 +116,8 @@ static const uint8_t *hard_drive_node(const uint8_t *path, size_t size);
 static int partition_same(const uint8_t *left, const uint8_t *right);
 static int load_option_parse(const uint8_t *value, size_t size, struct load_option *option);
 static int number_listed(const struct zbl_uefi_entries *entries, size_t before, uint16_t number);
-static const uint8_t *entry_start(const struct load_option *option, CHAR16 *file);
+static const uint8_t *entry_start(EFI_BOOT_SERVICES *boot, const struct load_option *option, CHAR16 *file);
+static const uint8_t *disk_partition(EFI_BOOT_SERVICES *boot, const uint8_t *disk, size_t size);
 static unsigned entry_listed(const struct zbl_uefi_entries *entries, const uint8_t *partition, const struct load_option *option);
 static void target_keep(struct zbl_uefi_entry_target *target, const uint8_t *partition, const CHAR16 *file, const struct load_option *option, int named);
 static int entry_name(const struct load_option *option, uint16_t number, char *name);
@@ -137,6 +140,7 @@ zbl_uefi_entries_find(
 	struct load_option option;
 	struct zbl_menu_other *other;
 	const uint8_t *partition;
+	const uint8_t *node;
 	char shown[ZBL_MENU_ROW_NAME_SIZE];
 	EFI_GET_VARIABLE get;
 	EFI_STATUS status;
@@ -203,8 +207,13 @@ zbl_uefi_entries_find(
 
 		/* Looks for an entry kept before that starts the same thing. */
 		named = entry_name(&option, number, shown);
-		partition = entry_start(&option, entries->file);
+		partition = entry_start(system->BootServices, &option, entries->file);
 		place = entry_listed(entries, partition, &option);
+
+		/* The name of a whole disk is the firmware's, and worth less than one of a partition. */
+		node = hard_drive_node(option.path, option.path_size);
+		if (node == 0)
+			named = 0;
 
 		/* Such an entry gives way only to a name it lacks; a new one needs room. */
 		if (place != entries->count) {
@@ -701,11 +710,13 @@ number_listed(
 }
 
 /*
- * Finds what an entry starts: its HD() node, or 0 when it names no partition
- * or too long a file, and in file the file, the default one when it names none.
+ * Finds what an entry starts: its HD() node, that of a whole disk's only
+ * volume, or 0 when there is none or the file is too long; and in file the
+ * file, the default one when it names none.
  */
 static const uint8_t *
 entry_start(
+	EFI_BOOT_SERVICES *boot,
 	const struct load_option *option,
 	CHAR16 *file)
 {
@@ -713,12 +724,16 @@ entry_start(
 	size_t index;
 	int found;
 
-	/* Only an entry of a partition can start what another one starts. */
-	partition = hard_drive_node(option->path, option->path_size);
-	if (partition == 0)
-		return 0;
+	/* The file the entry names. */
 	found = path_file(option->path, option->path_size, file);
 	if (found < 0)
+		return 0;
+
+	/* Only an entry that leads to a partition can start what another one starts. */
+	partition = hard_drive_node(option->path, option->path_size);
+	if (partition == 0 && found == 0)
+		partition = disk_partition(boot, option->path, option->path_size);
+	if (partition == 0)
 		return 0;
 
 	/* A path without a file starts the default one. */
@@ -728,6 +743,72 @@ entry_start(
 	}
 
 	/* Reports the partition. */
+	return partition;
+}
+
+/*
+ * Finds the HD() node of the partition a firmware starts a whole disk from:
+ * the one with a file system.  Returns 0 when the disk has no such partition,
+ * or more than one, since which of them is taken cannot be told.
+ */
+static const uint8_t *
+disk_partition(
+	EFI_BOOT_SERVICES *boot,
+	const uint8_t *disk,
+	size_t size)
+{
+	struct zbl_uefi_partition_path whole;
+	struct zbl_uefi_partition_path volume;
+	enum zbl_uefi_device_path_result parsed;
+	const uint8_t *partition;
+	EFI_HANDLE *handles;
+	EFI_STATUS status;
+	UINTN count;
+	UINTN index;
+	void *path;
+	int same;
+
+	/* Asks for every volume with a file system the firmware reads. */
+	if (boot == 0 || boot->LocateHandleBuffer == 0 || boot->HandleProtocol == 0 || boot->FreePool == 0)
+		return 0;
+	handles = 0;
+	count = 0U;
+	status = boot->LocateHandleBuffer(ByProtocol, &EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, 0, &count, &handles);
+	if (EFI_ERROR(status) || handles == 0)
+		return 0;
+
+	/* The disk, in the form the partitions' paths are compared in. */
+	whole.bytes = disk;
+	whole.path_size = size;
+	whole.disk_prefix_size = size;
+	whole.partition_offset = size;
+
+	/* Looks for the partitions of the disk among them. */
+	partition = 0;
+	for (index = 0U; index < count; index++) {
+		path = 0;
+		status = boot->HandleProtocol(handles[index], &EFI_DEVICE_PATH_PROTOCOL_GUID, &path);
+		if (EFI_ERROR(status))
+			continue;
+		parsed = zbl_uefi_partition_path_parse(path, ZBL_UEFI_DEVICE_PATH_MAX_BYTES, &volume);
+		if (parsed != ZBL_UEFI_DEVICE_PATH_OK)
+			continue;
+		same = zbl_uefi_partition_paths_same_disk(&whole, &volume);
+		if (!same)
+			continue;
+
+		/* A second one leaves open which the firmware takes. */
+		if (partition != 0) {
+			partition = 0;
+			break;
+		}
+		partition = volume.bytes + volume.partition_offset;
+	}
+
+	/* Releases the list; the paths stay the firmware's. */
+	(void)boot->FreePool(handles);
+
+	/* Reports the only one, or that there is none. */
 	return partition;
 }
 

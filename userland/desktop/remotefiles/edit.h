@@ -59,6 +59,7 @@ struct rf_edits;
 /* After the mount stands.  Finishes what was only to be put away; everything else stays and is told by rf_edits_left. */
 int rf_edits_open(const struct rf_edits_options *options, struct rf_edits **edits);
 void rf_edits_close(struct rf_edits *edits);			/* every rf_edit is gone with it; the files stay */
+const char *rf_edits_directory(const struct rf_edits *edits);	/* where the files are; the edits' own */
 struct rf_edit *rf_edits_left(struct rf_edits *edits);		/* what an earlier run left, the oldest first; the edits' own */
 unsigned rf_edits_broken(const struct rf_edits *edits);		/* files that cannot be understood; they are never deleted */
 

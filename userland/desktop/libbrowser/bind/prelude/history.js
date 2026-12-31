@@ -32,9 +32,10 @@
     var browserErrors = new WeakSet();
     function domError(name, message) { var e = new DOMException(message, name); browserErrors.add(e); return e; }
     function abortError() { return domError('AbortError', 'The navigation was aborted.'); }
-    // A serialized state is { v: copy } (null is no state); each read is a fresh copy.
-    function serialize(v) { return { v: structuredClone(v) }; }
-    function deserialize(s) { return s ? structuredClone(s.v) : undefined; }
+    // A serialized state is { v: copy } (null is no state); each read is a fresh copy.  The copies are made by the window's
+    // own cloner, whatever a page puts in structuredClone's place; who heads the refusal of what cannot be stored.
+    function serialize(v, who) { return { v: native.storedCloner()(v, who) }; }
+    function deserialize(s) { return s ? native.storedCloner()(s.v) : undefined; }
     function uuid() {
       if (g.crypto && typeof g.crypto.randomUUID === 'function') return g.crypto.randomUUID();
       return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
@@ -392,7 +393,7 @@
         if (!canRewrite(u)) throw domError('SecurityError', "Failed to execute 'redirect' on 'NavigationPrecommitController': The document cannot be given the URL '" + u + "'.");
         u = takeDirective(u);
         // A state that cannot be copied is refused before anything changes.
-        if (state !== undefined) state = serialize(state);
+        if (state !== undefined) state = serialize(state, "Failed to execute 'redirect' on 'NavigationPrecommitController': ");
         if (history !== 'auto') n.type = history;
         changeEvent(event, history === 'auto' ? undefined : history, info);
         if (state !== undefined) {
@@ -1401,7 +1402,7 @@
         if (!active()) throw domError('InvalidStateError', "Failed to execute 'updateCurrentEntry' on 'Navigation': The document is not fully active.");
         if (initialBlank()) throw domError('InvalidStateError', "Failed to execute 'updateCurrentEntry' on 'Navigation': The document is still on the initial about:blank.");
         if (options.state === undefined) throw new TypeError("Failed to execute 'updateCurrentEntry' on 'Navigation': required member state is undefined.");
-        state = serialize(options.state);
+        state = serialize(options.state, "Failed to execute 'updateCurrentEntry' on 'Navigation': ");
         entries[current].navState = state;
         fire(this, new NavigationCurrentEntryChangeEvent('currententrychange', { __proto__: null, navigationType: null, from: nhe(entries[current]) }), 'currententrychange');
       }
@@ -1418,7 +1419,7 @@
         if (u === null) return earlyError(domError('SyntaxError', "Failed to execute 'navigate' on 'Navigation': Invalid URL '" + String(url) + "'."));
         if (/^javascript:/i.test(u)) return earlyError(domError('NotSupportedError', "Failed to execute 'navigate' on 'Navigation': A javascript: URL cannot be navigated to with navigate()."));
         if (options.state !== undefined) {
-          try { state = serialize(options.state); } catch (e) { return earlyError(e); }
+          try { state = serialize(options.state, "Failed to execute 'navigate' on 'Navigation': "); } catch (e) { return earlyError(e); }
         }
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'navigate' on 'Navigation': The document is not fully active."));
         if (native.leavingDocument()) return earlyError(leavingError('navigate'));
@@ -1437,7 +1438,7 @@
         options = dictionary(options, 'NavigationReloadOptions');
         state = entries[current].navState;
         if (options.state !== undefined) {
-          try { state = serialize(options.state); } catch (e) { return earlyError(e); }
+          try { state = serialize(options.state, "Failed to execute 'reload' on 'Navigation': "); } catch (e) { return earlyError(e); }
         }
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'reload' on 'Navigation': The document is not fully active."));
         if (native.leavingDocument()) return earlyError(leavingError('reload'));
@@ -1926,7 +1927,8 @@
     }
     tag(History, 'History');
     function pushOrReplace(data, url, handling) {
-      var classic = serialize(data), target = docURL(), taken, directive;
+      var classic = serialize(data, "Failed to execute '" + (handling === 'replace' ? 'replaceState' : 'pushState') + "' on 'History': ");
+      var target = docURL(), taken, directive;
       if (url !== undefined && url !== null) {
         target = resolveURL(url);
         if (target === null) throw domError('SyntaxError', "Failed to execute '" + handling + "State' on 'History': Invalid URL '" + String(url) + "'.");

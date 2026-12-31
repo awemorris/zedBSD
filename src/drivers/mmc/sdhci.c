@@ -979,11 +979,12 @@ bring_up_card(
 
 	/* Writes the controller's address and what it advertises to the boot log. */
 	if (!quiet) {
-		kern_logf("sdhci: base=%p caps=%x present=%x version=%x\n",
-			  (void *)(uintptr_t)unit->physical_base,
-			  capabilities,
-			  present,
-			  (unsigned)version);
+		kern_logf_debug(KERN_LOG_CLASS_STORAGE,
+				"sdhci: base=%p caps=%x present=%x version=%x\n",
+				(void *)(uintptr_t)unit->physical_base,
+				capabilities,
+				present,
+				(unsigned)version);
 	}
 
 	/* Resets the controller and brings the card to the transfer state, again after an answer that one bad bit can spoil. */
@@ -1257,7 +1258,8 @@ controller_init(
 			  (unsigned)error,
 			  unit->last_error_status);
 	} else if (!unit->quiet) {
-		kern_logf("sdhci: CMD8 response=%x\n", response);
+		kern_logf_debug(KERN_LOG_CLASS_STORAGE,
+				"sdhci: CMD8 response=%x\n", response);
 	}
 
 	/* Sets how long the card has to power up; CMD55 goes to address 0 until the card has one. */
@@ -1381,9 +1383,10 @@ controller_init(
 	/* Writes the CSD's version and the size taken from it to the boot log. */
 	structure = csd_field(csd, CSD_STRUCTURE_BIT, CSD_STRUCTURE_WIDTH);
 	if (!unit->quiet) {
-		kern_logf("sdhci: csd structure=%u blocks=%llu\n",
-			  (unsigned)structure,
-			  (unsigned long long)unit->card.block_count);
+		kern_logf_debug(KERN_LOG_CLASS_STORAGE,
+				"sdhci: csd structure=%u blocks=%llu\n",
+				(unsigned)structure,
+				(unsigned long long)unit->card.block_count);
 	}
 
 	/*

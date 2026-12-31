@@ -934,22 +934,24 @@ xhci_command_timeout_report(
 		kern_irq_enable();
 
 	/* Distinguishes stopped/faulted DMA from an event-ring or PCI command failure. */
-	kern_logf("xhci: timeout USBSTS=%08x CRCR=%08x:%08x IMAN=%08x PCI=%04x "
-		  "read=%d\n",
-		  usb_status,
-		  command_high,
-		  command_control,
-		  interrupt_management,
-		  (unsigned)pci_command,
-		  error);
-	kern_logf("xhci: timeout command=%llx event=%llx ERST=%llx dequeue=%u "
-		  "cycle=%u control=%08x\n",
-		  (unsigned long long)controller->command.dma.device_address,
-		  (unsigned long long)controller->event_memory.device_address,
-		  (unsigned long long)controller->erst_memory.device_address,
-		  event_index,
-		  event_cycle,
-		  event_control);
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+			"xhci: timeout USBSTS=%08x CRCR=%08x:%08x IMAN=%08x PCI=%04x "
+			"read=%d\n",
+			usb_status,
+			command_high,
+			command_control,
+			interrupt_management,
+			(unsigned)pci_command,
+			error);
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+			"xhci: timeout command=%llx event=%llx ERST=%llx dequeue=%u "
+			"cycle=%u control=%08x\n",
+			(unsigned long long)controller->command.dma.device_address,
+			(unsigned long long)controller->event_memory.device_address,
+			(unsigned long long)controller->erst_memory.device_address,
+			event_index,
+			event_cycle,
+			event_control);
 }
 /* Takes the controller behind a host controller handle. */
 static struct xhci_controller *
@@ -1023,25 +1025,27 @@ xhci_pci_identity(
 	bridge = bus != NULL ? drv_pci_bus_bridge(bus) : NULL;
 	if (bridge != NULL) {
 		drv_pci_device_address(bridge, &bridge_address);
-		kern_logf("xhci: pci %04x:%02x:%02x.%u id=%04x:%04x "
-			   "sub=%04x:%04x rev=%02x parent=%04x:%02x:%02x.%u\n",
-			   address.segment, address.bus, address.device,
-			   address.function, drv_pci_device_vendor(device),
-			   drv_pci_device_product(device),
-			   drv_pci_device_subvendor(device),
-			   drv_pci_device_subproduct(device),
-			   drv_pci_device_revision(device),
-			   bridge_address.segment, bridge_address.bus,
-			   bridge_address.device, bridge_address.function);
+		kern_logf_debug(KERN_LOG_CLASS_USB,
+				"xhci: pci %04x:%02x:%02x.%u id=%04x:%04x "
+				"sub=%04x:%04x rev=%02x parent=%04x:%02x:%02x.%u\n",
+				address.segment, address.bus, address.device,
+				address.function, drv_pci_device_vendor(device),
+				drv_pci_device_product(device),
+				drv_pci_device_subvendor(device),
+				drv_pci_device_subproduct(device),
+				drv_pci_device_revision(device),
+				bridge_address.segment, bridge_address.bus,
+				bridge_address.device, bridge_address.function);
 	} else {
-		kern_logf("xhci: pci %04x:%02x:%02x.%u id=%04x:%04x "
-			   "sub=%04x:%04x rev=%02x parent=root\n",
-			   address.segment, address.bus, address.device,
-			   address.function, drv_pci_device_vendor(device),
-			   drv_pci_device_product(device),
-			   drv_pci_device_subvendor(device),
-			   drv_pci_device_subproduct(device),
-			   drv_pci_device_revision(device));
+		kern_logf_debug(KERN_LOG_CLASS_USB,
+				"xhci: pci %04x:%02x:%02x.%u id=%04x:%04x "
+				"sub=%04x:%04x rev=%02x parent=root\n",
+				address.segment, address.bus, address.device,
+				address.function, drv_pci_device_vendor(device),
+				drv_pci_device_product(device),
+				drv_pci_device_subvendor(device),
+				drv_pci_device_subproduct(device),
+				drv_pci_device_revision(device));
 	}
 }
 
@@ -5555,19 +5559,20 @@ xhci_cancel_diagnose(
 		kern_irq_enable();
 
 	/* Reports the protected cursor together with its retained hardware state. */
-	kern_logf("xhci: cancel slot=%u endpoint=%u pending-events=%u "
-		   "first-type=%u iman=%x usbsts=%x erdp=%x dequeue=%u "
-		   "command-busy=%u irq-busy=%u\n",
-		   r->slot,
-		   r->dci,
-		   pending,
-		   first_type,
-		   iman,
-		   usbsts,
-		   erdp,
-		   dequeue,
-		   __atomic_load_n(&c->command_busy, __ATOMIC_ACQUIRE),
-		   __atomic_load_n(&c->irq_busy, __ATOMIC_ACQUIRE));
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+			"xhci: cancel slot=%u endpoint=%u pending-events=%u "
+			"first-type=%u iman=%x usbsts=%x erdp=%x dequeue=%u "
+			"command-busy=%u irq-busy=%u\n",
+			r->slot,
+			r->dci,
+			pending,
+			first_type,
+			iman,
+			usbsts,
+			erdp,
+			dequeue,
+			__atomic_load_n(&c->command_busy, __ATOMIC_ACQUIRE),
+			__atomic_load_n(&c->irq_busy, __ATOMIC_ACQUIRE));
 }
 
 /*
@@ -6464,8 +6469,9 @@ xhci_root_port_reset_attempt(
 				/* Failed. */
 				return ENODEV;
 			}
-			kern_logf("xhci: port %u %s reset complete portsc=%08x\n",
-				   port, warm ? "warm" : "hot", *portsc);
+			kern_logf_debug(KERN_LOG_CLASS_USB,
+					"xhci: port %u %s reset complete portsc=%08x\n",
+					port, warm ? "warm" : "hot", *portsc);
 
 			/* Succeeded. */
 			return 0;
@@ -7109,18 +7115,26 @@ xhci_irq_setup(
 			e = kern_irq_set_mode((int)c->irq.vector,
 					      KERN_IRQ_TRIGGER_LEVEL,
 					      KERN_IRQ_POLARITY_HIGH);
-			kern_logf("xhci: set dwc3 irq %u mode "
-				   "level/active-high: %d\n",
-				   c->irq.vector, e);
+			if (e != 0) {
+				kern_logf("xhci: set dwc3 irq %u mode "
+					   "level/active-high: %d\n",
+					   c->irq.vector, e);
+			} else {
+				kern_logf_debug(KERN_LOG_CLASS_USB,
+						"xhci: set dwc3 irq %u mode "
+						"level/active-high: %d\n",
+						c->irq.vector, e);
+			}
 		}
 		e = drv_pci_device_establish_irq(c->pci, &c->irq, xhci_irq, c,
 						 "xhci", &c->irq_cookie);
 		if (e == 0) {
-			kern_logf("xhci: using %s vector %u\n",
-				   c->irq.type == DRV_PCI_IRQ_MSIX  ? "MSI-X"
-				   : c->irq.type == DRV_PCI_IRQ_MSI ? "MSI"
-								     : "INTx",
-				   c->irq.vector);
+			kern_logf_debug(KERN_LOG_CLASS_USB,
+					"xhci: using %s vector %u\n",
+					c->irq.type == DRV_PCI_IRQ_MSIX  ? "MSI-X"
+					: c->irq.type == DRV_PCI_IRQ_MSI ? "MSI"
+								  : "INTx",
+					c->irq.vector);
 
 			/* Succeeded. */
 			return 0;
@@ -7649,8 +7663,9 @@ xhci_dwc3_init_host(
 	gctl = rd32(c->mapping.address, DWC3_GCTL);
 	cur_mode = (gctl >> 12) & 3U;
 
-	kern_logf("xhci: DWC3 core GSNPSID=%08x GCTL=%08x (mode=%u)\n",
-		  snpsid, gctl, cur_mode);
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+			"xhci: DWC3 core GSNPSID=%08x GCTL=%08x (mode=%u)\n",
+			snpsid, gctl, cur_mode);
 
 	if ((snpsid & DWC3_GSNPSID_MASK) != DWC3_SYNOPSYS_ID) {
 		kern_logf("xhci: not a DWC3 core (SNPSID=%08x)\n", snpsid);
@@ -7726,8 +7741,9 @@ xhci_dwc3_init_host(
 	}
 
 	gctl = rd32(c->mapping.address, DWC3_GCTL);
-	kern_logf("xhci: DWC3 host mode active: GCTL=%08x (mode=%u)\n",
-		  gctl, (gctl >> 12) & 3U);
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+			"xhci: DWC3 host mode active: GCTL=%08x (mode=%u)\n",
+			gctl, (gctl >> 12) & 3U);
 
 	return 0;
 }
@@ -7819,18 +7835,19 @@ xhci_attach(
 	}
 
 	xhci_bar_raw(d, mapped_bar.type, &mapped_low, &mapped_high);
-	kern_logf("xhci: pci %04x:%02x:%02x.%u BAR0 type=%u size=%08x:%08x "
-		   "original=%08x:%08x/%08x:%08x final=%08x:%08x/%08x:%08x "
-		   "mapped=%u\n",
-		   address.segment, address.bus, address.device,
-		   address.function,
-		   mapped_bar.type == DRV_PCI_BAR_MEMORY64 ? 64U : 32U,
-		   (uint32_t)(mapped_bar.size >> 32), (uint32_t)mapped_bar.size,
-		   (uint32_t)(c->original_bar.bus_address >> 32),
-		   (uint32_t)c->original_bar.bus_address, original_high,
-		   original_low, (uint32_t)(mapped_bar.bus_address >> 32),
-		   (uint32_t)mapped_bar.bus_address, mapped_high, mapped_low,
-		   (unsigned)c->mapping.size);
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+			"xhci: pci %04x:%02x:%02x.%u BAR0 type=%u size=%08x:%08x "
+			"original=%08x:%08x/%08x:%08x final=%08x:%08x/%08x:%08x "
+			"mapped=%u\n",
+			address.segment, address.bus, address.device,
+			address.function,
+			mapped_bar.type == DRV_PCI_BAR_MEMORY64 ? 64U : 32U,
+			(uint32_t)(mapped_bar.size >> 32), (uint32_t)mapped_bar.size,
+			(uint32_t)(c->original_bar.bus_address >> 32),
+			(uint32_t)c->original_bar.bus_address, original_high,
+			original_low, (uint32_t)(mapped_bar.bus_address >> 32),
+			(uint32_t)mapped_bar.bus_address, mapped_high, mapped_low,
+			(unsigned)c->mapping.size);
 
 	/* Checks the drv xhci bar readback matches result. */
 	if (!drv_xhci_bar_readback_matches(mapped_bar.bus_address,
@@ -7861,10 +7878,11 @@ xhci_attach(
 	    (e = drv_pci_device_config_read16(d, XHCI_PCI_COMMAND,
 					      &command_after)) != 0)
 		goto fail;
-	kern_logf("xhci: pci %04x:%02x:%02x.%u command=%04x->%04x (MEM on, "
-		   "MASTER off)\n",
-		   address.segment, address.bus, address.device,
-		   address.function, command_before, command_after);
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+			"xhci: pci %04x:%02x:%02x.%u command=%04x->%04x (MEM on, "
+			"MASTER off)\n",
+			address.segment, address.bus, address.device,
+			address.function, command_before, command_after);
 
 	/* Handles the command after condition. */
 	if ((command_after & XHCI_PCI_COMMAND_MEMORY) == 0 ||
@@ -7918,16 +7936,30 @@ xhci_attach(
 	}
 
 	reasons = drv_xhci_capability_validate(&snapshot);
-	kern_logf("xhci: pci %04x:%02x:%02x.%u caps len=%02x version=%04x "
-		   "hcs1=%08x hcs2=%08x hcc1=%08x dboff=%08x rtsoff=%08x "
-		   "reject=%08x:%s\n",
-		   address.segment, address.bus, address.device,
-		   address.function, snapshot.capability_length,
-		   snapshot.version, snapshot.structural_parameters1,
-		   snapshot.structural_parameters2,
-		   snapshot.capability_parameters1,
-		   snapshot.doorbell_offset_raw, snapshot.runtime_offset_raw,
-		   reasons, drv_xhci_capability_reason_name(reasons));
+	if (reasons != 0) {
+		kern_logf("xhci: pci %04x:%02x:%02x.%u caps len=%02x version=%04x "
+			   "hcs1=%08x hcs2=%08x hcc1=%08x dboff=%08x rtsoff=%08x "
+			   "reject=%08x:%s\n",
+			   address.segment, address.bus, address.device,
+			   address.function, snapshot.capability_length,
+			   snapshot.version, snapshot.structural_parameters1,
+			   snapshot.structural_parameters2,
+			   snapshot.capability_parameters1,
+			   snapshot.doorbell_offset_raw, snapshot.runtime_offset_raw,
+			   reasons, drv_xhci_capability_reason_name(reasons));
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_USB,
+				"xhci: pci %04x:%02x:%02x.%u caps len=%02x version=%04x "
+				"hcs1=%08x hcs2=%08x hcc1=%08x dboff=%08x rtsoff=%08x "
+				"reject=%08x:%s\n",
+				address.segment, address.bus, address.device,
+				address.function, snapshot.capability_length,
+				snapshot.version, snapshot.structural_parameters1,
+				snapshot.structural_parameters2,
+				snapshot.capability_parameters1,
+				snapshot.doorbell_offset_raw, snapshot.runtime_offset_raw,
+				reasons, drv_xhci_capability_reason_name(reasons));
+	}
 
 	/* Handles the reasons condition. */
 	if (reasons != 0) {
@@ -8233,7 +8265,8 @@ xhci_suspend(
 	}
 
 	/* Succeeded: the controller sleeps until xhci_resume(). */
-	kern_logf("xhci: suspended\n");
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+			"xhci: suspended\n");
 	return 0;
 }
 
@@ -8294,7 +8327,8 @@ xhci_resume(
 	xhci_suspend_end(c, true);
 
 	/* Succeeded: the controller and its devices run again. */
-	kern_logf("xhci: resumed\n");
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+			"xhci: resumed\n");
 	return 0;
 }
 
