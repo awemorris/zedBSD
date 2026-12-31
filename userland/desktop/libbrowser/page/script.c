@@ -477,6 +477,8 @@ static int script_node_inserted(void *context, struct dom_node *node);
 static void script_node_removed(void *context, struct dom_node *node);
 static int script_style_changed(void *context, struct dom_element *element, int prior_removed);
 static int script_link_changed(void *context, struct dom_element *element);
+static int script_render_blocked(void *context);
+static void script_blocking_changed(void *context, struct dom_element *element);
 static int script_links_before_meta(void *context, struct dom_document *document, struct dom_element *meta);
 static int script_checkpoint(void *context);
 static int script_document_write(struct vm_cover cover, void *context, const uint16_t *units, size_t length);
@@ -2148,6 +2150,8 @@ page_start_scripts(
 	host.rendering = page_rendering;
 	host.yield = page_yield;
 	host.frame_count = page_frame_count;
+	host.render_blocked = script_render_blocked;
+	host.blocking_changed = script_blocking_changed;
 	host.frame_tally = page->frame_tally;
 	host.node_inserted = script_node_inserted;
 	host.node_removed = script_node_removed;
@@ -5610,8 +5614,10 @@ page_run_script_element(
 
 	/* Modules wait until parsing ends; classic scripts keep parser order. */
 	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
-	if (module)
+	if (module) {
+		page_render_block_script(page, script);
 		return page_module_enqueue(page, NULL, script);
+	}
 
 	/* An import map is in force at once, for the modules after it. */
 	if (importmap) {
@@ -5669,6 +5675,10 @@ page_run_script_element(
 
 	/* A script with a src runs the file. */
 	if (src != NULL) {
+		/* A deferred or async one marked blocking=render holds the rendering back until it ran. */
+		if (defer != NULL || async != NULL)
+			page_render_block_script(page, script);
+
 		/* A parser-inserted external classic script with defer (and not async) waits until parsing ends. */
 		if (defer != NULL && async == NULL) {
 			error = page_script_defer(page, page->window, script, src);
@@ -5759,6 +5769,9 @@ script_node_removed(
 	if (page == NULL || node == NULL)
 		return;
 	page_focus_node_removed(page, node);
+
+	/* What leaves the document holds its rendering back no more. */
+	page_render_block_removed(page, node);
 }
 
 /* Updates a connected <style> element after its children, text, or type changed. */
@@ -5785,6 +5798,9 @@ script_style_changed(
 	if (error != 0)
 		return error;
 
+	/* A marked one a script added may hold the rendering back, or no longer. */
+	page_render_block_judge(page, element);
+
 	/* Succeeded: the style element was re-evaluated. */
 	return 0;
 }
@@ -5808,6 +5824,28 @@ script_link_changed(
 
 	/* Succeeded: the link's request decision was updated. */
 	return 0;
+}
+
+/* Tells a window's timers whether the document's rendering is held back. */
+static int
+script_render_blocked(
+	void *context)
+{
+	int blocked;
+
+	/* The page's own document's elements. */
+	blocked = page_render_blocked(context);
+	return blocked;
+}
+
+/* Judges an element's part in holding the rendering back again after an attribute of it changed. */
+static void
+script_blocking_changed(
+	void *context,
+	struct dom_element *element)
+{
+	/* The page judges only its own document's elements. */
+	page_render_block_judge(context, element);
 }
 
 /* Freezes connected <link> elements under the current policies before a <meta> policy takes effect. */
@@ -5907,6 +5945,10 @@ script_node_inserted(
 		if (error != 0)
 			return error;
 	}
+
+	/* Marked links and styles may hold the rendering back, and a new element may be one a rel=expect link waits for. */
+	page_render_block_inserted(page, node);
+
 	script = 0;
 	if (node->parent != NULL)
 		script = script_element_node(node->parent);
@@ -6557,8 +6599,9 @@ script_prepare_dynamic(
 		goto cleanup;
 	}
 
-	/* A module (nomodule does not stop it) runs as a task of its own. */
+	/* A module (nomodule does not stop it) runs as a task of its own, holding the rendering back when it is marked. */
 	if (module) {
+		page_render_block_script(page, script);
 		error = script_prepare_module(page, window, script, src, given);
 		goto cleanup;
 	}
@@ -6569,6 +6612,7 @@ script_prepare_dynamic(
 
 	/* External dynamic scripts are fetched now and run in a later task. */
 	if (src != NULL) {
+		page_render_block_script(page, script);
 		error = script_prepare_external(page, window, script, src, PAGE_SCRIPT_ADDED, NULL);
 		goto cleanup;
 	}
@@ -7772,6 +7816,8 @@ script_complete(
 {
 	entry->done = 1;
 	entry->ready = 0;
+	if (entry->page != NULL && entry->element != NULL)
+		page_render_block_done(entry->page, entry->element);
 	if (entry->queued) {
 		entry->queued = 0;
 		if (entry->page != NULL && entry->page->scripts_queued != 0)
@@ -9080,6 +9126,7 @@ page_next_timer(
 	double *due)
 {
 	double font_due;
+	int blocked;
 	int found;
 
 	/* The window keeps the timers. */
@@ -9124,6 +9171,13 @@ page_next_timer(
 	/* The end of the time a validation bubble stays. */
 	if (page->bubble.due != 0.0 && (!found || page->bubble.due < *due)) {
 		*due = page->bubble.due;
+		found = 1;
+	}
+
+	/* A rendering held back runs again at the limit of the wait, whatever has not come. */
+	blocked = page_render_blocked(page);
+	if (blocked && (!found || PAGE_RENDER_WAIT_MS < *due)) {
+		*due = PAGE_RENDER_WAIT_MS;
 		found = 1;
 	}
 
@@ -11451,6 +11505,7 @@ script_deferred_drop(
 		if (entry->dropped)
 			continue;
 		entry->dropped = 1;
+		page_render_block_done(m->page, entry->element);
 
 		/* Its fetch is given up with it (one dropped before ran or was given up). */
 		if (entry->fetch != NULL && !entry->fetch->done)
@@ -11680,6 +11735,7 @@ page_deferred_run(
 		if (script->node.document != window->document || script_inert(&script->node)) {
 			if (entry->fetch != NULL && !entry->fetch->done)
 				script_give_up(entry->fetch);
+			page_render_block_done(page, script);
 			continue;
 		}
 
@@ -11733,6 +11789,9 @@ page_deferred_run(
 			kept_realm = VM_VALUE_UNDEFINED;
 			kept_script = VM_VALUE_UNDEFINED;
 		}
+
+		/* It ran or failed: the rendering waits for it no more. */
+		page_render_block_done(page, script);
 
 		/* A frame's script that fails is only that script's failure. */
 		if (!own && error != ENOMEM)
