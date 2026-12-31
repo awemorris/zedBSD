@@ -1010,6 +1010,83 @@ vm_masm_sari(
 }
 
 /*
+ * Multiplies a by b.
+ * Values referenced: Arm Architecture Reference Manual for A-profile
+ * architecture (DDI 0487; MADD, 64-bit, 0x9b000000 with Rm at bit 16, Ra at
+ * bit 10, Rn at bit 5: Ra + Rn * Rm; MUL is MADD with XZR as Ra, 0x9b007c00).
+ */
+void
+vm_masm_mul(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg a,
+	enum vm_masm_reg b)
+{
+	a64_three(m, 0x9b007c00U, dst, a, b);
+}
+
+/*
+ * Shifts a left by count's low 6 bits.
+ * Values referenced: Arm Architecture Reference Manual for A-profile
+ * architecture (DDI 0487; LSLV, 64-bit, 0x9ac02000 with Rm at bit 16; a
+ * variable shift of X registers counts by Rm mod 64).
+ */
+void
+vm_masm_shl(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg a,
+	enum vm_masm_reg count)
+{
+	a64_three(m, 0x9ac02000U, dst, a, count);
+}
+
+/*
+ * Shifts a right by count's low 6 bits, with zeros.
+ * Values referenced: Arm Architecture Reference Manual for A-profile
+ * architecture (DDI 0487; LSRV, 64-bit, 0x9ac02400).
+ */
+void
+vm_masm_shr(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg a,
+	enum vm_masm_reg count)
+{
+	a64_three(m, 0x9ac02400U, dst, a, count);
+}
+
+/*
+ * Shifts a right by count's low 6 bits, with the sign.
+ * Values referenced: Arm Architecture Reference Manual for A-profile
+ * architecture (DDI 0487; ASRV, 64-bit, 0x9ac02800).
+ */
+void
+vm_masm_sar(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg a,
+	enum vm_masm_reg count)
+{
+	a64_three(m, 0x9ac02800U, dst, a, count);
+}
+
+/*
+ * Rotates a right by count's low 6 bits.
+ * Values referenced: Arm Architecture Reference Manual for A-profile
+ * architecture (DDI 0487; RORV, 64-bit, 0x9ac02c00).
+ */
+void
+vm_masm_rotr(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg a,
+	enum vm_masm_reg count)
+{
+	a64_three(m, 0x9ac02c00U, dst, a, count);
+}
+
+/*
  * Adds two registers' low 32 bits.
  * Values referenced: Arm Architecture Reference Manual for A-profile
  * architecture (DDI 0487; ADD (shifted register), 32-bit, 0x0b000000; a W
@@ -1129,6 +1206,37 @@ vm_masm_sar32(
 	enum vm_masm_reg count)
 {
 	a64_three(m, 0x1ac02800U, dst, a, count);
+}
+
+/*
+ * Multiplies a's low 32 bits by b's.
+ * Values referenced: Arm Architecture Reference Manual for A-profile
+ * architecture (DDI 0487; MADD, 32-bit, 0x1b000000; MUL is MADD with WZR as
+ * Ra, 0x1b007c00).
+ */
+void
+vm_masm_mul32(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg a,
+	enum vm_masm_reg b)
+{
+	a64_three(m, 0x1b007c00U, dst, a, b);
+}
+
+/*
+ * Rotates a's low 32 bits right by count's low 5 bits.
+ * Values referenced: Arm Architecture Reference Manual for A-profile
+ * architecture (DDI 0487; RORV, 32-bit, 0x1ac02c00).
+ */
+void
+vm_masm_rotr32(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg a,
+	enum vm_masm_reg count)
+{
+	a64_three(m, 0x1ac02c00U, dst, a, count);
 }
 
 /*
@@ -1280,6 +1388,50 @@ vm_masm_srem32(
 	 */
 	a64_emit(m, 0x1ac00c00U | (A64_X10 << 16) | (A64_X9 << 5) | A64_X11);
 	a64_emit(m, 0x1b008000U | (A64_X10 << 16) | (A64_X9 << 10) | (A64_X11 << 5) | A64_X9);
+}
+
+/*
+ * Divides T0 by T1 (T0 is x9, T1 x10 and T2 x11) and gives the quotient or the
+ * remainder in T0.
+ * Values referenced: Arm Architecture Reference Manual for A-profile
+ * architecture (DDI 0487; SDIV 0x1ac00c00 and UDIV 0x1ac00800 for 32 bits,
+ * 0x9ac00c00 and 0x9ac00800 for 64; MSUB 0x1b008000 and 0x9b008000 with Rm at
+ * bit 16, Ra at bit 10, Rn at bit 5: Ra - Rn * Rm).
+ */
+void
+vm_masm_divide(
+	struct vm_masm *m,
+	enum vm_masm_division kind,
+	int wide)
+{
+	uint32_t division;
+	uint32_t subtraction;
+
+	/* A kind that is not one. */
+	if ((unsigned)kind >= (unsigned)VM_MASM_DIVISION_COUNT) {
+		vm_masm_fail(m, EINVAL);
+		return;
+	}
+
+	/* The 32-bit opcodes, signed or unsigned, then their sizes. */
+	division = 0x1ac00800U;
+	if (kind == VM_MASM_DIVS || kind == VM_MASM_REMS)
+		division = 0x1ac00c00U;
+	subtraction = 0x1b008000U;
+	if (wide != 0) {
+		division |= A64_X;
+		subtraction |= A64_X;
+	}
+
+	/* A quotient: div x9, x9, x10. */
+	if (kind == VM_MASM_DIVS || kind == VM_MASM_DIVU) {
+		a64_emit(m, division | (A64_X10 << 16) | (A64_X9 << 5) | A64_X9);
+		return;
+	}
+
+	/* A remainder: div x11, x9, x10; msub x9, x11, x10, x9. */
+	a64_emit(m, division | (A64_X10 << 16) | (A64_X9 << 5) | A64_X11);
+	a64_emit(m, subtraction | (A64_X10 << 16) | (A64_X9 << 10) | (A64_X11 << 5) | A64_X9);
 }
 
 /*

@@ -390,10 +390,17 @@ void vm_masm_shli(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, u
 void vm_masm_shri(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, unsigned count);
 void vm_masm_sari(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, unsigned count);
 
+/* A shift's or a rotation's count is a register whose low 6 bits count. */
+void vm_masm_mul(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
+void vm_masm_shl(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg count);
+void vm_masm_shr(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg count);
+void vm_masm_sar(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg count);
+void vm_masm_rotr(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg count);
+
 /*
  * Integer operations of 32 bits: they read the low 32 bits of their inputs
  * only, and leave the high 32 bits of the result 0 (but sext32).  A shift's
- * count is a register whose low 5 bits count.
+ * or a rotation's count is a register whose low 5 bits count.
  */
 void vm_masm_add32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
 void vm_masm_sub32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
@@ -403,6 +410,8 @@ void vm_masm_xor32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, 
 void vm_masm_shl32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg count);
 void vm_masm_shr32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg count);
 void vm_masm_sar32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg count);
+void vm_masm_mul32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
+void vm_masm_rotr32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg count);
 void vm_masm_not32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a);
 void vm_masm_zext32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a);
 void vm_masm_sext32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a);
@@ -417,6 +426,23 @@ void vm_masm_add32i_ovf(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_re
  * T0 is not negative and T1 is positive.
  */
 void vm_masm_srem32(struct vm_masm *m);
+
+/* The kinds of a division: signed or unsigned, the quotient or the remainder. */
+enum vm_masm_division {
+	VM_MASM_DIVS,
+	VM_MASM_DIVU,
+	VM_MASM_REMS,
+	VM_MASM_REMU,
+	VM_MASM_DIVISION_COUNT
+};
+
+/*
+ * Divides T0 by T1, 64 bits when wide is not 0 or else the low 32 bits of
+ * each, and gives the quotient or the remainder in T0 (of 32 bits, with the
+ * high half 0), losing T2.  The caller makes sure that T1 is not 0, and for
+ * the signed kinds that it is not -1: the machines differ there, and one traps.
+ */
+void vm_masm_divide(struct vm_masm *m, enum vm_masm_division kind, int wide);
 
 /* Branches (the 32-bit forms compare the low 32 bits; an immediate is sign-extended). */
 void vm_masm_branch(struct vm_masm *m, enum vm_masm_cond cond, enum vm_masm_reg a, enum vm_masm_reg b, vm_masm_label label);

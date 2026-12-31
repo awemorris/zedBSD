@@ -230,7 +230,8 @@ static void x86_push(struct vm_masm *m, unsigned reg);
 static void x86_pop(struct vm_masm *m, unsigned reg);
 static void x86_mov_imm(struct vm_masm *m, unsigned reg, int64_t value);
 static void x86_alu(struct vm_masm *m, unsigned wide, unsigned opcode, int commutative, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
-static void x86_shift32(struct vm_masm *m, unsigned digit, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg count);
+static void x86_mul(struct vm_masm *m, unsigned wide, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
+static void x86_shift_by(struct vm_masm *m, unsigned wide, unsigned digit, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg count);
 static void x86_jump_to(struct vm_masm *m, unsigned opcode, vm_masm_label label);
 static void x86_jcc(struct vm_masm *m, enum vm_masm_cond cond, vm_masm_label label);
 static void x86_sse(struct vm_masm *m, unsigned prefix, unsigned wide, unsigned opcode, unsigned reg, unsigned rm);
@@ -1149,6 +1150,79 @@ vm_masm_sari(
 }
 
 /*
+ * Multiplies a by b.
+ */
+void
+vm_masm_mul(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg a,
+	enum vm_masm_reg b)
+{
+	x86_mul(m, 1U, dst, a, b);
+}
+
+/*
+ * Shifts a left by count's low 6 bits.
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (SAL/SHL, REX.W D3 /4).
+ */
+void
+vm_masm_shl(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg a,
+	enum vm_masm_reg count)
+{
+	x86_shift_by(m, 1U, 4U, dst, a, count);
+}
+
+/*
+ * Shifts a right by count's low 6 bits, with zeros.
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (SHR, REX.W D3 /5).
+ */
+void
+vm_masm_shr(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg a,
+	enum vm_masm_reg count)
+{
+	x86_shift_by(m, 1U, 5U, dst, a, count);
+}
+
+/*
+ * Shifts a right by count's low 6 bits, with the sign.
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (SAR, REX.W D3 /7).
+ */
+void
+vm_masm_sar(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg a,
+	enum vm_masm_reg count)
+{
+	x86_shift_by(m, 1U, 7U, dst, a, count);
+}
+
+/*
+ * Rotates a right by count's low 6 bits.
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (ROR, REX.W D3 /1).
+ */
+void
+vm_masm_rotr(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg a,
+	enum vm_masm_reg count)
+{
+	x86_shift_by(m, 1U, 1U, dst, a, count);
+}
+
+/*
  * Adds two registers' low 32 bits.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
  * Manual (325462-093US), Volume 2 (ADD, 01 /r; a 32-bit result clears the
@@ -1234,7 +1308,7 @@ vm_masm_shl32(
 	enum vm_masm_reg a,
 	enum vm_masm_reg count)
 {
-	x86_shift32(m, 4U, dst, a, count);
+	x86_shift_by(m, 0U, 4U, dst, a, count);
 }
 
 /*
@@ -1247,7 +1321,7 @@ vm_masm_shr32(
 	enum vm_masm_reg a,
 	enum vm_masm_reg count)
 {
-	x86_shift32(m, 5U, dst, a, count);
+	x86_shift_by(m, 0U, 5U, dst, a, count);
 }
 
 /*
@@ -1260,7 +1334,35 @@ vm_masm_sar32(
 	enum vm_masm_reg a,
 	enum vm_masm_reg count)
 {
-	x86_shift32(m, 7U, dst, a, count);
+	x86_shift_by(m, 0U, 7U, dst, a, count);
+}
+
+/*
+ * Multiplies a's low 32 bits by b's.
+ */
+void
+vm_masm_mul32(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg a,
+	enum vm_masm_reg b)
+{
+	x86_mul(m, 0U, dst, a, b);
+}
+
+/*
+ * Rotates a's low 32 bits right by count's low 5 bits.
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (ROR, D3 /1).
+ */
+void
+vm_masm_rotr32(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg a,
+	enum vm_masm_reg count)
+{
+	x86_shift_by(m, 0U, 1U, dst, a, count);
 }
 
 /*
@@ -1441,6 +1543,49 @@ vm_masm_srem32(
 	vm_masm_put8(m, 0x99U);
 	x86_rr(m, 0, 0xf7U, 7U, X86_RCX);
 	x86_rr(m, 0, 0x89U, X86_RDX, X86_RAX);
+}
+
+/*
+ * Divides T0 by T1 (T0 is rax, T1 rcx and T2 rdx) and gives the quotient or
+ * the remainder in T0.
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (CDQ, 99, and CQO, REX.W 99, which extend
+ * eax or rax into edx or rdx; IDIV, F7 /7; DIV, F7 /6; the quotient in the
+ * accumulator, the remainder in rdx; XOR, 31 /r).
+ */
+void
+vm_masm_divide(
+	struct vm_masm *m,
+	enum vm_masm_division kind,
+	int wide)
+{
+	unsigned size;
+
+	/* A kind that is not one. */
+	if ((unsigned)kind >= (unsigned)VM_MASM_DIVISION_COUNT) {
+		vm_masm_fail(m, EINVAL);
+		return;
+	}
+
+	/* The size of the operands, as x86_rr takes it. */
+	size = 0U;
+	if (wide != 0)
+		size = 1U;
+
+	/* The dividend's high half: its sign (cdq or cqo), or zeros (xor edx, edx). */
+	if (kind == VM_MASM_DIVS || kind == VM_MASM_REMS) {
+		if (size != 0U)
+			vm_masm_put8(m, 0x48U);
+		vm_masm_put8(m, 0x99U);
+		x86_rr(m, size, 0xf7U, 7U, X86_RCX);
+	} else {
+		x86_rr(m, 0U, 0x31U, X86_RDX, X86_RDX);
+		x86_rr(m, size, 0xf7U, 6U, X86_RCX);
+	}
+
+	/* The remainder is in rdx. */
+	if (kind == VM_MASM_REMS || kind == VM_MASM_REMU)
+		x86_rr(m, size, 0x89U, X86_RDX, X86_RAX);
 }
 
 /*
@@ -2423,17 +2568,58 @@ x86_alu(
 }
 
 /*
- * Writes a 32-bit shift by a register's count (shl 4, shr 5, sar 7 by the
- * opcode extension digit): the value is shifted in r11, since the count must
- * be in cl.  While rcx holds the count, its own value is kept in r10, or, in
- * the Microsoft convention, where r10 is a temporary, in the count's register.
+ * Writes a three-operand multiplication, wide for 64 bits or not for 32.
+ * imul's destination is the ModR/M reg field, so it is not written by
+ * x86_alu, whose destination is rm.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
- * Manual (325462-093US), Volume 2 (SAL/SAR/SHL/SHR, D3 /digit, the count in
- * CL masked to 5 bits for a 32-bit operand; XCHG, REX.W 87 /r).
+ * Manual (325462-093US), Volume 2 (IMUL r, r/m, 0F AF /r).
  */
 static void
-x86_shift32(
+x86_mul(
 	struct vm_masm *m,
+	unsigned wide,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg a,
+	enum vm_masm_reg b)
+{
+	unsigned d;
+	unsigned s;
+	unsigned t;
+	unsigned first;
+
+	/* The physical registers. */
+	d = x86_reg(m, dst);
+	s = x86_reg(m, a);
+	t = x86_reg(m, b);
+
+	/* dst is b: the product does not depend on the order, so b comes first. */
+	if (d == t) {
+		first = s;
+		s = t;
+		t = first;
+	}
+
+	/* mov dst, a; imul dst, b. */
+	if (d != s)
+		x86_rr(m, wide, 0x89U, s, d);
+	x86_rr(m, wide, 0x0fafU, d, t);
+}
+
+/*
+ * Writes a shift or a rotation by a register's count, wide for 64 bits or not
+ * for 32 (ror 1, shl 4, shr 5, sar 7 by the opcode extension digit): the value
+ * is shifted in r11, since the count must be in cl.  While rcx holds the
+ * count, its own value is kept in r10, or, in the Microsoft convention, where
+ * r10 is a temporary, in the count's register.
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (ROR/SAL/SAR/SHL/SHR, D3 /digit, the count
+ * in CL masked to 5 bits for a 32-bit operand and to 6 for a 64-bit one; XCHG,
+ * REX.W 87 /r).
+ */
+static void
+x86_shift_by(
+	struct vm_masm *m,
+	unsigned wide,
 	unsigned digit,
 	enum vm_masm_reg dst,
 	enum vm_masm_reg a,
@@ -2449,26 +2635,26 @@ x86_shift32(
 	c = x86_reg(m, count);
 
 	/* The value into r11 before rcx may change. */
-	x86_rr(m, 0, 0x89U, s, X86_R11);
+	x86_rr(m, wide, 0x89U, s, X86_R11);
 
 	/* The shift, with the count in ecx and rcx kept when it held another value. */
 	if (c == X86_RCX) {
-		x86_rr(m, 0, 0xd3U, digit, X86_R11);
+		x86_rr(m, wide, 0xd3U, digit, X86_R11);
 	} else {
 #if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
 		x86_rr(m, 1, 0x87U, X86_RCX, c);
-		x86_rr(m, 0, 0xd3U, digit, X86_R11);
+		x86_rr(m, wide, 0xd3U, digit, X86_R11);
 		x86_rr(m, 1, 0x87U, X86_RCX, c);
 #else
 		x86_rr(m, 1, 0x89U, X86_RCX, X86_R10);
 		x86_rr(m, 0, 0x89U, c, X86_RCX);
-		x86_rr(m, 0, 0xd3U, digit, X86_R11);
+		x86_rr(m, wide, 0xd3U, digit, X86_R11);
 		x86_rr(m, 1, 0x89U, X86_R10, X86_RCX);
 #endif
 	}
 
 	/* The result into dst, after rcx is back (dst may be rcx or the count's register). */
-	x86_rr(m, 0, 0x89U, X86_R11, d);
+	x86_rr(m, wide, 0x89U, X86_R11, d);
 }
 
 /*
