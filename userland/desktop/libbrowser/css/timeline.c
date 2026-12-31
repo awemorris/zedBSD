@@ -21,6 +21,7 @@
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -107,6 +108,110 @@ css_timelines_enabled(
 		made = 1;
 	portable_atomic_store(&asked, made, PORTABLE_RELAXED);
 	return made;
+}
+
+/*
+ * Gives the part of a timeline that a range name covers: from and to are the
+ * scroll, counted from the start of the writing direction, in CSS pixels.
+ *
+ * A name is a part of the way a view timeline's subject goes across what is
+ * seen; a plain offset and normal take the whole way (cover), and scroll
+ * takes all the scroller scrolls over.  A scroll() timeline has no subject:
+ * every name is the whole of it.  Returns 0 when the timeline has no extent.
+ * https://drafts.csswg.org/scroll-animations-1/#view-timelines-ranges
+ */
+int
+css_timeline_range(
+	const struct css_timeline_state *state,
+	int name,
+	double *from,
+	double *to)
+{
+	double entry_start;
+	double entry_end;
+	double exit_start;
+	double exit_end;
+
+	/* A scroll() timeline is as long as its scroller scrolls. */
+	if (!state->view) {
+		*from = 0.0;
+		*to = fabs(state->range);
+		return *to > 0.0 ? 1 : 0;
+	}
+
+	/* The four places of the subject: entering (E0, E1) and leaving (X0, X1). */
+	entry_start = state->edge[0];
+	entry_end = state->edge[1];
+	exit_start = state->edge[2];
+	exit_end = state->edge[3];
+	switch (name) {
+	case CSS_RANGE_CONTAIN:
+		*from = fmin(entry_end, exit_start);
+		*to = fmax(entry_end, exit_start);
+		break;
+	case CSS_RANGE_ENTRY:
+		*from = entry_start;
+		*to = fmin(entry_end, exit_start);
+		break;
+	case CSS_RANGE_EXIT:
+		*from = fmax(entry_end, exit_start);
+		*to = exit_end;
+		break;
+	case CSS_RANGE_ENTRY_CROSSING:
+		*from = entry_start;
+		*to = entry_end;
+		break;
+	case CSS_RANGE_EXIT_CROSSING:
+		*from = exit_start;
+		*to = exit_end;
+		break;
+	case CSS_RANGE_SCROLL:
+		*from = 0.0;
+		*to = state->scroll_length;
+		break;
+	default:
+		*from = entry_start;
+		*to = exit_end;
+		break;
+	}
+
+	/* The timeline is the whole way from entering to leaving. */
+	return exit_end - entry_start > 0.0 ? 1 : 0;
+}
+
+/*
+ * Gives where an edge of animation-range is on a timeline, in percent of it
+ * (below 0 and above 100 too); a percentage of an offset is of the part its
+ * name covers, and normal is the timeline's start, or its end for end.
+ */
+double
+css_timeline_edge(
+	const struct css_timeline_state *state,
+	const struct css_range_edge *edge,
+	int end)
+{
+	double initial;
+	double zoom;
+	double low;
+	double high;
+	double from;
+	double to;
+	double offset;
+	int extent;
+
+	/* normal, and a timeline with nothing to measure an offset on. */
+	initial = end ? 100.0 : 0.0;
+	if (edge == NULL || edge->name == CSS_RANGE_NORMAL)
+		return initial;
+	extent = css_timeline_range(state, CSS_RANGE_PLAIN, &low, &high);
+	if (!extent)
+		return initial;
+
+	/* The offset from the start of the named part, its lengths in the layout's pixels. */
+	(void)css_timeline_range(state, edge->name, &from, &to);
+	zoom = state->zoom > 0.0 ? state->zoom : 1.0;
+	offset = (double)css_length_at(&edge->offset, (float)((to - from) * zoom)) / zoom;
+	return (from + offset - low) / (high - low) * 100.0;
 }
 
 /*

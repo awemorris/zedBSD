@@ -2229,6 +2229,20 @@ struct css_timeline_state {
 	int horizontal;
 	double origin;
 	double range;
+	/*
+	 * Of a view timeline (view nonzero): the scroll, counted from the start of the writing direction, at which the
+	 * subject's start edge (E0) and end edge (E1) reach the end of what is seen, and its start (X0) and end (X1) edges
+	 * the start of it; the length of the scrollport, and how far the scroller scrolls in all (CSS pixels).
+	 */
+	int view;
+	double edge[4];
+	double port;
+	double scroll_length;
+	/* The device pixels of the layout for each CSS pixel. */
+	double zoom;
+	/* The edges of animation-range the clock's animation asks for (normal where it asks for none). */
+	struct css_range_edge start;
+	struct css_range_edge end;
 	/* The layout they were measured on (0: none yet). */
 	uint32_t laid_serial;
 	/* Whether there is a sample, whether it was active, and it (0 to 100). */
@@ -2276,6 +2290,13 @@ struct css_timeline_text {
 
 /* Whether the scroll timeline properties are known (BROWSER_SCROLL_TIMELINE=on, read once). */
 int css_timelines_enabled(void);
+/*
+ * The part of a timeline that a range name covers, as the scroll from the start of the writing direction (CSS pixels;
+ * returns 0 when the timeline has no extent), and where an edge of animation-range is on the timeline in percent (end
+ * nonzero for animation-range-end, whose normal is the timeline's end).
+ */
+int css_timeline_range(const struct css_timeline_state *state, int name, double *from, double *to);
+double css_timeline_edge(const struct css_timeline_state *state, const struct css_range_edge *edge, int end);
 /*
  * Write one entry of the timeline values as computed and declared values show it: an entry of animation-timeline
  * (kind, scroller, axis, name, and view()'s insets as texts), an entry of a range edge (start nonzero for the start),
@@ -4193,7 +4214,7 @@ struct css_motion_listed {
  */
 unsigned css_motions_timelines(const struct css_motions *motions);
 void css_motions_watch_timelines(struct css_motions *motions, void (*changed)(void *context, unsigned count), void *context);
-void css_motions_animation_timeline(struct css_motions *motions, struct dom_element *element, int pseudo, int index, const struct css_timeline_use *use);
+void css_motions_animation_timeline(struct css_motions *motions, struct dom_element *element, int pseudo, int index, const struct css_timeline_use *use, const struct css_range_edge *start, const struct css_range_edge *end);
 void css_motions_timelines_sample(struct css_motions *motions, int phase, css_timeline_measure_fn measure, void *context, uint32_t layout_serial, int *relayout);
 /* Lists the CSS transitions and animations the table runs under root (or all when root is NULL), in composite order, appending to out. */
 int css_motions_list(const struct css_motions *motions, const struct dom_node *root, struct wb_vector *out);
