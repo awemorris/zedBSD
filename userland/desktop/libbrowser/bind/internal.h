@@ -1757,6 +1757,7 @@ void bind_session_note_url(struct bind_window *window, const char *url);
 
 /* AbortSignal's state and natives (abort.c). */
 int bind_abort_install(struct vm_realm *realm, struct vm_object *natives);
+int bind_custom_registry_install(struct vm_realm *realm, struct vm_object *natives);
 struct bind_abort *bind_abort_of(struct vm_realm *realm, vm_value value);
 int bind_abort_watch(struct vm_heap *heap, struct bind_abort *state, struct bind_listeners *listeners);
 void bind_abort_unwatch(struct bind_abort *state, const struct bind_listeners *listeners);

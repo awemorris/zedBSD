@@ -5523,6 +5523,8 @@ gpu_stage_text(
 	uint32_t atlas_y;
 	int turned;
 	int baseline;
+	int pixel;
+	int64_t pen;
 	int origin_x;
 	int origin_y;
 	int left;
@@ -5551,7 +5553,12 @@ gpu_stage_text(
 	if (item->image != NULL && !gpu_stage_fill(gpu, item, scroll_y, &instance))
 		return 0;
 	for (index = 0; index < item->glyph_count; index++) {
-		error = text_glyph(text, &item->font, item->glyphs[index].code_point, 0, &glyph);
+		/* A horizontal run's glyph is placed by its pen (on quarters of a pixel when the text system asks). */
+		pen = (int64_t)item->x + (int64_t)item->glyphs[index].x;
+		if (!item->vertical)
+			error = text_glyph_at(text, &item->font, item->glyphs[index].code_point, pen, 0, &glyph, &pixel);
+		else
+			error = text_glyph(text, &item->font, item->glyphs[index].code_point, 0, &glyph);
 		if (error != 0) {
 			error = paint_glyph_failed(item, item->glyphs[index].code_point, error);
 			if (error != 0)
@@ -5587,7 +5594,7 @@ gpu_stage_text(
 			origin_y = (int)floorf(layout_to_px(item->y - scroll_y + item->glyphs[index].x) + 0.5f) +
 			    glyph.left;
 		} else {
-			origin_x = (int)floorf(layout_to_px(item->x + item->glyphs[index].x) + 0.5f) + glyph.left;
+			origin_x = pixel + glyph.left;
 			origin_y = baseline - glyph.top;
 		}
 
@@ -5610,7 +5617,10 @@ gpu_stage_text(
 		/* Its bitmap, only for a glyph inside the clip, drawn the first time it is wanted (one drawn before came with it above). */
 		if (glyph.bitmap == NULL) {
 			started = wb_stats_now_us();
-			error = text_glyph(text, &item->font, code_point, 1, &glyph);
+			if (!item->vertical)
+				error = text_glyph_at(text, &item->font, code_point, pen, 1, &glyph, &pixel);
+			else
+				error = text_glyph(text, &item->font, code_point, 1, &glyph);
 			wb_stats_add(WB_STAT_GPU_GLYPH_US, wb_stats_now_us() - started);
 			if (error != 0) {
 				error = paint_glyph_failed(item, code_point, error);

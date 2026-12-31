@@ -1,0 +1,21 @@
+<!doctype html><meta charset=utf-8><body>
+<iframe id=f width=800 height=600 srcdoc="<!doctype html><style>#g{display:grid;width:800px;grid-template-columns:[a] 100px [b] 200px [c]}</style><div id=g><div></div><div></div></div>"></iframe>
+<script>
+// A transition of a list with line names in a frame, whose cascade is made again when a style sheet comes: the names stay the
+// transition's own.
+onload=function(){
+var f=document.getElementById('f'),w=f.contentWindow,d=f.contentDocument,g=d.getElementById('g');
+function read(i){console.log('TT '+i+' '+w.getComputedStyle(g).gridTemplateColumns.replace(/\d+\.\d+/g,function(x){return Math.round(x)}))}
+function sheet(text){var s=d.createElement('style');s.textContent=text;d.head.appendChild(s);d.body.offsetWidth;return s}
+w.getComputedStyle(g).gridTemplateColumns;d.body.offsetWidth;
+g.style.transition='grid-template-columns 100s linear -50s';
+g.style.gridTemplateColumns='[a] 300px [b] 400px [c]';
+read(0);
+var one=sheet('p{color:red}');read(1);
+var two=sheet('p{color:green}');read(2);
+one.remove();d.body.offsetWidth;two.remove();d.body.offsetWidth;read(3);
+var three=sheet('p{color:blue}');var four=sheet('p{margin:0}');read(4);
+g.getAnimations().forEach(function(a){a.finish()});
+sheet('p{padding:0}');sheet('p{border:0}');read(5);
+};
+</script>

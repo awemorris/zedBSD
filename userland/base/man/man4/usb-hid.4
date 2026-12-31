@@ -71,7 +71,8 @@ A line at the start says that it is on.
 .SH FILES
 .TP
 .BI /dev/input/event N
-Mode 0640, owner root, group 0.
+Owner root, group 0; the mode follows the way of logging in (see
+.BR devfs (4)).
 .TP
 .BI /dev/input/hidraw N
 Mode 0600, owner root, group 0.
@@ -98,5 +99,6 @@ The driver sends no output report to a keyboard, so the lamps of Caps Lock and
 the like are not lit.
 An interface with more than one interrupt IN endpoint is not taken.
 .SH SEE ALSO
+.BR devfs (4),
 .BR hid (4),
 .BR usb (4)

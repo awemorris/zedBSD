@@ -147,6 +147,14 @@ int truetype_set_bold(struct truetype_face *face, int bold);
  * Returns zero, or EINVAL for a missing face or a slant beyond one.
  */
 int truetype_set_slant(struct truetype_face *face, float slant);
+
+/*
+ * Moves every later glyph the face measures or draws in pixels right by
+ * shift pixels (0 to below 1; 0 as a face opens), after it is widened and
+ * slanted.  The advance, and what is given in design units, stay as they are.
+ * Returns zero, or EINVAL for a missing face or a shift outside the range.
+ */
+int truetype_set_shift(struct truetype_face *face, float shift);
 /*
  * Opens a face's companions, the files a desktop installs
  * beside its font: bold_path holds the face's own glyphs, in the same

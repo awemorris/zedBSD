@@ -1660,8 +1660,9 @@ layout_inline_border_union(
  * Finds the rectangle an inline box's clip-path clips its painting to, in the
  * page's pixels: the shape is worked out over the box's border box where
  * it stands on all the block's lines (the union of its spans), as the box
- * would be if it were laid out whole.  0 when the box is not clipped, or
- * stands in a vertical writing mode.
+ * would be if it were laid out whole.  block is the one whose lines hold the
+ * box (NULL: it is looked for).  0 when the box is not clipped, or stands in a
+ * vertical writing mode.
  */
 int
 layout_inline_clip_shape(
@@ -1675,7 +1676,11 @@ layout_inline_clip_shape(
 	memset(out, 0, sizeof(*out));
 	if (box->style->clip_url == NULL && box->style->clip_shape == NULL)
 		return 0;
-	if (!layout_inline_border_union(block, box, &placed))
+	if (block == NULL) {
+		for (block = box->parent; block != NULL && block->kind == LAYOUT_INLINE; block = block->parent)
+			;
+	}
+	if (block == NULL || !layout_inline_border_union(block, box, &placed))
 		return 0;
 	if (!layout_clip_path_shape(tree, &placed, out))
 		return 0;

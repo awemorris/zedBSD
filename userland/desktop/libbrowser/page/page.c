@@ -6740,7 +6740,7 @@ page_animations_walk(
 #define PAGE_TRANSITION_ENTRIES	8U
 #define PAGE_TRANSITION_SLOTS	64U
 #define PAGE_TRANSITION_PROBES	4U
-#define PAGE_TRANSITION_ALL	107U
+#define PAGE_TRANSITION_ALL	114U
 
 /*
  * One property of a transition: its name (the engine's table has it), its number (bind_computed_property's), the channel of the
@@ -6878,7 +6878,8 @@ page_transition_cache_of(
 		"overflow-y", "overlay", "text-underline-offset", "text-decoration-thickness", "stroke-dashoffset", "tab-size", "font-stretch",
 		"aspect-ratio", "border-spacing", "column-rule-width", "vertical-align", "caret-color", "accent-color", "-webkit-text-fill-color",
 		"-webkit-text-stroke-color", "column-rule-color", "offset-path", "offset-distance", "offset-rotate", "offset-anchor",
-		"offset-position", "clip-path", "shape-outside"
+		"offset-position", "clip-path", "shape-outside", "border-image-slice", "border-image-width", "border-image-outset", "font-size-adjust", "contain-intrinsic-width",
+		"contain-intrinsic-height", "mask-image"
 	};
 	struct page_transition_cache *cache;
 	const char *name;

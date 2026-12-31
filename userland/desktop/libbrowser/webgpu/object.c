@@ -13,10 +13,14 @@
 #include "webgpu/object.h"
 
 #include "webgpu/backend.h"
+#include "webgpu/binder.h"
 #include "webgpu/buffer.h"
 #include "webgpu/device.h"
 #include "webgpu/encoder.h"
+#include "webgpu/group.h"
 #include "webgpu/layout-object.h"
+#include "webgpu/module.h"
+#include "webgpu/pipeline.h"
 #include "webgpu/sampler.h"
 #include "webgpu/session.h"
 #include "webgpu/texture-object.h"
@@ -50,12 +54,12 @@ static const struct webgpu_object_kind webgpu_object_kinds[WEBGPU_KIND_COUNT] = 
 	{sizeof(struct webgpu_query_set), NULL, "QuerySet"},
 	{sizeof(struct webgpu_group_layout), webgpu_group_layout_free, "BindGroupLayout"},
 	{sizeof(struct webgpu_pipeline_layout), webgpu_pipeline_layout_free, "PipelineLayout"},
-	{0, NULL, "BindGroup"},
-	{0, NULL, "ShaderModule"},
-	{0, NULL, "ComputePipeline"},
+	{sizeof(struct webgpu_group), webgpu_group_free, "BindGroup"},
+	{sizeof(struct webgpu_module), webgpu_module_free, "ShaderModule"},
+	{sizeof(struct webgpu_compute_pipeline), webgpu_compute_pipeline_free, "ComputePipeline"},
 	{0, NULL, "RenderPipeline"},
 	{sizeof(struct webgpu_encoder), webgpu_encoder_free, "CommandEncoder"},
-	{0, NULL, "ComputePassEncoder"},
+	{sizeof(struct webgpu_compute_pass), webgpu_compute_pass_free, "ComputePassEncoder"},
 	{0, NULL, "RenderPassEncoder"},
 	{sizeof(struct webgpu_commands), webgpu_commands_free, "CommandBuffer"},
 	{0, NULL, "RenderBundleEncoder"},

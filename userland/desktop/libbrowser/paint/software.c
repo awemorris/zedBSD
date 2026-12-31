@@ -6142,8 +6142,10 @@ software_text(
 	int pixel_y;
 	int turned;
 	int painted;
+	int pixel;
 	int u;
 	int v;
+	int64_t pen;
 	layout_unit face_units;
 	size_t index;
 	int error;
@@ -6180,7 +6182,12 @@ software_text(
 
 	/* Each glyph's box first; the coverage bitmap is drawn only for a glyph that reaches the clip. */
 	for (index = 0; index < item->glyph_count; index++) {
-		error = text_glyph(text, &item->font, item->glyphs[index].code_point, 0, &glyph);
+		/* A horizontal run's glyph is placed by its pen (on quarters of a pixel when the text system asks). */
+		pen = (int64_t)item->x + (int64_t)item->glyphs[index].x;
+		if (!item->vertical)
+			error = text_glyph_at(text, &item->font, item->glyphs[index].code_point, pen, 0, &glyph, &pixel);
+		else
+			error = text_glyph(text, &item->font, item->glyphs[index].code_point, 0, &glyph);
 		if (error != 0) {
 			error = paint_glyph_failed(item, item->glyphs[index].code_point, error);
 			if (error != 0)
@@ -6208,7 +6215,7 @@ software_text(
 			/* The pen runs down from the run's start, rounded once as a horizontal run's is. */
 			origin_y = software_floor_int(software_units_to_px((int64_t)item->y - (int64_t)scroll_y + (int64_t)item->glyphs[index].x) + 0.5f) + glyph.left;
 		} else {
-			origin_x = software_floor_int(software_units_to_px((int64_t)item->x + (int64_t)item->glyphs[index].x) + 0.5f) + glyph.left;
+			origin_x = pixel + glyph.left;
 			origin_y = baseline - glyph.top;
 		}
 
@@ -6225,7 +6232,10 @@ software_text(
 			continue;
 
 		/* The glyph reaches the clip: its coverage bitmap. */
-		error = text_glyph(text, &item->font, item->glyphs[index].code_point, 1, &glyph);
+		if (!item->vertical)
+			error = text_glyph_at(text, &item->font, item->glyphs[index].code_point, pen, 1, &glyph, &pixel);
+		else
+			error = text_glyph(text, &item->font, item->glyphs[index].code_point, 1, &glyph);
 		if (error != 0) {
 			error = paint_glyph_failed(item, item->glyphs[index].code_point, error);
 			if (error != 0)
