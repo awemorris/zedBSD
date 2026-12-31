@@ -1213,6 +1213,7 @@ t_check_module(
 	size_t count;
 	FILE *file;
 	int error;
+	int wrong;
 	int failed;
 
 	/* Reads the module's words. */
@@ -1249,7 +1250,8 @@ t_check_module(
 			printf("%s: FAIL error %d, expected ENOTSUP\n", module->name, error);
 			failed = 1;
 		} else {
-			if (t_check_refused(words, count, &diagnostic) != 0) {
+			wrong = t_check_refused(words, count, &diagnostic);
+			if (wrong != 0) {
 				printf("%s: FAIL refusal %u at %u (%s)\n",
 				       module->name,
 				       diagnostic.opcode,
