@@ -38,6 +38,10 @@ static void fuzz_structure(const struct wgsl_checked *checked, uint32_t node);
 static void fuzz_quiet(const struct wgsl_checked *checked, uint8_t *quiet);
 static void fuzz_expression(const struct wgsl_checked *checked, uint32_t node, int quiet);
 static void fuzz_declaration(const struct wgsl_checked *checked, uint32_t node);
+static void fuzz_statement(const struct wgsl_checked *checked, uint32_t node);
+static void fuzz_returns(const struct wgsl_checked *checked);
+static void fuzz_condition(const struct wgsl_checked *checked, uint32_t expression);
+static void fuzz_place(const struct wgsl_checked *checked, uint32_t expression, int read);
 static uint32_t fuzz_load(const struct wgsl_checked *checked, uint32_t type);
 static int fuzz_abstract(const struct wgsl_checked *checked, uint32_t type);
 
@@ -131,12 +135,15 @@ fuzz_checked(
 	fuzz_require(quiet != NULL, "memory for the check");
 	fuzz_quiet(checked, quiet);
 	for (node = 1U; node < checked->module->node_count; node++) {
-		if (nodes[node].kind >= WGSL_NODE_LITERAL)
+		if (nodes[node].kind >= WGSL_NODE_LITERAL) {
 			fuzz_expression(checked, node, quiet[node]);
-		else
+		} else {
 			fuzz_declaration(checked, node);
+			fuzz_statement(checked, node);
+		}
 	}
 	free(quiet);
+	fuzz_returns(checked);
 
 	/* Every type a node has is one the table has. */
 	for (node = 1U; node < checked->module->node_count; node++) {
@@ -208,11 +215,15 @@ fuzz_variable(
 	const char *why;
 	enum wgsl_access access;
 	uint32_t number;
+	uint32_t value;
 	int status;
 
+	/* Without a written type, only a variable whose value is not known has none. */
 	number = checked->node_types[node];
-	if (checked->module->nodes[node].b == 0U) {
-		fuzz_require(number == 0U, "a variable without a written type has no type yet");
+	value = checked->module->nodes[node].c;
+	if (number == 0U) {
+		fuzz_require(checked->module->nodes[node].b == 0U && checked->node_stages[value] == WGSL_STAGE_UNKNOWN,
+			     "a variable of a known value has a type");
 		return;
 	}
 
@@ -363,6 +374,127 @@ fuzz_expression(
 	}
 	if (fuzz_abstract(checked, type))
 		fuzz_require(stage == WGSL_STAGE_CONST, "an abstract value is a constant");
+
+	/* An index is an i32 or a u32 once it is taken. */
+	if (checked->module->nodes[node].kind == WGSL_NODE_INDEX) {
+		use = checked->node_uses[checked->module->nodes[node].b];
+		if (use != 0U)
+			fuzz_require(use == WGSL_TYPE_I32 || use == WGSL_TYPE_U32, "an index is an i32 or a u32");
+	}
+}
+
+/* What a statement asks of its expressions holds. */
+static void
+fuzz_statement(
+	const struct wgsl_checked *checked,
+	uint32_t node)
+{
+	const struct wgsl_node *statement;
+	const struct wgsl_type *found;
+	uint32_t value;
+	uint32_t use;
+
+	statement = &checked->module->nodes[node];
+	switch (statement->kind) {
+	case WGSL_NODE_VAR:
+		/* A variable is a reference, and its value is taken as what it holds. */
+		if (checked->node_types[node] == 0U)
+			return;
+		found = wgsl_type_at(&checked->types, checked->node_types[node]);
+		fuzz_require(found->kind == WGSL_TYPE_REFERENCE, "a variable is a reference");
+		if (statement->c != 0U && checked->node_uses[statement->c] != 0U)
+			fuzz_require(checked->node_uses[statement->c] == found->element, "a variable's value has its store type");
+		break;
+	case WGSL_NODE_LET:
+		if (checked->node_types[node] != 0U && checked->node_uses[statement->c] != 0U)
+			fuzz_require(checked->node_uses[statement->c] == checked->node_types[node], "a let's value has its type");
+		break;
+	case WGSL_NODE_ASSIGN:
+		if (statement->a == 0U)
+			return;
+		if (checked->node_stages[statement->a] == WGSL_STAGE_UNKNOWN)
+			return;
+		fuzz_place(checked, statement->a, statement->detail != WGSL_TOKEN_ASSIGN);
+		if (statement->detail == WGSL_TOKEN_ASSIGN) {
+			value = statement->b;
+			use = checked->node_uses[value];
+			found = wgsl_type_at(&checked->types, checked->node_types[statement->a]);
+			if (use != 0U)
+				fuzz_require(use == found->element, "a value stored has the store type");
+		}
+		break;
+	case WGSL_NODE_STEP:
+		if (checked->node_stages[statement->a] == WGSL_STAGE_UNKNOWN)
+			return;
+		fuzz_place(checked, statement->a, 1);
+		found = wgsl_type_at(&checked->types, checked->node_types[statement->a]);
+		fuzz_require(found->element == WGSL_TYPE_I32 || found->element == WGSL_TYPE_U32, "a step is of an integer");
+		break;
+	case WGSL_NODE_BRANCH:
+	case WGSL_NODE_WHILE:
+	case WGSL_NODE_BREAK_IF:
+		if (statement->a != 0U)
+			fuzz_condition(checked, statement->a);
+		break;
+	case WGSL_NODE_FOR:
+		if (statement->b != 0U)
+			fuzz_condition(checked, statement->b);
+		break;
+	default:
+		break;
+	}
+}
+
+/* A condition is taken as a bool. */
+static void
+fuzz_condition(
+	const struct wgsl_checked *checked,
+	uint32_t expression)
+{
+	if (checked->node_stages[expression] == WGSL_STAGE_UNKNOWN)
+		return;
+	fuzz_require(checked->node_uses[expression] == WGSL_TYPE_BOOL, "a condition is a bool");
+}
+
+/* What is written to is a reference that may be written (and read, for a compound or a step), and is not loaded. */
+static void
+fuzz_place(
+	const struct wgsl_checked *checked,
+	uint32_t expression,
+	int read)
+{
+	const struct wgsl_type *found;
+
+	found = wgsl_type_at(&checked->types, checked->node_types[expression]);
+	fuzz_require(found->kind == WGSL_TYPE_REFERENCE, "what is written is a reference");
+	if (read)
+		fuzz_require(found->detail == WGSL_ACCESS_READ_WRITE, "what is read and written may be both");
+	else
+		fuzz_require(found->detail == WGSL_ACCESS_READ_WRITE || found->detail == WGSL_ACCESS_WRITE, "what is written may be written");
+	fuzz_require(checked->node_uses[expression] == 0U, "what is written is not loaded");
+}
+
+/* The value a function returns is taken as its result's type; a function follows all its statements. */
+static void
+fuzz_returns(
+	const struct wgsl_checked *checked)
+{
+	const struct wgsl_node *nodes;
+	uint32_t function;
+	uint32_t node;
+	uint32_t value;
+
+	nodes = checked->module->nodes;
+	function = 0;
+	for (node = checked->module->node_count - 1U; node >= 1U; node--) {
+		if (nodes[node].kind == WGSL_NODE_FUNCTION)
+			function = node;
+		if (nodes[node].kind != WGSL_NODE_RETURN)
+			continue;
+		value = nodes[node].a;
+		if (value != 0U && checked->node_uses[value] != 0U)
+			fuzz_require(checked->node_uses[value] == checked->node_types[function], "a return takes the result's type");
+	}
 }
 
 /* A const or an override has no type only when its value is not known yet. */

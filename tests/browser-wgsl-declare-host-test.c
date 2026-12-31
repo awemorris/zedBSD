@@ -738,7 +738,7 @@ check_type_table(void)
 
 	check_types("t4",
 		    "fn f(p: ptr<function, i32>, t: texture_2d<f32>, s: sampler) -> vec2u { var x = 1; let y: u32 = 2; return vec2u(); }",
-		    "f: vec2<u32> p: ptr<function,i32,read_write> t: texture_2d<f32> s: sampler x: - y: u32");
+		    "f: vec2<u32> p: ptr<function,i32,read_write> t: texture_2d<f32> s: sampler x: ref<function,i32,read_write> y: u32");
 
 	check_types("t5", "@group(0) @binding(0) var t: texture_storage_2d<rgba8unorm, write>;",
 		    "t: ref<handle,texture_storage_2d<rgba8unorm,write>,read>");
@@ -1012,7 +1012,7 @@ check_variables(void)
 	check_split("11 no space, no type", "", "var x = 1", ";", needs);
 
 	check_types("12 function", "fn f() { var x: i32; var<function> y: i32 = 1; var z = 1; }",
-		    "f: - x: ref<function,i32,read_write> y: ref<function,i32,read_write> z: -");
+		    "f: - x: ref<function,i32,read_write> y: ref<function,i32,read_write> z: ref<function,i32,read_write>");
 	check_split("12 private", "fn f() { var<", "private", "> x: i32; }", function_only);
 	check_split("12 for", "fn f() { for (var<", "workgroup", "> i = 0;;) {} }", function_only);
 	check_split("12 handle", "fn f() { var t: ", "texture_2d<f32>", "; }", constructible);
@@ -1038,7 +1038,7 @@ check_variables(void)
 
 	check_types("15 references",
 		    "var<storage> b: i32; var<uniform> u: vec4<f32>; var<workgroup> w: i32; var<private> p = 1;",
-		    "b: ref<storage,i32,read> u: ref<uniform,vec4<f32>,read> w: ref<workgroup,i32,read_write> p: -");
+		    "b: ref<storage,i32,read> u: ref<uniform,vec4<f32>,read> w: ref<workgroup,i32,read_write> p: ref<private,i32,read_write>");
 }
 
 /* Constants, lets and overrides. */
