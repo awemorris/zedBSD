@@ -203,7 +203,7 @@ emit_flow_cases(void)
 
 /*
  * Marks every loop as one that waits for the workgroup, when a case asked for
- * it; the barriers themselves are not translated yet.
+ * it, so that loops without a barrier count their own turns too.
  */
 void
 emit_flow_mark(
