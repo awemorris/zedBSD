@@ -874,7 +874,9 @@ struct paint_picker_row {
 /*
  * The open picker of a select, as the page placed it: its border box, a row's
  * height, the frame's and the scroll thumb's width (0: every row shows), the
- * rows that show, and where they are among all (first, total).
+ * rows that show, and where they are among all: the first of them (first),
+ * how much of it is above the list (offset), how many whole rows fit (shown)
+ * and all of them (total).  With an offset the rows include a part of one more.
  */
 struct paint_picker {
 	layout_unit x;
@@ -892,6 +894,8 @@ struct paint_picker {
 	long count;
 	long first;
 	long total;
+	layout_unit offset;
+	long shown;
 };
 
 /* How one cell of a calendar is drawn. */

@@ -72,8 +72,7 @@ secret from the application: the compositor asks for them in a card of its own
 [recovery code](security.md#the-recovery-code) of an account without a password
 (`auth NAME recovery CODE`). The console `login` and `passwd` ask an account
 without a password for its PIN or recovery code, and `sessiond` takes the code
-from the login and lock screens, which do not ask for it yet; `sudo` does not
-take the code.
+from the login and lock screens; `sudo` does not take the code.
 
 The console login, `su`, `sudo` and SSH are checks of the first row too.
 `sudo` asks `passkey` for the PIN or a security key of the account when it is

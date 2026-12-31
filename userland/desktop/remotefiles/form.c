@@ -1244,7 +1244,7 @@ form_toggle(
 	return pressed;
 }
 
-/* A switch at the right of its label. */
+/* A switch at the right of its label, which goes on over more lines when it is long. */
 static void
 form_switch_row(
 	struct rf_form *form,
@@ -1256,12 +1256,19 @@ form_switch_row(
 	const struct kl_theme *theme;
 	struct kl_rect rect;
 	unsigned flags;
-	int baseline;
+	int label_width;
+	int text_height;
 	int height;
 	int changed;
 
 	theme = layout->style->theme;
+
+	/* The row is as tall as its taller part. */
+	label_width = layout->width - theme->switch_width - FORM_LABEL_GAP;
+	text_height = rf_text_wrapped(layout->style, 0, 0, label_width, label, FORM_TEXT_BODY, 0, theme->text, 0);
 	height = theme->control_height;
+	if (text_height > height)
+		height = text_height;
 
 	/* The label, then the switch at the right edge. */
 	rect.x = layout->x + layout->width - theme->switch_width;
@@ -1269,8 +1276,7 @@ form_switch_row(
 	rect.width = theme->switch_width;
 	rect.height = theme->switch_height;
 	if (layout->drawing) {
-		baseline = kl_text_center(FORM_TEXT_BODY, layout->y, height);
-		(void)kl_text_draw_fit(layout->style->text, layout->style->canvas, layout->x, baseline, label, FORM_TEXT_BODY, 0, layout->width - theme->switch_width - FORM_LABEL_GAP, theme->text);
+		(void)rf_text_wrapped(layout->style, layout->x, layout->y + (height - text_height) / 2, label_width, label, FORM_TEXT_BODY, 0, theme->text, 1);
 
 		/* The switch itself, off while the form is busy. */
 		flags = 0U;

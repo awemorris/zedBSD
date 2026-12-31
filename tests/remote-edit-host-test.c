@@ -26,6 +26,7 @@
  */
 
 #include "userland/desktop/remotefiles/edit.h"
+#include "userland/desktop/remotefiles/names.h"
 #include "userland/desktop/remotefiles/requests.h"
 
 #include <sys/stat.h>
@@ -184,6 +185,7 @@ static void test_broken(void);
 static void test_boot(void);
 static void test_numbers(void);
 static void test_paths(void);
+static void test_longest_record(void);
 static void test_basics(void);
 static void test_sync_failure(int error);
 static void test_two_of_one_path(void);
@@ -229,6 +231,7 @@ main(
 	test_boot();
 	test_numbers();
 	test_paths();
+	test_longest_record();
 	test_basics();
 	test_sync_failure(EIO);
 	test_two_of_one_path();
@@ -1738,6 +1741,76 @@ test_paths(void)
 	left = rf_edits_left(world.edits);
 	CHECK(left != NULL && strcmp(left->path, path) == 0);
 	CHECK(left != NULL && left->next != NULL && strcmp(left->next->path, deep) == 0);
+	world_close(&world);
+}
+
+/*
+ * The record with every field at its longest: a path of RF_PATH_MOST bytes,
+ * each written as "%XX", the largest numbers and the earliest times.  It fits
+ * and is read back as it was.
+ */
+static void
+test_longest_record(void)
+{
+	struct world world;
+	struct rf_edit *edit;
+	struct rf_edit *left;
+	struct rf_version seen;
+	struct timespec early;
+	static char path[RF_PATH_MOST + 1U];
+	static char text[4U * RF_PATH_MOST];
+	size_t index;
+	size_t length;
+	uint64_t number;
+	int descriptor;
+
+	/* Names of RF_NAME_MOST bytes that are all escaped, as many as a path holds. */
+	for (index = 0; index < RF_PATH_MOST; index++)
+		path[index] = index % (RF_NAME_MOST + 1U) == RF_NAME_MOST ? '/' : '\x01';
+	path[RF_PATH_MOST] = '\0';
+	early.tv_sec = -INT64_MAX;
+	early.tv_nsec = 999999999L;
+	memset(&seen, 0, sizeof(seen));
+	seen.known = UINT32_MAX;
+	seen.size = UINT64_C(1) << 40;
+	seen.modified = early;
+	seen.changed = early;
+	seen.change = UINT64_MAX;
+	seen.id = UINT64_MAX;
+
+	/* A file of a high number makes the next number as long as it can be. */
+	world_new(&world, "longest");
+	name_write(world.edit, UINT64_MAX - 2U, "", "kept", 4);
+	world_again(&world, BOOT_ONE);
+	CHECK(rf_edits_make(world.edits, path, &seen, &edit, &descriptor) == 0);
+	close(descriptor);
+	number = edit->number;
+	CHECK(number == UINT64_MAX - 1U);
+	edit->phase = RF_EDIT_CLOSED;
+	edit->truncated = 1;
+	edit->sending = 1;
+	edit->modified = early;
+	edit->changed = early;
+	CHECK(rf_edits_save(world.edits, edit) == 0);
+	length = name_read(world.edit, number, ".edit", text, sizeof(text));
+	CHECK(length > 3U * (RF_PATH_MOST - RF_PATH_MOST / RF_NAME_MOST) && length <= 3U * RF_PATH_MOST + 1024U);
+	printf("longest record: %zu bytes of at most %u\n", length, (unsigned)(3U * RF_PATH_MOST + 1024U));
+
+	/* Read back as it was. */
+	world_again(&world, BOOT_ONE);
+	for (left = rf_edits_left(world.edits); left != NULL && left->number != number; left = left->next)
+		;
+	CHECK(left != NULL);
+	if (left != NULL) {
+		CHECK(strcmp(left->path, path) == 0);
+		CHECK(left->phase == RF_EDIT_CLOSED && left->truncated == 1 && left->sending == 1);
+		CHECK(left->seen.known == seen.known && left->seen.size == seen.size);
+		CHECK(left->seen.change == seen.change && left->seen.id == seen.id);
+		CHECK(left->seen.modified.tv_sec == early.tv_sec && left->seen.modified.tv_nsec == early.tv_nsec);
+		CHECK(left->seen.changed.tv_sec == early.tv_sec && left->seen.changed.tv_nsec == early.tv_nsec);
+		CHECK(left->modified.tv_sec == early.tv_sec && left->modified.tv_nsec == early.tv_nsec);
+		CHECK(left->changed.tv_sec == early.tv_sec && left->changed.tv_nsec == early.tv_nsec);
+	}
 	world_close(&world);
 }
 

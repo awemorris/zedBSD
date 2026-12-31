@@ -104,6 +104,7 @@ passkey_tries_begin(
 
 	/* The last free try starts the wait, taken now too; one that cannot be written starts it at the next try. */
 	if (waits && tries < PASSKEY_TRIES_MAX && counted == PASSKEY_TRIES_MAX) {
+		now = 0U;
 		error = tries_now(&now);
 		if (error == 0)
 			(void)tries_time_write(uid, now);
@@ -279,6 +280,7 @@ tries_wait(
 	int read_error;
 
 	/* The clock the time is kept by. */
+	now = 0U;
 	error = tries_now(&now);
 	if (error != 0)
 		return EPERM;

@@ -7,8 +7,8 @@
 
 /*
  * The WebGL context of a canvas element (WebGLRenderingContext), over the
- * layer of webgl/webgl.h: getContext, the picture the page shows and the
- * closing.
+ * layer of webgl/webgl.h: getContext, the picture the page shows, the picture
+ * a script takes of the canvas and the closing.
  *
  * The context's object has a body that never moves, which keeps its canvas
  * and the picture the page shows of it.  What the layer gave (the context,
@@ -19,6 +19,10 @@
  * that goes closes its records at once.  A context that drew gives the page
  * its picture at the next rendering update, as a shared image the canvas
  * shows without its pixels passing through the processor.
+ *
+ * A script that takes the canvas as a picture (toDataURL, drawImage and the
+ * like) is given the drawing buffer read back into pixels, which the body
+ * keeps until the next such call or the next change of the canvas.
  */
 
 #include "bind/webgl.h"
@@ -76,6 +80,7 @@ static int webgl_object_make(struct vm_realm *realm, struct dom_element *element
 static void webgl_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 #if VM_HEAP_NEW
 static void webgl_finalize_native(struct vm_heap *heap, struct vm_native *native);
+static size_t webgl_external(const struct vm_native *native);
 #else
 static void webgl_finalize(struct vm_heap *heap, struct vm_cell *cell);
 #endif
@@ -87,20 +92,24 @@ static void webgl_report_call(void *owner, const char *function, GLenum error, c
 static const char *webgl_error_name(GLenum error);
 static void webgl_size_apply(struct bind_webgl *webgl, uint32_t width, uint32_t height);
 static void webgl_picture_drop(struct bind_webgl *webgl);
+static void webgl_readback_drop(struct bind_webgl *webgl);
+static void webgl_readback_convert(const unsigned char *rgba, uint32_t width, uint32_t height, int premultiplied, struct img_bitmap *picture);
+static uint32_t webgl_unmultiply(uint32_t colour, uint32_t alpha);
 static void webgl_changed(struct bind_window *window, struct dom_element *element, int resized);
 static int webgl_present(struct webgl_record *record);
 
 #if VM_HEAP_NEW
 /*
  * The shared native body class of a WebGL context: its cell traces its
- * canvas, lets go of the picture and parts the record at its end, and never
- * moves (the layout holds the address of the shown bitmap).
+ * canvas, lets go of the pictures and parts the record at its end, reports the
+ * bytes of the picture read back, and never moves (the layout holds the
+ * address of the shown bitmap).
  */
 static const struct vm_native_class webgl_class = {
 	{ "webgl", webgl_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
 	NULL,
 	webgl_finalize_native,
-	NULL,
+	webgl_external,
 	0U
 };
 #else
@@ -253,6 +262,72 @@ bind_webgl_shown_picture(
 
 	/* Succeeded: the bitmap the page shows. */
 	return &webgl->shown;
+}
+
+/*
+ * Reads the drawing buffer back as it is now and gives it as a picture of the
+ * canvas's size, with straight alpha; NULL for none.
+ */
+const struct img_bitmap *
+bind_webgl_picture(
+	struct vm_realm *realm,
+	struct bind_webgl *webgl)
+{
+	struct webgl_record *record;
+	struct webgl_attributes attributes;
+	unsigned char *rgba;
+	uint32_t width;
+	uint32_t height;
+	size_t bytes;
+	int canvas_width;
+	int canvas_height;
+	int error;
+
+	UNUSED_PARAMETER(realm);
+
+	/* The picture given before goes; a closed context has none. */
+	webgl_readback_drop(webgl);
+	record = webgl->record;
+	if (record == NULL)
+		return NULL;
+
+	/* A canvas resized by its attributes has a buffer of the new size first, as at a draw. */
+	webgl_size_fit(webgl);
+
+	/* The picture at the canvas's size; one of no area, or too large for pixels, is none. */
+	bind_canvas_size(webgl->element, &canvas_width, &canvas_height);
+	error = img_bitmap_create(&webgl->picture, canvas_width, canvas_height);
+	if (error != 0)
+		return NULL;
+
+	/* Room for the drawing buffer's pixels, which may be fewer than the canvas's. */
+	webgl_context_size(record->context, &width, &height);
+	bytes = (size_t)width * (size_t)height * 4U;
+	rgba = malloc(bytes);
+	if (rgba == NULL) {
+		img_bitmap_release(&webgl->picture);
+		return NULL;
+	}
+
+	/* Read back from the GPU; a lost context has nothing. */
+	error = webgl_read_picture(record->context, rgba, bytes);
+	if (error != 0) {
+		free(rgba);
+		img_bitmap_release(&webgl->picture);
+		return NULL;
+	}
+
+	/* As a picture: the top row first, with straight alpha. */
+	webgl_context_attributes(record->context, &attributes);
+	webgl_readback_convert(rgba, width, height, attributes.premultiplied_alpha, &webgl->picture);
+	free(rgba);
+
+	/* The heap counts the pixels until they are dropped. */
+	bytes = (size_t)canvas_width * (size_t)canvas_height * sizeof(*webgl->picture.pixels);
+	bind_external_tell(webgl->heap, &webgl->told, bytes);
+
+	/* Succeeded: the picture. */
+	return &webgl->picture;
 }
 
 /*
@@ -745,6 +820,9 @@ webgl_object_make(
 	webgl->record = NULL;
 	memset(&webgl->shown, 0, sizeof(webgl->shown));
 	webgl->has = 0;
+	webgl->heap = realm->heap;
+	memset(&webgl->picture, 0, sizeof(webgl->picture));
+	webgl->told = 0;
 	webgl->desynchronized = asked->desynchronized;
 	webgl->fail_if_major_performance_caveat = asked->fail_if_major_performance_caveat;
 	webgl->power_preference = asked->power_preference;
@@ -802,6 +880,20 @@ webgl_finalize_native(
 	/* The body's picture and record. */
 	webgl_part((struct bind_webgl *)(void *)native);
 }
+
+/* Tells the bytes a body keeps outside the heap. */
+static size_t
+webgl_external(
+	const struct vm_native *native)
+{
+	const struct bind_webgl *webgl;
+
+	/* The picture read back, as the heap was told. */
+	webgl = (const struct bind_webgl *)(const void *)native;
+
+	/* Succeeded: its bytes. */
+	return webgl->told;
+}
 #else
 /* Lets go of a collected context's body. */
 static void
@@ -816,7 +908,7 @@ webgl_finalize(
 }
 #endif
 
-/* Parts a body from its record, which its thread closes later, and lets its picture go. */
+/* Parts a body from its record, which its thread closes later, and lets its pictures go. */
 static void
 webgl_part(
 	struct bind_webgl *webgl)
@@ -831,8 +923,7 @@ webgl_part(
 		wb_static_mutex_unlock(&webgl_lock);
 	}
 	webgl->record = NULL;
-	img_bitmap_release(&webgl->shown);
-	webgl->has = 0;
+	webgl_picture_drop(webgl);
 }
 
 /* Closes a record that is off the list, on its thread. */
@@ -886,6 +977,7 @@ webgl_close_matching(
 {
 	struct webgl_record **link;
 	struct webgl_record *record;
+	struct bind_webgl *body;
 	int error;
 
 	/* One at a time, each closed with the lock let go. */
@@ -900,15 +992,21 @@ webgl_close_matching(
 				break;
 		}
 		record = *link;
+		body = NULL;
 		if (record != NULL) {
 			*link = record->next;
-			if (record->body != NULL)
-				record->body->record = NULL;
+			body = record->body;
+			if (body != NULL)
+				body->record = NULL;
 		}
 		wb_static_mutex_unlock(&webgl_lock);
 
 		if (record == NULL)
 			return;
+
+		/* A context that ends keeps no picture read back. */
+		if (body != NULL)
+			webgl_readback_drop(body);
 		webgl_record_close(record);
 	}
 }
@@ -986,7 +1084,7 @@ webgl_size_apply(
 	}
 }
 
-/* Lets the shown picture go, which leaves the canvas transparent. */
+/* Lets the pictures go, which leaves the canvas transparent. */
 static void
 webgl_picture_drop(
 	struct bind_webgl *webgl)
@@ -994,6 +1092,90 @@ webgl_picture_drop(
 	/* The record is kept, cleared, for the layout that holds its address. */
 	img_bitmap_release(&webgl->shown);
 	webgl->has = 0;
+
+	/* What a script read back is of the drawing before. */
+	webgl_readback_drop(webgl);
+}
+
+/* Lets the picture read back go; a drawing that holds its pixels keeps them. */
+static void
+webgl_readback_drop(
+	struct bind_webgl *webgl)
+{
+	/* The heap counts them no more. */
+	bind_external_tell(webgl->heap, &webgl->told, 0U);
+	img_bitmap_release(&webgl->picture);
+}
+
+/*
+ * Writes the drawing buffer's pixels, whose rows run bottom to top, into a
+ * picture whose rows run top to bottom, stretched to its size, with straight
+ * alpha.
+ */
+static void
+webgl_readback_convert(
+	const unsigned char *rgba,
+	uint32_t width,
+	uint32_t height,
+	int premultiplied,
+	struct img_bitmap *picture)
+{
+	const unsigned char *line;
+	const unsigned char *texel;
+	uint32_t *row;
+	uint32_t source_x;
+	uint32_t source_y;
+	uint32_t red;
+	uint32_t green;
+	uint32_t blue;
+	uint32_t alpha;
+	int x;
+	int y;
+
+	/* Every pixel of the picture, from the nearest one of the buffer. */
+	for (y = 0; y < picture->height; y++) {
+		/* The buffer's row for this row of the picture, counted from the top. */
+		source_y = (uint32_t)((uint64_t)y * height / (uint64_t)picture->height);
+		line = rgba + (size_t)(height - 1U - source_y) * (size_t)width * 4U;
+		row = picture->pixels + (size_t)y * (size_t)picture->width;
+
+		/* Each pixel of the row, its colours divided by alpha when the buffer holds them multiplied. */
+		for (x = 0; x < picture->width; x++) {
+			source_x = (uint32_t)((uint64_t)x * width / (uint64_t)picture->width);
+			texel = line + (size_t)source_x * 4U;
+			red = texel[0];
+			green = texel[1];
+			blue = texel[2];
+			alpha = texel[3];
+			if (premultiplied) {
+				red = webgl_unmultiply(red, alpha);
+				green = webgl_unmultiply(green, alpha);
+				blue = webgl_unmultiply(blue, alpha);
+			}
+			row[x] = (alpha << 24) | (red << 16) | (green << 8) | blue;
+		}
+	}
+}
+
+/* A colour multiplied by alpha, as the straight colour (0 where alpha is 0, at most 255). */
+static uint32_t
+webgl_unmultiply(
+	uint32_t colour,
+	uint32_t alpha)
+{
+	uint32_t straight;
+
+	/* Nothing is seen through no alpha. */
+	if (alpha == 0U)
+		return 0U;
+
+	/* Divided, to the nearest; a colour above its alpha is full. */
+	straight = (colour * 255U + alpha / 2U) / alpha;
+	if (straight > 255U)
+		straight = 255U;
+
+	/* Succeeded: the straight colour. */
+	return straight;
 }
 
 /* Tells the page a canvas's picture changed. */
@@ -1024,6 +1206,9 @@ webgl_present(
 	/* A canvas resized by its attributes is transparent until drawn again. */
 	webgl = record->body;
 	webgl_size_fit(webgl);
+
+	/* What a script read back does not outlast the turn that drew. */
+	webgl_readback_drop(webgl);
 
 	/* The picture drawn since the last one. */
 	error = webgl_context_present(record->context, &image);

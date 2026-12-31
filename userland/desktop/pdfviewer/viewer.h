@@ -252,6 +252,9 @@ struct pv_document {
  * sidebar's view of its column of thumbnails, in pixels, and
  * thumbnail_followed the page it last scrolled into view; a press in the
  * sidebar (thumbnail_pressed) chooses a page unless it drags the column.
+ * sidebar_pull is how far a finger has pulled the column shown past an end
+ * (below 0 past its top, above 0 past its bottom; touch-sidebar.c), added to
+ * its scroll where it is drawn and where a click is told apart.
  *
  * asking_password says the password card is shown for password_path, an
  * encrypted document the empty password did not open; password holds what
@@ -397,6 +400,7 @@ struct pv_app {
 	char ask_body[512];
 	int contents;			/* the sidebar shows the table of contents */
 	double contents_scroll;
+	double sidebar_pull;
 	int sidebar_asked;		/* the document opened the sidebar, not the user */
 
 	/*
@@ -481,6 +485,8 @@ void pv_app_chosen(struct pv_app *app, const char *path);
 int pv_app_sidebar_width(const struct pv_app *app);
 void pv_app_ask_context(struct pv_app *app, int x, int y);
 void pv_app_clamp(struct pv_app *app);
+double *pv_sidebar_scroll(struct pv_app *app);
+double pv_sidebar_largest(const struct pv_app *app);
 void pv_app_zoom_to(struct pv_app *app, double scale);
 double pv_app_page_left(const struct pv_app *app, size_t index);
 void pv_app_place_at(const struct pv_app *app, double x, double y, struct pv_place *place);
@@ -599,6 +605,7 @@ void pv_contents_end(struct pv_app *app);
 int pv_contents_switch_height(const struct pv_app *app);
 int pv_contents_height(const struct pv_app *app);
 void pv_contents_clamp(struct pv_app *app);
+double pv_contents_largest(const struct pv_app *app);
 int pv_contents_row_at(const struct pv_app *app, int y, size_t *row, int *arrow, int x);
 void pv_contents_choose(struct pv_app *app, size_t row, int arrow);
 size_t pv_contents_current(const struct pv_app *app);

@@ -57,6 +57,7 @@ static unsigned test_write_short;
 
 static void check(int condition, const char *what, ...) __attribute__((format(printf, 2, 3)));
 static void test_secure_pin(void);
+static void test_recovery(void);
 
 ssize_t __real_write(int descriptor, const void *bytes, size_t size);
 
@@ -590,7 +591,10 @@ test_secure_pin(
 		{ "STYLES password secure-pin fido2\n",
 		  KL_BACKEND_STYLE_PASSWORD | KL_BACKEND_STYLE_PIN | KL_BACKEND_STYLE_SECURE_PIN | KL_BACKEND_STYLE_KEY },
 		{ "STYLES secure-pin\n", KL_BACKEND_STYLE_PIN | KL_BACKEND_STYLE_SECURE_PIN },
-		{ "STYLES password pin\n", KL_BACKEND_STYLE_PASSWORD | KL_BACKEND_STYLE_PIN }
+		{ "STYLES password pin\n", KL_BACKEND_STYLE_PASSWORD | KL_BACKEND_STYLE_PIN },
+		{ "STYLES recovery secure-pin fido2\n",
+		  KL_BACKEND_STYLE_RECOVERY | KL_BACKEND_STYLE_PIN | KL_BACKEND_STYLE_SECURE_PIN | KL_BACKEND_STYLE_KEY },
+		{ "STYLES recovery\n", KL_BACKEND_STYLE_RECOVERY }
 	};
 	unsigned got;
 	unsigned pin;
@@ -621,6 +625,32 @@ test_secure_pin(
 	}
 }
 
+/* The recovery code of an account without a password goes to sessiond by its word, at an unlock and at a login. */
+static void
+test_recovery(
+	void)
+{
+	const char *sent;
+	int status;
+
+	/* The lock screen's unlock, the code as it was typed. */
+	fresh();
+	status = kl_backend_session_unlock(&test_backend, KL_BACKEND_STYLE_RECOVERY, "abcd-1234 efgh");
+	sent = peer_read();
+	check(status == 0 && strcmp(sent, "UNLOCK recovery\nabcd-1234 efgh\n") == 0, "unlock recovery: %d '%s'", status, sent);
+	check(!backend_holds("abcd-1234 efgh"), "the code stayed");
+
+	/* The login screen's login. */
+	fresh();
+	test_backend.options.greeter_descriptor = test_backend.options.session_descriptor;
+	test_backend.options.session_descriptor = -1;
+	status = kl_backend_session_authenticate(&test_backend, "alice", KL_BACKEND_STYLE_RECOVERY, "ABCD-1234");
+	sent = peer_read();
+	check(status == 0 && strcmp(sent, "AUTH alice recovery\nABCD-1234\n") == 0, "login recovery: %d '%s'", status, sent);
+	close(test_backend.options.greeter_descriptor);
+	test_backend.options.greeter_descriptor = -1;
+}
+
 int
 main(
 	void)
@@ -629,6 +659,7 @@ main(
 	test_answers_read();
 	test_flow();
 	test_secure_pin();
+	test_recovery();
 	printf("keiland-backend-change-host-test: %u checks, %u failed\n", test_passed + test_failed, test_failed);
 	return test_failed != 0;
 }

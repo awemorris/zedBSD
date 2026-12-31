@@ -110,9 +110,16 @@ static const char *const seeds[] = {
 	"fn w(p: ptr<function, i32>, a: texture_2d<f32>, b: sampler) { *p += x; let q = &*p; _ = textureSampleLevel(a, b, vec2f(), 0.0); }\n"
 	"@fragment fn f() { var y: i32; var v: vec3f; w(&y, t, s); y++; v.x = v.y; _ = v.xy; }\n",
 	"var<private> g: bool; var<workgroup> w: i32;\n"
-	"fn a(p: ptr<function, bool>, c: bool) -> bool { *p = c && g; return *p && workgroupUniformLoad(&w) > 0; }\n"
+	"fn a(p: ptr<function, bool>, c: bool) -> bool { *p = c && g; return *p; }\n"
 	"fn b() -> bool { var v: bool; let q = &v; _ = g && a(q, true); workgroupBarrier(); return v; }\n"
-	"@compute @workgroup_size(1) fn e(@builtin(local_invocation_index) i: u32) { _ = b() || i > 0u; _ = workgroupUniformLoad(&w); }\n"
+	"@compute @workgroup_size(1) fn e(@builtin(local_invocation_index) i: u32) { _ = b() || i > 0u; _ = workgroupUniformLoad(&w); }\n",
+	"var<private> g: bool; var<workgroup> w: i32; @group(0) @binding(0) var<uniform> u: i32;\n"
+	"fn f(p: ptr<function, i32>) { *p += 1; }\n"
+	"@compute @workgroup_size(1) fn e() { var x = 0; var y = 0;\n"
+	"for (var i = 0; i < u; i++) { workgroupBarrier(); f(&x); switch u { case 1: { x = 2; break; } default: { y = x; } }\n"
+	"if u > 1 { continue; } else if x > 2 { } else { y++; } }\n"
+	"loop { y++; if y > u { break; } continuing { @diagnostic(off, derivative_uniformity) { f(&x); } break if y > 10; } }\n"
+	"while x < u { x++; } if g { _ = x; return; } _ = y; }\n"
 };
 
 int
@@ -134,6 +141,7 @@ main(
 	validate_entry_cases();
 	validate_alias_cases();
 	validate_uniform_cases();
+	validate_uniform_flow_cases();
 	check_control();
 	check_mutations(MUTATIONS * times);
 

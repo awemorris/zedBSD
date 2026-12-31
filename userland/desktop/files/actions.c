@@ -1437,6 +1437,10 @@ actions_record_folders(
 	for (index = 0U; index < task->step_count && folder_count < FM_UNDO_FOLDERS_MAX; index++) {
 		if (task->steps[index].kind != FM_STEP_MKDIR || task->steps[index].done == 0)
 			continue;
+
+		/* A folder made under a temporary name went to another name in a swap. */
+		if (task->steps[index].staged != 0)
+			continue;
 		if (task->steps[index].target == NULL)
 			continue;
 		if (all_failed == 0) {

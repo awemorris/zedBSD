@@ -73,4 +73,22 @@ void rf_folders_fresh(struct rf_folders *folders, uint64_t number, rf_look_done 
 int rf_folders_hold(struct rf_folders *folders, uint64_t number, const struct rf_version *version, char **path);
 void rf_folders_let(struct rf_folders *folders, uint64_t number);
 
+/*
+ * What is not sent yet holds the node: a name that tells another version does
+ * not renew it, and while the server cannot be asked the node and the folders
+ * above it are still answered.  0, ESTALE, or EIO on no memory.  Each pin is
+ * given back with rf_folders_unpin.
+ */
+int rf_folders_pin(struct rf_folders *folders, uint64_t number);
+void rf_folders_unpin(struct rf_folders *folders, uint64_t number);
+/*
+ * Our own writing made the server's file info; these times are shown for it as
+ * long as the server tells that version.
+ */
+void rf_folders_wrote(struct rf_folders *folders, uint64_t number, const struct rf_info *info, const struct timespec *modified, const struct timespec *changed);
+/* Puts the times kept by rf_folders_wrote into info, when it is of that version. */
+void rf_folders_show_times(struct rf_folders *folders, uint64_t number, struct rf_info *info);
+/* What is known of a node without asking the server: 0, or ESTALE. */
+int rf_folders_kept(struct rf_folders *folders, uint64_t number, struct rf_info *info);
+
 #endif

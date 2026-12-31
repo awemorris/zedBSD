@@ -391,6 +391,28 @@ Positions are logical pixels unless a program says how much of its positions
 one logical pixel is (`kl_scroller_set_scale`, `kl_scroll_set_scale`,
 `KL_VERSION` 140): every speed and distance above is then measured with it.
 
+### Text under a finger
+
+A view of editable text (`kl_ui_text_region` with its `kl_text_touch`, which
+Text Editor's body uses) and the fields and text areas of `kl_ui` follow the
+same rules. A selection's handles are records of the frame (`UI_KIND_HANDLE`)
+in both, so a finger finds them the same way. A mouse and a touch pad are not
+changed by any of this.
+
+| # | What the finger does | What happens |
+| --- | --- | --- |
+| 1 | Drags over the text | The content follows it and flies on after the lift, stretching past an end and returning. The caret, the selection, its handles and the bar stay (they move with the text) |
+| 2 | Touches content that is flying | Only stops it, whether it lifts or stays 500 ms; a drag then scrolls. Every long press of `kl_ui` does the same |
+| 3 | Is held 500 ms on text | The word is selected, with a handle at each end and the bar |
+| 4 | Goes on to drag after that | The selection's end follows as if its handle were held; the lift shows the handles and the bar. Fields do the same |
+| 5 | Drags a handle | That end moves; near the top or bottom edge the content scrolls by itself |
+| 6 | Touches around a handle | A knob that shows is held from within 22 units of its centre (at the window's scale), within the area where handles show (the text and a knob's width beside and below it); of two knobs, the nearer; a hidden knob is not held |
+| 7 | Taps or holds a handle | Nothing |
+| 8 | Taps inside the selection | The bar is hidden or shown. A tap outside puts the caret, a double tap selects a word |
+
+A long press on empty space keeps its meaning (the context menu in Text
+Editor, the bar with Paste in a field), and a drag after it scrolls.
+
 ### The text of a field
 
 A `KL_WINDOW_CONTROL_TEXT` or `KL_WINDOW_CONTROL_DONE` input holds at most
@@ -2166,7 +2188,7 @@ field.
 
 Mail (`folders`, `messages`), Calendar (`calendars`, right-hand `panel`), Music
 (`albums`), Photos (`lists`), Phone (`contacts`), Calculator (right-hand
-`history`), and Files (`places`, pointer
+`history`), Remote Files (`servers`), and Files (`places`, pointer
 and touch only) let the user resize their side panes by dragging the gaps
 between cards, double-clicking or double-tapping a gap to return to the
 default, or moving a focused gap with the keyboard.
@@ -2797,12 +2819,37 @@ by that thread too.
 ## What a drop does in Files
 
 A drop without a key held moves the items within a file system and copies them
-to another one. The window decides as far as the names of the mounts tell
-(`fm_mounts_same`): different mounts, one of them a server's, make a copy.
-Where they do not tell, or one mount holds both paths, the drop asks for
-`FM_TASK_DROP`: a move whose plan first compares the file system of the first
-item with that of the folder, through a link too, and turns into a copy when
-they differ. The log and the Undo history name what the operation became.
+to another one. A move chosen from the drop's menu ("Move Here") always moves,
+across file systems by a copy and then the removal of what was copied. With
+nothing chosen the drop is `FM_TASK_DROP`. The window decides as far as the
+names of the mounts tell (`fm_mounts_same`, asked of the first item): different
+mounts, one of them a server's, make a copy. Otherwise the task's plan first
+compares the file system of every item with that of the folder it goes into,
+through a link too, and turns into a copy of all of them when any differs, or
+cannot be looked at for another reason than being gone. The log and the Undo
+history name what the operation became.
+
+Replacing an item for good (a disk with no Trash, confirmed by the user), for a
+drop as for a paste or "Move To", keeps the new content at the source or at the
+name at every step (`task.c`):
+
+1. The new item is copied to a hidden name beside the old one, each file synced.
+2. The folders of the copy, and the folder holding it, are synced.
+3. The old item is renamed to a second hidden name.
+4. The copy is renamed to the item's name; on a failure or a cancel before this,
+   the old item is put back.
+5. The folder is synced.
+6. The old item is deleted.
+7. A move only: the source, unchanged since its copy began, is removed.
+
+A cancel once the new item has the name (from step 5 on) still finishes step 6,
+so no old item stays under a hidden name; it removes no source. The thread of
+the operation does this, and the window does not wait for it.
+
+A step that fails stops the ones after it. A move within one file system needs
+no copy: the source is renamed to the name at step 4 and is never under a hidden
+name. A copy that never takes the name is removed, only what the task itself
+made, so what another program put into its folder stays.
 
 ## Files and cloud storage badges
 

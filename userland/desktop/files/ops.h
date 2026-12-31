@@ -44,7 +44,7 @@ enum fm_task_kind {
 	FM_TASK_DELETE,
 	FM_TASK_DUPLICATE,
 	FM_TASK_LINK,
-	FM_TASK_DROP		/* asked of fm_task_new alone: a move that becomes a copy when its first source is on another file system */
+	FM_TASK_DROP		/* asked of fm_task_new alone: a move that becomes a copy when any of its sources is on another file system */
 };
 
 /*
@@ -124,6 +124,9 @@ struct fm_step {
 	int done;
 	int guarded;
 
+	/* Whether this copying step writes under a temporary name that a swap renames: it is on the disk before the swap, and undo cannot name where it went. */
+	int staged;
+
 	/* The link a moved symbolic link's copy was read from (its source is the link's text). */
 	char *link_source;
 
@@ -148,6 +151,9 @@ struct fm_walk {
 	/* Not a folder to walk: the removals of a moved folder, planned once its copy is, of the steps from first on. */
 	int removal;
 	size_t first;
+
+	/* Whether those removals follow a swap: they are guarded, and the folders were synced before it. */
+	int swapped;
 
 	/* Set when a child inside this folder failed during planning so post-order rmdir is skipped. */
 	int had_error;
@@ -272,6 +278,9 @@ struct fm_task {
 	char *replace_staging;
 	char *replace_backup;
 
+	/* The first step of the staged copy (the step count when nothing was copied). */
+	size_t replace_first;
+
 	/*
 	 * The folder each source goes into when it is not the destination
 	 * (NULL for the destination), in the sources' order: the contents of a
@@ -309,6 +318,9 @@ struct fm_task {
 	struct fm_work *work;
 	struct fm_task_progress progress;
 	int stop;
+
+	/* Cancelled after a permanent replacement's new item took its name: only the old item is still deleted. */
+	int clearing;
 
 	/* For a copy that ended, which results have no trash to undo into (NULL until then). */
 	unsigned char *trashless;
@@ -407,7 +419,7 @@ int fm_task_begin(struct fm_task *task, struct fm_work_pool *pool);
 int fm_task_go_on(struct fm_task *task, uint64_t budget_ms);
 /* Stops a task: at once without a job, else when the call it is in returns. */
 void fm_task_stop(struct fm_task *task);
-/* Waits, without a limit, until the task's job has ended.  Without a job it returns at once. */
+/* Waits, without a limit, until the task's job has ended.  Without a job only a cancelled task's deletion of an old item is done here. */
 void fm_task_wait(struct fm_task *task);
 /* Copies how far a task is. */
 void fm_task_told(const struct fm_task *task, struct fm_task_progress *progress);

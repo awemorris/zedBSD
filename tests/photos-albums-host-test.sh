@@ -52,7 +52,7 @@ compile() {
 		OBJECTS="$OBJECTS $obj"
 	done
 }
-compile app "$STRICT" tests/photos-albums-host-test.c $P/view.c $P/pick.c $P/zoom.c $P/library.c $P/snapshot.c $P/exif.c \
+compile app "$STRICT" tests/photos-albums-host-test.c $P/view.c $P/pick.c $P/zoom.c $P/pan.c $P/library.c $P/snapshot.c $P/exif.c \
 	$U/panes/panes.c $U/panes/panes-keep.c $U/drop-path/drop-path.c
 compile ui "$UI_FLAGS" \
 	$K/canvas.c $K/text.c $K/icons.c $K/icons-line.c $K/theme.c $K/input.c $K/scroll.c $K/scroll-bar.c \

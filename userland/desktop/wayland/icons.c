@@ -772,7 +772,8 @@ static const struct icon_app_id icon_app_ids[] = {
 	{ "photos", GLASS_ICON_APP_PHOTOS },
 	{ "installer", GLASS_ICON_APP_INSTALLER },
 	{ "rdp", GLASS_ICON_APP_REMOTE },
-	{ "calculator", GLASS_ICON_APP_CALCULATOR }
+	{ "calculator", GLASS_ICON_APP_CALCULATOR },
+	{ "remotefiles", GLASS_ICON_APP_FILES }
 };
 
 static float icon_distance(const struct icon_part *part, float x, float y);

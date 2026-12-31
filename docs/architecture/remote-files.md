@@ -1,6 +1,6 @@
 # Remote Files
 
-Status: SFTP and SMB servers are shown read-only; writing and the window are to come
+Status: SFTP and SMB servers are shown read-only, in a window and from a terminal; writing is to come
 
 This document describes how Remote Files shows a place on a server (SFTP, SMB
 and later others) as a folder of the home, and where each part of that work
@@ -430,20 +430,23 @@ the mount an earlier daemon left.  The source of the mount is
 `<scheme>:<host>`, cut to the 31 bytes the mount table holds.
 
 Two threads take the kernel's requests (lookup, getattr, opendir, open, fetch,
-release) and never wait for the server: what is known is answered at once, the
+release, and modify and sync on a mount that writes) and never wait for the
+server: what is known is answered at once, the
 rest later from a worker.  Files are read as "Reading" says; an open one's
 attributes stay those of its open.  The space of the server is asked at the
 mount and, at most once a minute, when a request comes, if the server tells it.
-The kernel's node 1 is the top of the folders.  The mount is read-only, so the
-kernel refuses changes with `EROFS`.  The permissions of the server that anybody
+The kernel's node 1 is the top of the folders.  The mount is read-only unless
+the one who mounts gives a directory for what is not sent (`edits`, see
+"Writing"); the children give none yet, so the kernel refuses changes with
+`EROFS`.  The permissions of the server that anybody
 has are the user's: a mode is `(m | m >> 3 | m >> 6) & 7` as the owner's bits and
 the rest as told; without a mode, 0644 for a file and 0755 for a directory.
 A time the server did not tell is the modification time's.
 
 Closing goes in this order, so that every request is answered before the
-channel is closed: the receiving threads, the waiting requests of the folders
-and the open files (`ECANCELED`), the server, the workers, the open files, the
-folders, the copies, the session.  A mount taken away by
+channel is closed: the receiving threads, the waiting requests of the folders,
+the open files and the changes (`ECANCELED`), the server, the workers, the open
+files, the changes, their records, the folders, the copies, the session.  A mount taken away by
 `umount` is reported once to its owner.  A user may have 12 userfs mounts.
 
 ## The node tree
@@ -533,6 +536,8 @@ cache knows nothing of the mount or the network.
   made: a server's time has a grain, so a later change in the same grain would
   not show.  Without a modification time a copy is not used again.
 - A path in use gets a second copy; the one given back last stays.
+- A file that is changed moves out of the copies into the changes' directory
+  (see "Writing"), and back when the server has it.
 - A copy of 16 MiB or more is flushed to the disk with its record.  A smaller
   one is not, so after a restart of the machine it is deleted, as its bytes may
   be lost.
@@ -590,6 +595,67 @@ with `userfs_fill`.
 
 `tests/remote-read-host-test.sh` checks it, and times a long file over a slow
 server with and without the read-ahead.
+
+## Writing
+
+A mount that is given a directory for what is not sent takes changes of files
+that are there (`content.c`, `change*.c`, `edit.c`).  Making, removing and
+renaming are not done yet (`EOPNOTSUPP`).  No child gives that directory yet,
+so every mount is read-only.
+
+A change keeps the whole file on the disk until the server has it:
+
+1. **MODIFY**: every unit of the open file is already there.  The units of the
+   bytes are hashed in memory (64 KiB each, at most 10 seconds; an unknown one
+   is sent), the record is written and flushed, the copy's file moves into the
+   changes' directory, and only then is the request answered.  Any failure
+   answers `ENOSPC` or `EIO` and changes nothing.  A server that only reads
+   refuses with `EROFS`.  A truncating open begins an empty change and does not
+   touch the server; if its answer is not taken (`UNUSED`), the change goes.
+2. **While a change is there**, the file is served from it: an open asks the
+   server nothing, so it works while the connection is lost, and the name shows
+   the change's size and times.
+3. **Release**: the bytes are flushed, the record says `CLOSED`, and one of two
+   sender threads sends the file.  It writes into the server's file only while
+   that file is the version the change began from, and only the units whose
+   hash differs, then the size and the flush, closes, sets the time, and takes
+   the version.  A version that is not the change's own blocks the change; so
+   do errors that would not go away (`EACCES`, `ENOSPC`, `ENOENT`, ...).  A
+   lost connection is tried again, after 1 second and then less often, at most
+   every 30 seconds.  A blocked change is tried again once when it is synced or
+   changed and released again.
+4. **fsync** flushes the bytes, sends the file once and asks the server to
+   flush, then answers.  After 45 seconds it answers 0 when the sending went on
+   in the last 15 seconds (the bytes are durable here and are still sent), else
+   `ETIMEDOUT`; while the server is away, `ENETUNREACH`; a refusal, its errno.
+5. **A file that stays open and grows** is sent every 10 seconds: only the
+   whole 64 KiB units past what the server has.
+6. **When the server has it**, the record says `SENT`, the file moves back to
+   the copies, and the name keeps the times the programs saw for as long as the
+   server's version stays the same.
+
+The record of a change (`<number>.edit` beside its bytes `<number>`) is text
+with a checksum, written as a new file and renamed into place.  Its bytes are
+never deleted before the server has them or nobody wants them.  What a daemon
+leaves when it ends is kept; the next one counts it and does not send it yet.
+A record that cannot be read is counted and left.
+
+What a change cannot keep from happening, as SFTP and SMB have no locks over
+it:
+
+- A write into the server's file that stops in the middle (the connection
+  lost, the daemon ending, the power lost, no room) leaves the server's file
+  partly old and partly new; the whole new bytes stay on this machine.
+- Another writer between the look at the version and the close may be mixed
+  with the change; it is noticed only when the size differs.
+- A change of the same size in the same second (the grain of SFTP's times) is
+  not seen, and the changed units overwrite it.
+- A server without a flush (`RF_CAN_FLUSH`) may lose what an fsync answered 0
+  for, when it loses its power.
+
+`tests/remote-write-host-test.sh` checks it with a fake server and kernel;
+`tests/remote-change-host-test.sh` and `tests/remote-edit-host-test.sh` check
+the sending and the records.
 
 ## The list of servers
 
@@ -704,7 +770,13 @@ child is wiped before it is freed.
   is told as a change of the store of the account `test`.
 - A question nobody answers is only told by a notification, once per
   registration until it connects or is asked to connect again; so is a failure,
-  in the words of its error (`words.c`).
+  in the words of its error (`words.c`).  A connection the user gave up
+  (`canceled`) is not told.
+- A notification's words are in the language the screen shows, read when it is
+  made (`ui.language`, the catalog `remotefiles`), and the app is named by it;
+  the two notices about folders, which hold paths, are in English.  A click on
+  a notification starts `/usr/bin/remotefiles`, which shows the server that
+  asks or failed (a second start hands over to the window that runs).
 - Folders that could not be cleared, and folders of removed servers that are
   kept for their changes, are told by notifications; the second also in
   `kept` of `LIST`.
@@ -714,10 +786,41 @@ buffer go, on both sides of the socket, and `ol_json_parse` wipes its own copy
 of the text, so a password that passed through them does not stay on the heap.
 A client wipes what it built itself.
 
+## The window
+
+`remotefiles` without arguments opens the window (`window.c`; App Home's
+`Remote Files`), and a second start only brings it to the front.  It is a
+client of the parent like the command: it asks by `client.c`, never touches
+the network, the secret store or a path under a mount (a server that does not
+answer must not stop it), and leaves the connections as they are when it
+closes.
+
+- Two panels apart, the list of servers (`view-list.c`) and the one chosen
+  (`view-detail.c`, or the form of `form.c`); under 680 units wide one panel
+  at a time.  The width of the list is the user's (`remotefiles.pane.servers`,
+  "Panes whose widths the user chooses" in [keiland.md](keiland.md)).
+- What a frame chooses is returned as a wish, carried out by `act.c`.  When the
+  daemon did not start, the list and the detail say so, and the client looks
+  again by itself.
+- A question of a server is a card in its detail, a question of a test a card
+  in the form (`ask.c`); the window is never covered by one.  A password typed
+  is wiped once it was sent.
+- The form's `Connect` tests the server, leaves an old connection, saves and
+  connects (`apply.c`); a password typed once answers the test and the
+  connection, and only for the host and registration it was typed for.  An SMB
+  form without a shared folder shows the ones the test listed.
+- The words are translated (`userland/desktop/locale/*/remotefiles.tr`; the
+  reasons of `words.c` come from `remotefiles.keys`).  The command speaks
+  English.
+
+`tests/remotefiles-view-host-test.sh`, `-detail-`, `-form-`, `-apply-` and
+`-window-` check the window with a fake client, and
+`tests/remotefiles-pictures-host-test.sh` draws it in each language.
+
 ## The command
 
 `remotefiles` (`command.c`, over the client's side of the protocol in
-`client.c`) does from a terminal what the app does:
+`client.c`) does from a terminal what the window does:
 
 ```
 remotefiles add URL [--name NAME] [--key FILE] [--no-login] [--no-remember] [--no-connect] [--password-fd N]
