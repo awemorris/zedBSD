@@ -15,8 +15,15 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include "include/kern/os-name.h"
+#include "readline/history.h"
+#include "readline/readline.h"
+
+/* What the console asks for a command with. */
+#define CONSOLE_PROMPT "service> "
 
 enum console_line_result {
 	CONSOLE_LINE_READY,
@@ -27,6 +34,8 @@ enum console_line_result {
 };
 
 static int console_context_valid(const struct service_command_context *context, FILE *input);
+static int console_is_terminal(const struct service_command_context *context, FILE *input);
+static enum console_line_result read_terminal_line(char *line, size_t capacity);
 static enum console_line_result read_console_line(FILE *input, char *line, size_t capacity);
 static int tokenize(char *line, char **arguments, size_t capacity);
 
@@ -78,6 +87,7 @@ service_console_run(
 {
 	enum console_line_result line_result;
 	int argument_count;
+	int terminal;
 	char line[SERVICE_CONSOLE_LINE_CAPACITY];
 	char *arguments[SERVICE_CONSOLE_ARGUMENT_MAX];
 
@@ -105,15 +115,23 @@ service_console_run(
 		/* Reports operation failure. */
 		return 1;
 
-	/* Continue until the operation reaches a terminal state. */
-	for (;;) {
-		/* Handles a failed fprintf operation. */
-		if (fprintf(context->output, "service> ") < 0 ||
-		    fflush(context->output) != 0)
+	/* A person at a terminal edits the line; a pipe or a file is read as it is. */
+	terminal = console_is_terminal(context, input);
 
-			/* Reports operation failure. */
+	/* Runs one command after another until the input ends or a command leaves. */
+	for (;;) {
+		/* The line editor writes the prompt itself, past stdio, so the last command's output goes first. */
+		if (!terminal && fprintf(context->output, CONSOLE_PROMPT) < 0)
 			return 1;
-		line_result = read_console_line(input, line, sizeof(line));
+		if (fflush(context->output) != 0)
+			return 1;
+
+		/* Reads the next command line. */
+		if (terminal) {
+			line_result = read_terminal_line(line, sizeof(line));
+		} else {
+			line_result = read_console_line(input, line, sizeof(line));
+		}
 
 		/* Handles the line result condition. */
 		if (line_result == CONSOLE_LINE_EOF)
@@ -144,7 +162,7 @@ service_console_run(
 		if (line_result == CONSOLE_LINE_INVALID) {
 			/* Handles an operation failure. */
 			if (fprintf(context->error,
-				    "service: invalid input character\n") < 0)
+				    "service: a command has printable ASCII characters only\n") < 0)
 
 				/* Reports operation failure. */
 				return 1;
@@ -224,7 +242,74 @@ console_context_valid(
 	       context->error != NULL;
 }
 
-/* Supports the read console line operation. */
+/* Tells whether a person types the commands on the terminal the line editor uses. */
+static int
+console_is_terminal(
+	const struct service_command_context *context,
+	FILE *input)
+{
+	int terminal;
+
+	/* The editor reads and writes the standard descriptors only. */
+	if (input != stdin || context->output != stdout)
+		return 0;
+
+	/* The commands are typed, and the line being edited is seen. */
+	terminal = isatty(STDIN_FILENO);
+	if (terminal)
+		terminal = isatty(STDOUT_FILENO);
+
+	/* Reports whether both ends are a terminal. */
+	return terminal;
+}
+
+/* Reads one line with the line editor, and keeps it in the history. */
+static enum console_line_result
+read_terminal_line(
+	char *line,
+	size_t capacity)
+{
+	enum console_line_result result;
+	char *typed;
+	size_t length;
+	size_t index;
+
+	/* Reads the line.  At its end (Ctrl-D) the shell's prompt starts on a new line. */
+	errno = 0;
+	typed = readline(CONSOLE_PROMPT);
+	if (typed == NULL) {
+		if (errno != 0)
+			return CONSOLE_LINE_ERROR;
+		(void)putchar('\n');
+		return CONSOLE_LINE_EOF;
+	}
+
+	/* A line that is not empty can be called back with the arrows. */
+	length = strlen(typed);
+	if (length != 0)
+		add_history(typed);
+
+	/* Refuses a character that no command has. */
+	result = CONSOLE_LINE_READY;
+	for (index = 0; index < length; index++) {
+		if (typed[index] != ' ' && typed[index] != '\t' &&
+		    (typed[index] < 0x21 || typed[index] > 0x7e))
+			result = CONSOLE_LINE_INVALID;
+	}
+
+	/* Gives the caller the line in its own buffer, when it has the room. */
+	if (length < capacity) {
+		memcpy(line, typed, length + 1U);
+	} else {
+		result = CONSOLE_LINE_TOO_LONG;
+	}
+
+	/* Reports whether the caller has a line to run. */
+	free(typed);
+	return result;
+}
+
+/* Reads one line of a pipe or a file. */
 static enum console_line_result
 read_console_line(
 	FILE *input,

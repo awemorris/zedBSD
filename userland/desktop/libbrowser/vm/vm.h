@@ -1877,6 +1877,9 @@ void vm_realm_follow(struct vm_realm *realm);
 int vm_enqueue_job(struct vm_realm *realm, vm_value callback, vm_value argument);
 vm_value vm_task_state(const struct vm_heap *heap);
 void vm_set_task_state(struct vm_heap *heap, vm_value state);
+/* The embedder's table of the agent's private names (VM_VALUE_UNDEFINED before one is put), which the heap keeps. */
+vm_value vm_private_names(const struct vm_heap *heap);
+void vm_set_private_names(struct vm_heap *heap, vm_value names);
 int vm_run_jobs(struct vm_realm *realm, vm_job_report report, vm_job_failure failure, void *context);
 size_t vm_jobs_pending(const struct vm_heap *heap);
 int vm_jobs_running(const struct vm_heap *heap);

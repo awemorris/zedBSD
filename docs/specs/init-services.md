@@ -280,8 +280,10 @@ same commands plus `help`, `?`, `exit` and `quit`. Each command makes a fresh
 ZSV1 exchange. The input grammar is not a shell: only space and tab separate
 fields, there is no quoting, expansion or redirection, at most 16 fields are
 accepted, a line is at most 511 bytes (a longer line is consumed whole and
-rejected), and control characters are rejected. There is no `save`, `commit`
-or candidate configuration, and no completion or line editing.
+rejected), and only printable ASCII is accepted. At a terminal the line is
+edited with the system's line editor (libedit, the one of `sh`), which also
+calls back earlier lines; a pipe or a file is read as it is. There is no
+`save`, `commit` or candidate configuration, and no completion.
 
 ## Supervision and restart
 

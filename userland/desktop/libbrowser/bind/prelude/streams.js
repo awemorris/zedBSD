@@ -485,7 +485,7 @@
     function wsAbort(s, reason) {
       var state = s._state, wasAlreadyErroring = false, d;
       if (state === 'closed' || state === 'errored') return PROMISE_RESOLVE(undefined);
-      abort(s._controller._abort._s, reason);
+      abort(controllerOf(s._controller._abort).signal, reason);
       state = s._state;
       if (state === 'closed' || state === 'errored') return PROMISE_RESOLVE(undefined);
       if (s._pendingAbortRequest !== null) return s._pendingAbortRequest.d.promise;
@@ -549,7 +549,7 @@
         BRAND_PLATFORM(this, 'WritableStreamDefaultController');
         brand(this, B_WS_CONTROLLER);
       }
-      get signal() { checkBrand(this, B_WS_CONTROLLER); return this._abort._s; }
+      get signal() { checkBrand(this, B_WS_CONTROLLER); return controllerOf(this._abort).signal; }
       error(e = undefined) {
         checkBrand(this, B_WS_CONTROLLER);
         if (this._stream._state === 'writable') wsStartErroring(this._stream, e);

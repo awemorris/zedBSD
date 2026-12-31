@@ -147,12 +147,13 @@ drv_acpi_power_attach(void)
 	if (power_count == 0U)
 		return ENODEV;
 
-	/* Their state now, and their notifies from now on. */
+	/* Their notifies from now on, and their state: a change during the first read leaves the device marked for the thread. */
 	for (index = 0; index < power_count; index++) {
-		refresh(&power_devices[index], false);
 		error = drv_acpi_notify_install(power_devices[index].node, notify_handler, &power_devices[index]);
 		if (error != 0)
 			kern_logf("acpi: %s notify not taken (%d)\n", power_devices[index].subject, error);
+
+		refresh(&power_devices[index], false);
 
 		/* The GPE a lid's or a button's notifies come through raises SCIs while the system runs. */
 		enable_events(&power_devices[index]);

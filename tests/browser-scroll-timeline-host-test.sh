@@ -141,7 +141,7 @@ run() {
 	if [ "$2" = on ]; then
 		BROWSER_SCROLL_TIMELINE=on timeout 60 "$browser" --run --stats --settle-ms=2000 "file://$work/$1.html" > "$work/$1-$2.out" 2>&1
 	else
-		env -u BROWSER_SCROLL_TIMELINE timeout 60 "$browser" --run --stats --settle-ms=2000 "file://$work/$1.html" > "$work/$1-$2.out" 2>&1
+		BROWSER_SCROLL_TIMELINE=off timeout 60 "$browser" --run --stats --settle-ms=2000 "file://$work/$1.html" > "$work/$1-$2.out" 2>&1
 	fi
 }
 

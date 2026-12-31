@@ -24,6 +24,7 @@
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -2769,6 +2770,8 @@ start_detached(
 {
 	pid_t child;
 	int status;
+	int descriptor;
+	int failed;
 
 	child = fork();
 
@@ -2783,7 +2786,21 @@ start_detached(
 		if (fork() != 0)
 			_exit(0);
 		(void)setsid();
-		_exit(startup_wifi_send(opcode) == 0 ? 0 : 1);
+
+		/* The answer comes after the start, when the console may show the login prompt. */
+		descriptor = open("/dev/null", O_WRONLY);
+		if (descriptor >= 0) {
+			(void)dup2(descriptor, STDOUT_FILENO);
+			(void)dup2(descriptor, STDERR_FILENO);
+		}
+
+		/* networkd logs why it refused; that nothing came of it is logged here. */
+		failed = startup_wifi_send(opcode);
+		if (failed != 0) {
+			syslog(LOG_WARNING, "net: Wi-Fi could not be started");
+			_exit(1);
+		}
+		_exit(0);
 	}
 	status = 0;
 
