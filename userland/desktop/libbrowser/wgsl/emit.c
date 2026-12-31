@@ -323,8 +323,9 @@ emit_translate(
 	glsl_module_init(&emitter->module, &emitter->arena);
 	emitter->module.limited = 1;
 
-	/* What is known about each node and type. */
+	/* What is known about each node and type, and what each node does. */
 	emit_tables(emitter);
+	wgsl_emit_effects(emitter);
 
 	/* The buffers, which the statements name. */
 	wgsl_emit_resources(emitter);

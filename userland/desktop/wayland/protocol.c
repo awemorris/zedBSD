@@ -2344,6 +2344,9 @@ commit_fence(
 {
 	unsigned index;
 
+	/* When the commit arrived (KWL PERF pace). */
+	surface->commit_us = kwl_microseconds();
+
 	/* Give libkeiland-backend the attached GPU buffer before moving commit fences. */
 	if (attached &&
 	    surface->queued != NULL &&
