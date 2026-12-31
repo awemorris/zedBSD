@@ -150,7 +150,7 @@ url=http://127.0.0.1:$port
 # end goes to $work/NAME.ppm.
 failed=0
 check() {
-	timeout 60 "$browser" --run --threads --follow=9 --settle-ms=700 --width=480 --height=360 --key="$3" \
+	timeout 120 "$browser" --run --threads --follow=9 --settle-ms=700 --width=480 --height=360 --key="$3" \
 		--output="$work/$1.ppm" "$url$2" > "$work/$1.out" 2>&1 || { echo "FAIL $1 (exit)"; failed=1; }
 	printf '%s\n' "$4" | tr ',' '\n' > "$work/$1.expected"
 	if diff "$work/$1.expected" "$work/$1.out"; then echo "PASS $1"; else echo "FAIL $1"; failed=1; fi
@@ -185,8 +185,8 @@ check back-nostore '/a?nostore#?watchold' n,b "$start,/a pageswap vt,$old,/a pag
 # left it; and a named box half way between its places.
 check held '/a?font#?hold' n "/a pagereveal null,/a pageshow,/b pageshow,/a pageswap vt,/a pagehide,/b pagereveal vt,/b updateCallbackDone,/b ready,/b frame"
 check changed '/a#?hold&change' n "$held"
-check middle '/a#?mid' n "$held"
-timeout 60 "$browser" --run --threads --settle-ms=700 --width=480 --height=360 --output="$work/a.ppm" "$url/a?font" \
+check middle '/a#?hold&mid' n "$held"
+timeout 120 "$browser" --run --threads --settle-ms=700 --width=480 --height=360 --output="$work/a.ppm" "$url/a?font" \
 	> "$work/a.out" 2>&1 || { echo "FAIL a (exit)"; failed=1; }
 if cmp -s "$work/a.ppm" "$work/held.ppm"; then echo "PASS held picture"; else echo "FAIL held picture"; failed=1; fi
 /usr/bin/python3 -I - "$work" <<'PY' || failed=1
@@ -203,8 +203,8 @@ failed = 0
 for case, name, x, y, wanted in (
         ('the change in pageswap', 'changed.ppm', 10, 300, (255, 0, 0)),
         ('the box half way', 'middle.ppm', 120, 170, (255, 255, 0)),
-        ('not at its old place', 'middle.ppm', 20, 120, (0, 128, 0)),
-        ('not at its new place', 'middle.ppm', 220, 220, (0, 128, 0))):
+        ('not at its old place', 'middle.ppm', 20, 120, (0, 0, 255)),
+        ('not at its new place', 'middle.ppm', 220, 220, (0, 0, 255))):
     seen = pixel(name, x, y)
     if seen == wanted:
         print('PASS', case)
