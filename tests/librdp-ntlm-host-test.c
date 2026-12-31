@@ -41,6 +41,11 @@ static unsigned failures;
 
 /* Controlled RAND_bytes failure injection and freed-block secret scanner state. */
 static int wrap_rand_fail;
+static int wrap_free_watch;
+static unsigned wrap_free_leaks;
+static uint8_t watch_secrets[6][32];
+static size_t watch_secret_lens[6];
+static size_t watch_secret_count;
 
 /*
  * Fixed values RAND_bytes hands out in turn, the draws counted so far, and the
@@ -49,11 +54,6 @@ static int wrap_rand_fail;
 static const uint8_t *wrap_rand_bytes[2];
 static int wrap_rand_calls;
 static int wrap_rand_fail_at;
-static int wrap_free_watch;
-static unsigned wrap_free_leaks;
-static uint8_t watch_secrets[6][32];
-static size_t watch_secret_lens[6];
-static size_t watch_secret_count;
 
 void __real_free(void *ptr);
 void __wrap_free(void *ptr);
@@ -3024,6 +3024,7 @@ fixed_authenticate(
 	wrap_rand_bytes[1] = NULL;
 	wrap_rand_calls = 0;
 
+	/* Reports what the encoder said. */
 	return error;
 }
 
@@ -3040,6 +3041,7 @@ test_fixed_authenticate(void)
 	int same;
 	int error;
 
+	/* Starts with an empty message and a zero key. */
 	rdp_buf_init(&out);
 	memset(key, 0, sizeof(key));
 
