@@ -254,6 +254,11 @@ msg	No folder at {1}	Aucun dossier à {1}
 msg	The replaced item is in the Trash.	L’élément remplacé est dans la corbeille.
 msg	{1} replaced items are in the Trash.	{1} éléments remplacés sont dans la corbeille.
 msg	it changed while being copied	il a changé pendant la copie
+msg	it is on another disk	il est sur un autre disque
+msg	"{1}" is on another disk and is still in its old place.	« {1} » est sur un autre disque et reste à son ancienne place.
+msg	"{1}" is on another disk and was not deleted.	« {1} » est sur un autre disque et n’a pas été supprimé.
+msg	"{1}" and {2} more are on other disks and are still in their old places.	« {1} » et {2} de plus sont sur d’autres disques et restent à leur ancienne place.
+msg	"{1}" and {2} more are on other disks and were not deleted.	« {1} » et {2} de plus sont sur d’autres disques et n’ont pas été supprimés.
 msg	. What was not moved is still in its old place	. Le reste est encore à son ancienne place
 msg	Couldn't finish: {1} problems, first {2}	Impossible de terminer : {1} problèmes, d’abord {2}
 msg	Added {1} to the sidebar	{1} ajouté(s) à la barre latérale
