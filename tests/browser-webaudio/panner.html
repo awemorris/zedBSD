@@ -161,6 +161,100 @@ function changes() {
   equal('pn5 kept', settings(p), 'HRTF,exponential,3,30,2,45,90,0.5');
 }
 
+function values(node, names) {
+  return names.map(function (name) { return node[name].value; }).join();
+}
+
+function vectors() {
+  var c = context();
+  var p = c.createPanner();
+  var l = c.listener;
+  p.setPosition(1, 2, 3);
+  p.setOrientation(4, 5, 6);
+  equal('pn6 panner', values(p, PARAMS), '1,2,3,4,5,6');
+  l.setPosition(7, 8, 9);
+  l.setOrientation(1, 0, 0, 0, 0, 1);
+  equal('pn6 listener', values(l, LISTENER), '7,8,9,1,0,0,0,0,1');
+  equal('pn6 returns', p.setPosition(1, 2, 3), undefined);
+  throws('pn6 few', function () { p.setPosition(1, 2); }, 'TypeError');
+  throws('pn6 few listener', function () { l.setOrientation(1, 2, 3, 4, 5); }, 'TypeError');
+  throws('pn6 not finite', function () { p.setPosition(9, 9, Infinity); }, 'TypeError');
+  throws('pn6 not finite orientation', function () { p.setOrientation(9, NaN, 9); }, 'TypeError');
+  throws('pn6 not finite listener', function () { l.setOrientation(9, 9, 9, 9, 9, NaN); }, 'TypeError');
+  equal('pn6 kept panner', values(p, PARAMS), '1,2,3,4,5,6');
+  equal('pn6 kept listener', values(l, LISTENER), '7,8,9,1,0,0,0,0,1');
+  throws('pn6 receiver', function () { PannerNode.prototype.setPosition.call(c.createGain(), 1, 2, 3); }, 'TypeError');
+}
+
+// A curve holds one parameter now: the whole call is refused and nothing moves.
+function curves() {
+  var names = [];
+  PARAMS.forEach(function (name) { names.push(['panner', name]); });
+  LISTENER.forEach(function (name) { names.push(['listener', name]); });
+  names.forEach(function (held) {
+    var c = context();
+    var p = c.createPanner();
+    var target = held[0] === 'panner' ? p : c.listener;
+    var list = held[0] === 'panner' ? PARAMS : LISTENER;
+    var position = held[1].indexOf('position') === 0;
+    var before, method;
+    target[held[1]].setValueCurveAtTime([2, 2], 0, 1);
+    before = values(target, list);
+    method = position ? 'setPosition' : 'setOrientation';
+    throws('pn9 ' + held.join(' '), function () {
+      if (held[0] === 'listener' && !position) target[method](11, 12, 13, 14, 15, 16);
+      else target[method](11, 12, 13);
+    }, 'NotSupportedError');
+    equal('pn9 kept ' + held.join(' '), values(target, list), before);
+  });
+}
+
+// The parameters of an 'HRTF' panner are computed once a quantum, whatever automationRate says.
+function rates() {
+  // Renders one quantum of a panner at the origin whose x goes from -1 to 1, and tells whether the left channel stays.
+  function steady(arrange) {
+    var c = context(2, 128);
+    var p = c.createPanner();
+    var s = c.createConstantSource();
+    s.connect(p).connect(c.destination);
+    s.start();
+    p.positionX.setValueAtTime(-1, 0);
+    p.positionX.linearRampToValueAtTime(1, 128 / 8000);
+    arrange(p);
+    return c.startRendering().then(function (made) {
+      var left = made.getChannelData(0);
+      return left[0] === left[100];
+    });
+  }
+  var panner = context().createPanner();
+  panner.panningModel = 'HRTF';
+  equal('pn10 rate stays', panner.positionX.automationRate, 'a-rate');
+  panner.positionX.automationRate = 'k-rate';
+  equal('pn10 rate set', panner.positionX.automationRate, 'k-rate');
+  return steady(function () {}).then(function (got) {
+    equal('pn10 equalpower moves', got, false);
+    return steady(function (p) { p.panningModel = 'HRTF'; });
+  }).then(function (got) {
+    equal('pn10 HRTF holds', got, true);
+    return steady(function (p) { p.panningModel = 'HRTF'; p.panningModel = 'equalpower'; });
+  }).then(function (got) {
+    equal('pn10 back moves', got, false);
+    return steady(function (p) { p.panningModel = 'HRTF'; p.positionX.automationRate = 'a-rate'; });
+  }).then(function (got) {
+    equal('pn10 HRTF rate not given', got, true);
+    return steady(function (p) {
+      p.panningModel = 'HRTF';
+      p.positionX.automationRate = 'k-rate';
+      p.panningModel = 'equalpower';
+    });
+  }).then(function (got) {
+    equal('pn10 rate kept', got, true);
+    return steady(function (p) { p.positionX.automationRate = 'k-rate'; });
+  }).then(function (got) {
+    equal('pn10 k-rate holds', got, true);
+  });
+}
+
 // Renders one quantum of a source of 1 (or of a stereo buffer of 1 and 0.5) through a panner that arrange sets up, and
 // gives the two channels' value at a frame.
 function hear(arrange, stereo) {
@@ -261,10 +355,10 @@ function run() {
     console.log('WEBAUDIO DONE');
     return;
   }
-  [listener, alone, panner, options, changes].forEach(function (step) {
+  [listener, alone, panner, options, changes, vectors, curves].forEach(function (step) {
     try { step(); } catch (e) { check('step ' + step.name, false, e.name + ' ' + e.message); }
   });
-  sounds().then(function () { console.log('WEBAUDIO DONE'); }, function (e) {
+  sounds().then(rates).then(function () { console.log('WEBAUDIO DONE'); }, function (e) {
     check('promise', false, e.name + ' ' + e.message);
     console.log('WEBAUDIO DONE');
   });

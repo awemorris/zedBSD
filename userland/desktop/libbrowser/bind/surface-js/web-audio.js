@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Zlib
 
 (function (host) {
-  // Web Audio: BaseAudioContext, OfflineAudioContext, AudioContext, AudioNode and its nodes, AudioParam, AudioBuffer
-  // and PeriodicWave over the engine's graph, which the natives of bind/web-audio.c reach.  What a page sees is this
+  // Web Audio: BaseAudioContext, OfflineAudioContext, AudioContext, AudioNode and its nodes, AudioParam, AudioListener,
+  // AudioBuffer and PeriodicWave over the engine's graph, which the natives of bind/web-audio.c reach.  What a page sees is this
   // group's object; its values are in a record in a WeakMap, which the page never sees, and the record holds the handle
   // of the engine's context, node, buffer or wave.  A node's record holds its context's record and its parameters'
   // objects, whose records hold the node's back, and a context's holds its destination and the sources that were
@@ -19,9 +19,12 @@
   // decodeAudioData takes the ArrayBuffer's bytes and has them decoded on a parse thread (webaudio/decode.h); the
   // engine's news (__decoded) becomes a task that makes the AudioBuffer and settles the promise and the callbacks.
   // The nodes that shape sound (delay, channel splitter and merger, stereo panner, biquad filter, wave shaper,
-  // analyser, convolver and dynamics compressor) are made with host.nodeMake, an IIR filter with host.iirMake, which
+  // analyser, convolver, dynamics compressor and panner) are made with host.nodeMake, an IIR filter with host.iirMake, which
   // takes its coefficients as doubles.  A node whose channel settings are held has them in its record's limits; a
   // node's options are checked before its node is made.
+  // A context's listener is the graph's, made a page's object when it is first read; its record is like a node's where
+  // its parameters need it.  A panner's settings are kept in its record and given to the engine all at once
+  // (host.pannerSet).
   // An AudioContext plays in real time (webaudio/live.h).  It is 'suspended' until it may run: not closed, asked to
   // play (suspend() and resume() say so) and touched by the user, which only the constructor, resume() and a
   // source's start() look at.  Its state, the promises of the call and statechange come together in one task, the event
@@ -831,12 +834,40 @@
     return change(param, kind, 0, when, 0, told);
   }
 
+  // Gives the engine the rate of a parameter as its record has it.
+  function giveRate(param) {
+    host.paramRate(param.node.handle, param.index, param.rate === 'a-rate' ? 1 : 0);
+  }
+
   // The value a parameter's info gives: 0 the default, 1 the least, 2 the most.
   function info(receiver, what) {
     var param = need(receiver, 'param');
     if (what === 1 && param.least !== undefined) return param.least;
     if (what === 2 && param.most !== undefined) return param.most;
     return host.paramInfo(param.node.handle, param.index, what);
+  }
+
+  // Puts the values into a node's parameters from a place on, or leaves them all as they were when a curve holds one
+  // of them now.
+  function writeValues(node, first, values, told) {
+    var before = [];
+    var index, undone, answer;
+    for (index = 0; index < values.length; index++) {
+      append(before, host.paramRead(node.handle, first + index));
+      answer = host.paramWrite(node.handle, first + index, values[index]);
+      if (answer === 0) continue;
+      for (undone = 0; undone < index; undone++) host.paramWrite(node.handle, first + undone, before[undone]);
+      answered(answer, told);
+    }
+  }
+
+  // setPosition and setOrientation of a panner or of the listener: every argument is made a float before any is put.
+  function setVector(node, first, given, values, told) {
+    var floats = [];
+    var index;
+    needArguments(given, values.length, told);
+    for (index = 0; index < values.length; index++) append(floats, floatOf(values[index], told));
+    writeValues(node, first, floats, told);
   }
 
   // ---- AudioBuffer.
@@ -1512,9 +1543,15 @@
     givePanner(node, settings);
   }
 
-  // Sets the panning model of a panner.
+  // Sets the panning model of a panner.  While it is 'HRTF' the engine computes its parameters once a quantum, and
+  // their automationRate stays what the page set.
   function setPanning(node, model) {
+    var index;
     node.panningModel = model;
+    for (index = 0; index < PANNER_PARAMS; index++) {
+      if (model === 'HRTF') host.paramRate(node.handle, index, 0);
+      else giveRate(node.params[index]);
+    }
   }
 
   // Makes a panner's object: its position and orientation, and the settings of a new one.
@@ -1913,8 +1950,8 @@
         if (param.fixedRate && text !== param.rate)
           throw host.domException('InvalidStateError',
             "Failed to set the 'automationRate' property on 'AudioParam': The rate of this AudioParam cannot be changed.");
-        host.paramRate(param.node.handle, param.index, text === 'a-rate' ? 1 : 0);
         param.rate = text;
+        if (param.node.panningModel !== 'HRTF') giveRate(param);
       },
       get_defaultValue: function (receiver) { return info(receiver, 0); },
       get_minValue: function (receiver) { return info(receiver, 1); },
@@ -2143,7 +2180,15 @@
       get_forwardZ: function (receiver) { return need(receiver, 'listener').params[5].object; },
       get_upX: function (receiver) { return need(receiver, 'listener').params[6].object; },
       get_upY: function (receiver) { return need(receiver, 'listener').params[7].object; },
-      get_upZ: function (receiver) { return need(receiver, 'listener').params[8].object; }
+      get_upZ: function (receiver) { return need(receiver, 'listener').params[8].object; },
+      setPosition: function (receiver, x, y, z) {
+        setVector(need(receiver, 'listener'), 0, arguments.length - 1, [x, y, z],
+          "Failed to execute 'setPosition' on 'AudioListener': ");
+      },
+      setOrientation: function (receiver, x, y, z, xUp, yUp, zUp) {
+        setVector(need(receiver, 'listener'), 3, arguments.length - 1, [x, y, z, xUp, yUp, zUp],
+          "Failed to execute 'setOrientation' on 'AudioListener': ");
+      }
     },
     AudioDestinationNode: {
       get_maxChannelCount: function (receiver) { return needDestination(receiver).context.channels; }
@@ -2324,6 +2369,14 @@
         var told = "Failed to set the 'coneOuterGain' property on 'PannerNode': ";
         var node = needType(receiver, 'panner');
         changePanner(node, 'coneOuterGain', timeOf(value, told), told);
+      },
+      setPosition: function (receiver, x, y, z) {
+        setVector(needType(receiver, 'panner'), 0, arguments.length - 1, [x, y, z],
+          "Failed to execute 'setPosition' on 'PannerNode': ");
+      },
+      setOrientation: function (receiver, x, y, z) {
+        setVector(needType(receiver, 'panner'), 3, arguments.length - 1, [x, y, z],
+          "Failed to execute 'setOrientation' on 'PannerNode': ");
       }
     },
     BiquadFilterNode: {

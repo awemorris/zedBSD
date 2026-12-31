@@ -1202,8 +1202,8 @@ M	AudioListener	forwardZ	script:web-audio
 M	AudioListener	upX	script:web-audio
 M	AudioListener	upY	script:web-audio
 M	AudioListener	upZ	script:web-audio
-M	AudioListener	setOrientation	absent
-M	AudioListener	setPosition	absent
+M	AudioListener	setOrientation	script:web-audio
+M	AudioListener	setPosition	script:web-audio
 X	AudioDestinationNode	lazy	illegal	wrap
 R	AudioDestinationNode	surface:AudioNode
 M	AudioDestinationNode	maxChannelCount	script:web-audio
@@ -1286,8 +1286,8 @@ M	PannerNode	rolloffFactor	script:web-audio
 M	PannerNode	coneInnerAngle	script:web-audio
 M	PannerNode	coneOuterAngle	script:web-audio
 M	PannerNode	coneOuterGain	script:web-audio
-M	PannerNode	setOrientation	absent
-M	PannerNode	setPosition	absent
+M	PannerNode	setOrientation	script:web-audio
+M	PannerNode	setPosition	script:web-audio
 X	StereoPannerNode	lazy	script:web-audio	wrap
 R	StereoPannerNode	surface:AudioNode
 M	StereoPannerNode	pan	script:web-audio
