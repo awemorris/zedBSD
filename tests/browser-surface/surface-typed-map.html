@@ -353,6 +353,13 @@ is('computed-names', function () {
   return [map.size > 100, keys.length === map.size, keys.indexOf('width') >= 0, keys.indexOf('--zz') === keys.length - 1,
           entries === map.size, read, computed(e, '--zz'), map.has('--zz'), computed(e, '--none')];
 }, [true, true, true, true, true, true, 'CSSUnparsedValue 3px', true, 'undefined']);
+is('computed-order', function () {
+  var keys = Array.from(made('--b: 1; --a: 2').computedStyleMap().keys());
+  var standard = keys.filter(function (name) { return name.charAt(0) !== '-'; });
+  var sorted = standard.slice().sort();
+  return [standard.join() === sorted.join(), ['color', 'opacity', 'width'].every(function (name) { return keys.indexOf(name) >= 0; }),
+          keys.slice(-2)];
+}, [true, true, ['--a', '--b']]);
 is('computed-outside', function () {
   var e = fresh('width: 1px'), map = e.computedStyleMap();
   return [map.size, computed(e, 'width'), map.has('width'), Array.from(map.keys()).length];
