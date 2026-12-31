@@ -103,10 +103,19 @@ A hash that does not begin with
 .B $6$
 never matches a password.
 .PP
-Two special forms stand in place of a hash:
+Three special forms stand in place of a hash:
+.TP
+.B *passkey
+The field is exactly this: the account has no password, and signs in at the
+login and lock screens with a PIN or a security key (see
+.BR passkey (5)).
+It is not a lock, and it is not the empty password.
+.BR login (1),
+.BR su (1)
+and the secure shell daemon do not let such an account in now.
 .TP
 .B "! or *"
-A field that begins with one of these characters locks the account.
+Any other field that begins with one of these characters locks the account.
 .BR login (1)
 accepts no password for it, and the desktop session manager does not log
 it in automatically.
@@ -115,7 +124,13 @@ locks an account by putting
 .B !
 in front of its hash, and unlocks it by taking that
 .B !
-off.
+off; a locked
+.B *passkey
+account
+.RB ( !*passkey )
+becomes
+.B *passkey
+again.
 The system accounts of the supplied file carry a bare
 .BR * .
 .TP

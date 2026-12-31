@@ -94,7 +94,8 @@ static void ui_scroll_rest(struct se_app *app, int pane, const struct se_event *
 static void ui_scroll_stop(struct se_app *app, const struct se_event *event);
 static int ui_scroll_by(struct se_app *app, int pane, int amount);
 static void ui_kinetic_step(struct se_app *app, uint64_t now);
-static int ui_kinetic_place(struct se_app *app, double position);
+static void ui_kinetic_end(struct se_app *app, uint64_t now, const char *why);
+static void ui_kinetic_place(struct se_app *app, double position);
 static int ui_pane_scroll(const struct se_app *app, int pane, int *limit, int *height);
 static int ui_hit_rect(const struct se_app *app, unsigned kind, int index, struct kl_rect *rect);
 static void ui_damage_add(struct se_app *app, const struct kl_rect *rect);
@@ -186,6 +187,10 @@ se_ui_event(
 	/* The time of the input, for whatever measures time. */
 	app->now = event->time;
 
+	/* A press or a key may scroll the page itself: a flight ends there. */
+	if (event->type == SE_EVENT_BUTTON || event->type == SE_EVENT_KEY)
+		ui_kinetic_end(app, event->time, "input");
+
 	/* Each kind of input. */
 	switch (event->type) {
 	case SE_EVENT_MOTION:
@@ -204,6 +209,11 @@ se_ui_event(
 		ui_scroll_stop(app, event);
 		break;
 	case SE_EVENT_LEAVE:
+		/* Fingers that hold a pane let go of it: their lift will not be told. */
+		if (app->kinetic.holding != 0)
+			ui_kinetic_end(app, event->time, "input");
+		app->kinetic.holding = 0;
+
 		/* Nothing is lit once the pointer is gone, in the widgets either: the next frame draws the region lit until now (se_ui_hover_settle). */
 		se_fields_input(event);
 		app->hover_kind = SE_HIT_NONE;
@@ -398,6 +408,9 @@ se_ui_go(
 	 */
 	app->logged_count = -1;
 	app->dirty = 1;
+
+	/* A flight was the page's before. */
+	ui_kinetic_end(app, app->now, "page");
 
 	/* Default Apps reads its choices again when it is entered. */
 	app->apps.loaded = 0;
@@ -834,6 +847,7 @@ ui_draw_sidebar(
 	int current;
 	int bold;
 	int limit;
+	int scroll;
 	int y;
 
 	/* The pane: a light veil over the compositor's glass, or a whiter card with a bright edge over the window's ground. */
@@ -854,7 +868,10 @@ ui_draw_sidebar(
 	/* Each page after Home, a line between two groups; the page shown's row is kept (none for Home). */
 	memset(&current_row, 0, sizeof(current_row));
 	group = se_pages[SE_PAGE_HOME + 1].group;
-	y = panel->y + 10 - app->sidebar_scroll;
+	scroll = app->sidebar_scroll;
+	if (app->kinetic.pane == SE_KINETIC_SIDEBAR)
+		scroll += app->kinetic.past;
+	y = panel->y + 10 - scroll;
 	for (id = SE_PAGE_HOME + 1; id < SE_PAGES; id++) {
 		page = &se_pages[id];
 
@@ -902,7 +919,7 @@ ui_draw_sidebar(
 
 	/* How tall the list is, for its scroll; a list that shrank below its scroll comes back up next frame. */
 	kl_canvas_clip_pop(canvas);
-	app->sidebar_extent = y + app->sidebar_scroll - panel->y + 8;
+	app->sidebar_extent = y + scroll - panel->y + 8;
 	limit = app->sidebar_extent - panel->height;
 	if (limit < 0)
 		limit = 0;
@@ -962,6 +979,7 @@ ui_draw_page(
 	struct kl_rect content;
 	int bottom;
 	int limit;
+	int scroll;
 	int x;
 	int width;
 	int top;
@@ -984,6 +1002,11 @@ ui_draw_page(
 	width = panel->width - 2 * UI_PAGE_SIDE;
 	page = &se_pages[app->page];
 
+	/* Its scroll, and how far past an end a touch pad's fingers have it. */
+	scroll = app->page_scroll;
+	if (app->kinetic.pane == SE_KINETIC_PAGE)
+		scroll += app->kinetic.past;
+
 	/*
 	 * The Welcome's step above its bar; else the search's results in
 	 * place of the page while a query is typed; else the header, then the
@@ -993,16 +1016,16 @@ ui_draw_page(
 		content = *panel;
 		content.height -= se_welcome_bar_height();
 		kl_canvas_clip_push(canvas, &content);
-		bottom = se_welcome_draw(app, canvas, x, panel->y + UI_PAGE_TOP - app->page_scroll, width);
+		bottom = se_welcome_draw(app, canvas, x, panel->y + UI_PAGE_TOP - scroll, width);
 		bottom += se_welcome_bar_height();
 		kl_canvas_clip_pop(canvas);
 		se_welcome_bar(app, canvas, panel);
 	} else if (app->search.active != 0) {
-		bottom = se_search_draw(app, canvas, x, panel->y + UI_PAGE_TOP - app->page_scroll, width);
+		bottom = se_search_draw(app, canvas, x, panel->y + UI_PAGE_TOP - scroll, width);
 	} else {
 		/* The accounts' page tells its header itself: its files view has another. */
 		header = page;
-		top = panel->y + UI_PAGE_TOP - app->page_scroll;
+		top = panel->y + UI_PAGE_TOP - scroll;
 		if (app->page == SE_PAGE_CLOUD) {
 			header = se_cloud_header(app);
 
@@ -1022,7 +1045,7 @@ ui_draw_page(
 	kl_canvas_clip_pop(canvas);
 
 	/* How tall the page is, for its scroll; a page that shrank below its scroll comes back up next frame. */
-	app->page_extent = bottom + app->page_scroll - panel->y + UI_PAGE_BOTTOM;
+	app->page_extent = bottom + scroll - panel->y + UI_PAGE_BOTTOM;
 	limit = app->page_extent - panel->height;
 	if (limit < 0)
 		limit = 0;
@@ -1435,7 +1458,7 @@ ui_scroll(
 	}
 
 	/* A wheel (or fingers without a scroller) moves the pane at once, and stops what flies. */
-	app->kinetic.flying = 0;
+	ui_kinetic_end(app, event->time, "input");
 	if (event->source != SE_SOURCE_FINGER || app->kinetic.scroller == NULL) {
 		app->kinetic.holding = 0;
 		(void)ui_scroll_by(app, pane, event->scroll);
@@ -1455,7 +1478,7 @@ ui_scroll(
 	/* The scroller follows the fingers (their times are the compositor's, its steps the clock's), and the pane follows it. */
 	(void)kl_scroller_axis(app->kinetic.scroller, 0.0, event->distance, (uint64_t)event->axis_ms * 1000U, (uint64_t)event->time * 1000U);
 	(void)kl_scroller_step(app->kinetic.scroller, (uint64_t)event->time * 1000U, &x, &y);
-	(void)ui_kinetic_place(app, y);
+	ui_kinetic_place(app, y);
 }
 
 /*
@@ -1479,7 +1502,7 @@ ui_scroll_rest(
 	/* Nothing flies. */
 	if (app->kinetic.flying == 0)
 		return;
-	app->kinetic.flying = 0;
+	ui_kinetic_end(app, event->time, "input");
 
 	/* Fingers over another pane stop the flight where it is. */
 	if (pane != app->kinetic.pane) {
@@ -1492,12 +1515,13 @@ ui_scroll_rest(
 	app->kinetic.holding = 1;
 	(void)kl_scroller_axis(app->kinetic.scroller, 0.0, 0.0, (uint64_t)event->axis_ms * 1000U, (uint64_t)event->time * 1000U);
 	(void)kl_scroller_step(app->kinetic.scroller, (uint64_t)event->time * 1000U, &x, &y);
-	(void)ui_kinetic_place(app, y);
+	ui_kinetic_place(app, y);
 }
 
 /*
  * The touch pad's fingers lift: the pane they held flies on at their
- * velocity, as libkeiland's scroller throws it, unless they rested.
+ * velocity, as libkeiland's scroller throws it, unless they rested; one held
+ * past its end comes back to it.
  */
 static void
 ui_scroll_stop(
@@ -1506,6 +1530,8 @@ ui_scroll_stop(
 {
 	double vx;
 	double vy;
+	int limit;
+	int height;
 	int flung;
 
 	/* Only a pane the fingers hold. */
@@ -1515,13 +1541,15 @@ ui_scroll_stop(
 
 	/* The scroller throws it at their velocity, by the compositor's times of their moves; too slow a one throws nothing. */
 	flung = kl_scroller_axis_stop(app->kinetic.scroller, (uint64_t)event->axis_ms * 1000U, (uint64_t)event->time * 1000U, &vx, &vy);
-	if (flung == 0) {
+	if (flung == 0 && app->kinetic.past == 0) {
 		se_log("KINETIC none pane=%s velocity=%.0f", app->kinetic.pane == SE_KINETIC_SIDEBAR ? "list" : "page", vy);
 		return;
 	}
 
 	/* The flight, which the ticks move on. */
 	app->kinetic.flying = 1;
+	app->kinetic.started = event->time;
+	app->kinetic.from = ui_pane_scroll(app, app->kinetic.pane, &limit, &height);
 	app->dirty = 1;
 	se_log("KINETIC start pane=%s velocity=%.0f", app->kinetic.pane == SE_KINETIC_SIDEBAR ? "list" : "page", vy);
 }
@@ -1561,8 +1589,8 @@ ui_scroll_by(
 }
 
 /*
- * Moves a flight on to a time: the pane where libkeiland's scroller has it;
- * the flight ends when the scroller rests or the pane reaches an end.  Each
+ * Moves a flight on to a time: the pane where libkeiland's scroller has it,
+ * past an end and back too; the flight ends when the scroller rests.  Each
  * step asks for a frame.
  */
 static void
@@ -1573,7 +1601,6 @@ ui_kinetic_step(
 	double x;
 	double y;
 	int moving;
-	int inside;
 
 	/* Nothing flies. */
 	if (app->kinetic.flying == 0)
@@ -1582,46 +1609,68 @@ ui_kinetic_step(
 
 	/* The pane where the scroller has it now. */
 	moving = kl_scroller_step(app->kinetic.scroller, now * 1000U, &x, &y);
-	inside = ui_kinetic_place(app, y);
+	ui_kinetic_place(app, y);
 
-	/* An end reached, or at rest: the flight is over. */
-	if (moving == 0 || inside == 0) {
-		app->kinetic.flying = 0;
-		se_log("KINETIC stop pane=%s", app->kinetic.pane == SE_KINETIC_SIDEBAR ? "list" : "page");
-	}
+	/* At rest: the flight is over. */
+	if (moving == 0)
+		ui_kinetic_end(app, now, "rest");
 }
 
 /*
- * Puts the pane the fingers scroll where the scroller has it (rounded,
- * within its ends).  Returns 0 when the scroller went past an end (the
- * pane stays at it), 1 otherwise.
+ * Ends a flight, if one is under way, and draws the pane within its ends
+ * again.  The log says why, how long it flew, how far the pane went, where
+ * it is and the furthest it scrolls.
  */
-static int
+static void
+ui_kinetic_end(
+	struct se_app *app,
+	uint64_t now,
+	const char *why)
+{
+	int scroll;
+	int limit;
+	int height;
+
+	/* The flight's line. */
+	if (app->kinetic.flying != 0) {
+		scroll = ui_pane_scroll(app, app->kinetic.pane, &limit, &height);
+		se_log("KINETIC stop pane=%s why=%s ms=%d moved=%d scroll=%d limit=%d", app->kinetic.pane == SE_KINETIC_SIDEBAR ? "list" : "page", why,
+		    (int)(now - app->kinetic.started), scroll - app->kinetic.from, scroll, limit);
+	}
+	app->kinetic.flying = 0;
+
+	/* Nothing shows past an end. */
+	if (app->kinetic.past != 0)
+		app->dirty = 1;
+	app->kinetic.past = 0;
+}
+
+/*
+ * Puts the pane the fingers scroll where the scroller has it (rounded): its
+ * scroll within its ends, and how far past one it shows.
+ */
+static void
 ui_kinetic_place(
 	struct se_app *app,
 	double position)
 {
 	int scroll;
 	int wanted;
+	int within;
 	int limit;
 	int height;
-	int inside;
 
 	/* The pane's scroll now, and the one the scroller has, within the ends. */
 	scroll = ui_pane_scroll(app, app->kinetic.pane, &limit, &height);
 	wanted = (int)lround(position);
-	inside = 1;
-	if (wanted < 0 || wanted > limit) {
-		wanted = ui_clamp(wanted, 0, limit);
-		inside = 0;
-	}
+	within = ui_clamp(wanted, 0, limit);
 
-	/* The pane moved by the difference. */
-	if (wanted != scroll)
-		(void)ui_scroll_by(app, app->kinetic.pane, wanted - scroll);
-
-	/* Succeeded: whether the scroller is within the ends. */
-	return inside;
+	/* The pane moved by the difference; the rest shows past the end. */
+	if (within != scroll)
+		(void)ui_scroll_by(app, app->kinetic.pane, within - scroll);
+	if (app->kinetic.past != wanted - within)
+		app->dirty = 1;
+	app->kinetic.past = wanted - within;
 }
 
 /* Gives a pane's scroll, the furthest it scrolls and its height (SE_KINETIC_PAGE or SE_KINETIC_SIDEBAR). */

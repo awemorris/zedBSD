@@ -39,7 +39,6 @@
 #define COLOR_SELECTED_OFF	0xd3e1f1U
 #define COLOR_SELECTED_NAME	0xffffffU
 #define COLOR_SELECTED_OFF_NAME	0x5b6778U
-#define COLOR_CURSOR		0x2f6fb7U
 
 /* One text the drawing drew: what, how, and the box it takes within the clip. */
 struct recorded {
@@ -78,7 +77,6 @@ struct scene {
 	const char *enter;
 	const char *space;
 	int narrows;
-	int console;
 	size_t rows;
 	size_t selected;
 	const struct row_spec *table;
@@ -205,7 +203,6 @@ static const struct row_spec long_rows[] = {
 };
 
 static void make_list(size_t index, struct zbl_menu_row *row);
-static void make_console(size_t index, struct zbl_menu_row *row);
 static void fail(const struct scene *scene, const struct size_spec *size, const char *what);
 static int base_width(const struct size_spec *size);
 static int share(const struct size_spec *size, int hundredths);
@@ -218,7 +215,6 @@ static void check_boxes(const struct scene *scene, const struct size_spec *size,
 static void check_words(const struct scene *scene, const struct size_spec *size);
 static void check_selected(const struct scene *scene, const struct size_spec *size, const uint32_t *pixels, const struct rect *panel);
 static void check_scroll(const struct scene *scene, const struct size_spec *size, const struct rect *highlight, int frame_top, int frame_bottom, int item);
-static void check_console(const struct scene *scene, const struct size_spec *size, const uint32_t *pixels);
 static int record_starts(const char *word);
 static int record_is(const char *word);
 static void bounds_of(const uint32_t *pixels, const struct size_spec *size, uint32_t color, struct rect *rect);
@@ -319,7 +315,6 @@ zbl_menu_page(
 	page->enter = shown->enter;
 	page->space = shown->space;
 	page->narrows = shown->narrows;
-	page->console = shown->console;
 	page->rows = shown->rows;
 	page->selected = shown->selected;
 }
@@ -368,56 +363,28 @@ make_list(
 	snprintf(row->detail, sizeof(row->detail), "Dec %zu 18:00", index % 28U + 1U);
 }
 
-/* Makes one line of the command line's output; the last is the line being typed. */
-static void
-make_console(
-	size_t index,
-	struct zbl_menu_row *row)
-{
-	row->kind = ZBL_MENU_ROW_TEXT;
-	if (index + 1U == shown->rows) {
-		row->kind = ZBL_MENU_ROW_TYPED;
-		snprintf(row->name, sizeof(row->name), "> %s", shown->selected % 2U == 0U ? long_typed + 40 : "kernel vmunix");
-		return;
-	}
-
-	if (index % 11U == 3U) {
-		row->name[0] = '\0';
-		return;
-	}
-	if (index % 7U == 2U) {
-		snprintf(row->name, sizeof(row->name), "%s", long_name);
-		return;
-	}
-	snprintf(row->name, sizeof(row->name), "output line %zu", index);
-}
-
 #define WARN_TEXT "The kernel and the system image are not of the same version. The system may not start."
 #define LINE_TEXT "kernel=rootpart:/boot/vmunix rootpart=PARTUUID=a8836ca0-91d2-4a1b-b7c3 swap0=PARTUUID=db1b3227-1111 login=graphical"
 #define NOTE_TEXT "zedBSD starts in 60 seconds unless a key is pressed."
 
 static const struct scene scenes[] = {
-	{ "main", "zedBSD", "Choose what to do. Nothing here changes the disk unless you save it.", "", "", NOTE_TEXT, "choose", "", 0, 0, 8U, 0U, main_rows, NULL },
-	{ "choose", "Choose what to start", "Start once keeps the saved settings as they are.", WARN_TEXT, LINE_TEXT, "", "choose", "", 0, 0, 7U, 0U, choose_rows, NULL },
-	{ "options", "Options", "Added to the ones zedbsd.cfg always has.", "", LINE_TEXT, "", "choose", "turn on or off", 0, 0, 10U, 4U, options_rows, NULL },
-	{ "system", "System", "An image is the whole system in one read-only file.", "", "", "", "choose", "", 0, 0, 5U, 3U, system_rows, NULL },
-	{ "system-off", "System", "An image is the whole system in one read-only file.", "boot0= names another partition, so an image cannot be chosen.", "", "", "choose", "", 0, 0, 5U, 4U, system_rows, NULL },
-	{ "save", "Save as the usual start?", "Written to zedbsd.cfg on the EFI partition. The file there now is kept as zedbsd.bak.", "If the system does not come up with the new settings, the next start uses the old ones.", LINE_TEXT, "", "choose", "", 0, 0, 2U, 0U, save_rows, NULL },
-	{ "failed", "zedBSD could not be started", "The kernel /boot/vmunix was not found on the zedBSD partition.", "", "", "", "choose", "", 0, 0, 6U, 0U, failed_rows, NULL },
-	{ "typed", "Type options", "One or more of name=value, with a blank between them.", "", "Example: xe.native=off display.mode=1920x1080", "", "keep", "", 0, 0, 1U, 0U, typed_rows, NULL },
-	{ "typed-long", "Type options", "One or more of name=value, with a blank between them.", "", "Example: xe.native=off display.mode=1920x1080", "", "keep", "", 0, 0, 1U, 0U, long_typed_rows, NULL },
-	{ "list-first", "Kernel", "Newest first. Type part of a name to narrow the list.", "", "", "", "choose", "", 1, 0, 1160U, 0U, NULL, make_list },
-	{ "list-middle", "Kernel", "Newest first. Type part of a name to narrow the list.", "", "", "", "choose", "", 1, 0, 1160U, 580U, NULL, make_list },
-	{ "list-last", "Kernel", "Newest first. Type part of a name to narrow the list.", "", "", "", "choose", "", 1, 0, 1160U, 1159U, NULL, make_list },
-	{ "list-second-last", "Kernel", "Newest first. Type part of a name to narrow the list.", "", "", "", "choose", "", 1, 0, 1160U, 1158U, NULL, make_list },
-	{ "long", "Kernel", "Newest first.", "", "", "", "choose", "turn on or off", 1, 0, 6U, 0U, long_rows, NULL },
-	{ "long-off", "Kernel", "Newest first.", "", "", "", "choose", "", 1, 0, 6U, 5U, long_rows, NULL },
-	{ "all-long", "Options", long_sub, long_warning, long_line, long_note, "choose", "turn on or off", 1, 0, 1160U, 580U, NULL, make_list },
-	{ "console-empty", "Command line", "Everything the menu does, typed.", "", "", "", "choose", "", 0, 1, 0U, 0U, NULL, make_console },
-	{ "console-5", "Command line", "Everything the menu does, typed.", "", "", "", "choose", "", 0, 1, 5U, 4U, NULL, make_console },
-	{ "console-600", "Command line", "Everything the menu does, typed.", "", "", "", "choose", "", 0, 1, 600U, 599U, NULL, make_console },
-	{ "console-short", "Command line", "Everything the menu does, typed.", "", "", "", "choose", "", 0, 1, 2U, 1U, NULL, make_console },
-	{ "none", "Recovery", "Starts a system image from the EFI partition.", "", "", "", "choose", "", 0, 0, 0U, 0U, main_rows, NULL }
+	{ "main", "zedBSD", "Choose what to do. Nothing here changes the disk unless you save it.", "", "", NOTE_TEXT, "choose", "", 0, 8U, 0U, main_rows, NULL },
+	{ "choose", "Choose what to start", "Start once keeps the saved settings as they are.", WARN_TEXT, LINE_TEXT, "", "choose", "", 0, 7U, 0U, choose_rows, NULL },
+	{ "options", "Options", "Added to the ones zedbsd.cfg always has.", "", LINE_TEXT, "", "choose", "turn on or off", 0, 10U, 4U, options_rows, NULL },
+	{ "system", "System", "An image is the whole system in one read-only file.", "", "", "", "choose", "", 0, 5U, 3U, system_rows, NULL },
+	{ "system-off", "System", "An image is the whole system in one read-only file.", "boot0= names another partition, so an image cannot be chosen.", "", "", "choose", "", 0, 5U, 4U, system_rows, NULL },
+	{ "save", "Save as the usual start?", "Written to zedbsd.cfg on the EFI partition. The file there now is kept as zedbsd.bak.", "If the system does not come up with the new settings, the next start uses the old ones.", LINE_TEXT, "", "choose", "", 0, 2U, 0U, save_rows, NULL },
+	{ "failed", "zedBSD could not be started", "The kernel /boot/vmunix was not found on the zedBSD partition.", "", "", "", "choose", "", 0, 6U, 0U, failed_rows, NULL },
+	{ "typed", "Type options", "One or more of name=value, with a blank between them.", "", "Example: xe.native=off display.mode=1920x1080", "", "keep", "", 0, 1U, 0U, typed_rows, NULL },
+	{ "typed-long", "Type options", "One or more of name=value, with a blank between them.", "", "Example: xe.native=off display.mode=1920x1080", "", "keep", "", 0, 1U, 0U, long_typed_rows, NULL },
+	{ "list-first", "Kernel", "Newest first. Type part of a name to narrow the list.", "", "", "", "choose", "", 1, 1160U, 0U, NULL, make_list },
+	{ "list-middle", "Kernel", "Newest first. Type part of a name to narrow the list.", "", "", "", "choose", "", 1, 1160U, 580U, NULL, make_list },
+	{ "list-last", "Kernel", "Newest first. Type part of a name to narrow the list.", "", "", "", "choose", "", 1, 1160U, 1159U, NULL, make_list },
+	{ "list-second-last", "Kernel", "Newest first. Type part of a name to narrow the list.", "", "", "", "choose", "", 1, 1160U, 1158U, NULL, make_list },
+	{ "long", "Kernel", "Newest first.", "", "", "", "choose", "turn on or off", 1, 6U, 0U, long_rows, NULL },
+	{ "long-off", "Kernel", "Newest first.", "", "", "", "choose", "", 1, 6U, 5U, long_rows, NULL },
+	{ "all-long", "Options", long_sub, long_warning, long_line, long_note, "choose", "turn on or off", 1, 1160U, 580U, NULL, make_list },
+	{ "none", "Recovery", "Starts a system image from the EFI partition.", "", "", "", "choose", "", 0, 0U, 0U, main_rows, NULL }
 };
 
 #define SCENE_COUNT	(sizeof(scenes) / sizeof(scenes[0]))
@@ -582,10 +549,7 @@ check_scene(
 
 	check_boxes(scene, size, &panel);
 	check_words(scene, size);
-	if (scene->console)
-		check_console(scene, size, pixels);
-	else
-		check_selected(scene, size, pixels, &panel);
+	check_selected(scene, size, pixels, &panel);
 
 	/* The same input draws the same picture. */
 	draw_scene(scene, size, &again);
@@ -728,26 +692,19 @@ check_words(
 	}
 
 	count = 0U;
-	if (scene->console) {
-		keys[count++] = "Enter";
-		keys[count++] = "run";
-		keys[count++] = "Esc";
-		keys[count++] = "back to the menu";
-	} else {
-		keys[count++] = "move";
-		keys[count++] = "Enter";
-		keys[count++] = scene->enter;
-		if (scene->space[0] != '\0') {
-			keys[count++] = "Space";
-			keys[count++] = scene->space;
-		}
-		if (scene->narrows) {
-			keys[count++] = "A-Z";
-			keys[count++] = "narrow";
-		}
-		keys[count++] = "Esc";
-		keys[count++] = "back";
+	keys[count++] = "move";
+	keys[count++] = "Enter";
+	keys[count++] = scene->enter;
+	if (scene->space[0] != '\0') {
+		keys[count++] = "Space";
+		keys[count++] = scene->space;
 	}
+	if (scene->narrows) {
+		keys[count++] = "A-Z";
+		keys[count++] = "narrow";
+	}
+	keys[count++] = "Esc";
+	keys[count++] = "back";
 	/* A typed line too long for its row shows its end. */
 	if (scene->table == long_typed_rows) {
 		length = strlen(long_typed);
@@ -892,56 +849,6 @@ check_scroll(
 	}
 }
 
-/* The command line ends at the bottom, shows no half line, and has its cursor. */
-static void
-check_console(
-	const struct scene *scene,
-	const struct size_spec *size,
-	const uint32_t *pixels)
-{
-	const struct recorded *lowest;
-	struct zbl_menu_row row;
-	struct rect cursor;
-	unsigned i;
-	size_t length;
-	size_t tail;
-	int line;
-
-	lowest = NULL;
-	for (i = 0U; i < record_count; i++) {
-		if (records[i].font != &zbl_font_mono)
-			continue;
-		if (records[i].cut)
-			fail(scene, size, "a line of the command line is cut");
-		if (lowest == NULL || records[i].top >= lowest->top)
-			lowest = &records[i];
-	}
-	if (scene->rows == 0U)
-		return;
-	if (lowest == NULL) {
-		fail(scene, size, "the command line is empty");
-		return;
-	}
-
-	/* The last line drawn is the end of the typed line. */
-	shown = scene;
-	zbl_menu_row(&fake_menu, scene->rows - 1U, &row);
-	length = strlen(row.name);
-	tail = strlen(lowest->text);
-	if (tail > length || strcmp(row.name + length - tail, lowest->text) != 0)
-		fail(scene, size, "the typed line is not at the bottom");
-
-	/* The cursor is there, at the bottom of the lines. */
-	bounds_of(pixels, size, COLOR_CURSOR, &cursor);
-	if (!cursor.found) {
-		fail(scene, size, "no cursor");
-		return;
-	}
-	line = (font_px(size, 110, 48) * 155 + 50) / 100;
-	if (cursor.bottom > lowest->clip_bottom || cursor.bottom <= lowest->clip_bottom - line)
-		fail(scene, size, "the cursor is not on the last line");
-}
-
 /* Writes a picture as a PPM file. */
 static void
 write_ppm(
@@ -980,7 +887,7 @@ pictures(
 	static const struct size_spec shots[] = {
 		{ 640U, 400U }, { 640U, 480U }, { 1366U, 768U }, { 1920U, 1080U }, { 3840U, 2160U }, { 1200U, 1920U }
 	};
-	static const char *const names[] = { "main", "choose", "options", "system", "system-off", "save", "failed", "typed", "list-middle", "long", "all-long", "console-600" };
+	static const char *const names[] = { "main", "choose", "options", "system", "system-off", "save", "failed", "typed", "list-middle", "long", "all-long" };
 	char path[512];
 	uint32_t *memory;
 	size_t stride;

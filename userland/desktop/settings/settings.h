@@ -1345,7 +1345,10 @@ struct se_password {
  * keys' own operations (i03): a new PIN kept from its step to the
  * registration that uses it, what the keys there are (asked, its request,
  * known), the part of an addition under way (its first PIN, or the
- * registration), and how many registrations a reset removed.
+ * registration), and how many registrations a reset removed; for the PIN
+ * card, which change (KL_ACCOUNT_CHANGE_*) was asked, and whether the
+ * security chip was refused as not the one used before (kept until a change
+ * goes through or the window ends).
  */
 enum se_keys_flow {
 	SE_KEYS_FLOW_NONE,
@@ -1376,6 +1379,8 @@ struct se_keys {
 	unsigned option_pin;
 	unsigned option_touch;
 	int weaker;
+	unsigned change;
+	int chip_changed;
 };
 
 /*
@@ -1739,6 +1744,9 @@ struct se_sound {
  * lift: whether they hold a pane and which
  * (SE_KINETIC_*), and whether it flies.  libkeiland's scroller does the
  * rest, as for every program: their velocity and the flight's slowing.
+ * past is how far past an end the pane shows (below 0 past its top), which
+ * its own scroll never is; started and from are when and where a flight
+ * began, for its line in the log.
  */
 #define SE_KINETIC_NONE		0
 #define SE_KINETIC_PAGE		1
@@ -1748,6 +1756,9 @@ struct se_kinetic {
 	int holding;
 	int pane;
 	int flying;
+	int past;
+	uint64_t started;
+	int from;
 	struct kl_scroller *scroller;
 };
 

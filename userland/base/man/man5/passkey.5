@@ -5,8 +5,9 @@ passkey \- the PINs and security keys of the accounts
 The file
 .I /etc/passkey
 holds the sign-in credentials of an account other than its password:
-a numeric PIN, the public keys of security keys (FIDO2), and the choice of
-which methods the account signs in with.
+a numeric PIN, the public keys of security keys (FIDO2), the recovery code of
+an account without a password, and the choice of which methods the account
+signs in with.
 The password itself is in
 .I /etc/shadow
 (see
@@ -71,6 +72,33 @@ is the SHA-512 crypt hash of the PIN, in the form of the password hash of
 .BR shadow (5).
 A PIN is 4 to 6 decimal digits.
 An account has at most one PIN line.
+.SS Recovery code
+.PP
+.RS
+.EX
+name:uid:recovery:hash
+.EE
+.RE
+.PP
+.I hash
+is the SHA-512 crypt hash of the account's recovery code, which is 20
+characters of the digits and the capital letters other than I, L, O and U.
+A code as it is typed is read with spaces and hyphens left out, small letters
+as large ones, O as 0, and I and L as 1.
+An account has at most one recovery line.
+.PP
+The line signs in only an account without a password
+.RB ( *passkey
+in
+.BR shadow (5)).
+It is not used up, and it is not one of the methods of the options line.
+It is removed when
+.BR passkey (8)
+sets the account's PIN with
+.BR set\-pin ,
+and with the account's other lines when the account is removed or its
+password is reset by account administration.
+A line left behind for an account that has a password signs in nobody.
 .SS Security key
 .PP
 .RS
@@ -148,6 +176,12 @@ account's list that the account has set up.
 When the list names neither the password nor a security key, the password is
 accepted too, because a PIN alone cannot be the first sign-in after the
 system starts.
+An account without a password
+.RB ( *passkey
+in
+.BR shadow (5))
+is never offered the password, and when it has set up nothing that its list
+names, it is offered all that it has.
 The console login,
 .BR su (1)
 and
