@@ -3,7 +3,8 @@
 # (BROWSER_SCROLL_TIMELINE=on): animationstart, animationiteration,
 # animationend and animationcancel as the scroll moves the animation through
 # its range, that the events of an animation along the document's time are as
-# before, and rangeStart and rangeEnd of a CSSAnimation: what they read, what
+# before, the playback rate of such an animation (playbackRate,
+# updatePlaybackRate, reverse()), and rangeStart and rangeEnd of a CSSAnimation: what they read, what
 # a script writes, which the style no longer changes, and the writes that
 # nothing takes (a removed element, a removed frame, a document with no view).
 # Last line: browser-scroll-timeline-events-host-test: PASS or FAIL.
@@ -36,12 +37,15 @@ cat > "$work/page.html" <<'HTML'
   .none { animation: k linear; animation-timeline: none; }
   .timed { animation: k 0.2s linear; }
   .wide { animation-range: cover; }
+  .still { animation: k linear; animation-timeline: scroll(self); }
 </style>
 <div class="scroller" id="s1"><div class="before"></div><div class="box one" id="one"></div><div class="after"></div></div>
 <div class="scroller" id="s2"><div class="before"></div><div class="box three" id="three"></div><div class="after"></div></div>
 <div class="scroller" id="s3"><div class="before"></div><div class="box none" id="none"></div><div class="after"></div></div>
 <div class="box" id="timed"></div>
 <div class="scroller" id="s4"><div class="before"></div><div class="box one" id="four"></div><div class="after"></div></div>
+<div class="scroller" id="s5"><div class="before"></div><div class="box one" id="five"></div><div class="after"></div></div>
+<div class="box still" id="still"></div>
 <iframe id="frame" width="300" height="300" srcdoc="<style>body{margin:0}#s{width:100px;height:100px;overflow:scroll}@keyframes k{to{z-index:100}}#b{width:10px;height:40px;animation:k linear;animation-timeline:view()}</style><div id=s><div style='height:200px'></div><div id=b></div><div style='height:300px'></div></div>"></iframe>
 <script>
 var failed = 0;
@@ -191,6 +195,76 @@ async function at(id, scroll) {
 	timed.rangeStart = '50%';
 	edge('document range written', timed.rangeStart, 'null', 50, 'percent');
 	check('document duration', timed.effect.getComputedTiming().duration, 200);
+	$('timed').classList.remove('timed');
+	await frame();
+	await frame();
+	take('timed');
+
+	/* The playback rate: contain is 42.857% long, a scroll of 155px a quarter into it. */
+	function ms(animation) { var time = animation.currentTime; return time === null ? null : Math.round(time.value * 1000); }
+	function z() { return getComputedStyle($('five')).zIndex; }
+	await at('s5', 155);
+	take('five');
+	var five = $('five').getAnimations()[0];
+	check('forwards', five.playbackRate + ' ' + ms(five) + ' ' + z(), '1 10714 25');
+	five.playbackRate = -1;
+	check('backwards', five.playbackRate + ' ' + ms(five) + ' ' + z() + ' ' + five.playState, '-1 32143 75 running');
+	await frame();
+	check('no event as it turns', take('five'), '');
+	await at('s5', 250);
+	check('finished backwards', ms(five) + ' ' + five.playState, '0 finished');
+	check('ended backwards', take('five'), 'end:0');
+	await at('s5', 0);
+	check('over it, backwards', take('five'), 'start:0 end:0');
+	await at('s5', 155);
+	take('five');
+
+	five.reverse();
+	await five.ready;
+	await frame();
+	check('reversed', five.playbackRate + ' ' + ms(five) + ' ' + z(), '1 10714 25');
+	five.updatePlaybackRate(-1);
+	check('not at once', five.playbackRate, 1);
+	await five.ready;
+	await frame();
+	check('updated', five.playbackRate + ' ' + ms(five) + ' ' + z(), '-1 32143 75');
+
+	/* At a rate of 0 its time stands, and follows the range again after. */
+	five.playbackRate = 0;
+	await at('s5', 170);
+	check('standing', five.playbackRate + ' ' + ms(five) + ' ' + five.playState, '0 32143 running');
+	five.playbackRate = 1;
+	check('going again', ms(five), 21429);
+
+	/* Turned while paused: the time is kept, and a play takes it from the range. */
+	await at('s5', 155);
+	five.pause();
+	five.playbackRate = -1;
+	await at('s5', 170);
+	check('paused and turned', ms(five) + ' ' + five.playState, '10714 paused');
+	five.play();
+	await five.ready;
+	await frame();
+	check('played backwards', ms(five) + ' ' + five.playState, '21429 running');
+
+	/* A time a script writes runs backwards from it. */
+	five.currentTime = CSS.percent(20);
+	await at('s5', 155);
+	check('from a written time', ms(five), 30714);
+	five.finish();
+	check('finish backwards', ms(five) + ' ' + five.playState, '0 finished');
+
+	/* A timeline with no time takes no reverse(); one along the document's time takes no rate. */
+	var still = $('still').getAnimations()[0];
+	try { still.reverse(); check('reverse without a time', 'no error', 'InvalidStateError'); }
+	catch (e) { check('reverse without a time', e.name, 'InvalidStateError'); }
+	$('timed').classList.add('timed');
+	await frame();
+	var plain = $('timed').getAnimations()[0];
+	plain.playbackRate = -1;
+	plain.updatePlaybackRate(2);
+	plain.reverse();
+	check('document rate', plain.playbackRate, 1);
 	$('timed').classList.remove('timed');
 	await frame();
 	await frame();
