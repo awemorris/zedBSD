@@ -17,8 +17,8 @@
  * exit status is 0 for ok, 1 for fail, 2 for an internal error.  It reads
  * nothing from its command line or its environment.
  *
- * set-pin also writes a password into /etc/shadow.  Passwords and PINs are
- * checked here with the C library's crypt() alone;
+ * set-pin also writes a password into /etc/shadow.  Passwords, PINs and
+ * recovery codes are checked here with the C library's crypt() alone;
  * the security key style is passkey-fido2's (/usr/libexec/passkey-fido2,
  * ws172-p003), which gets the same request, as do a key's own operations
  * (ws199-p001: key-info, key-set-pin, key-change-pin, key-reset,
@@ -30,9 +30,14 @@
  *
  * The wrong PINs in a row are counted here (tries.h), whichever program
  * asks; five turn the PIN off until the password or a key proves the account.
+ *
+ * An account without a password may also sign in with its recovery code
+ * (recovery.h).  Wrong codes are not counted: a code of 100 bits cannot be
+ * guessed, and a count would let anybody shut the account's last way in.
  */
 
 #include "passkey.h"
+#include "recovery.h"
 #include "tries.h"
 
 #include "userland/base/common/account.h"
@@ -78,6 +83,7 @@ static enum account_kind passkey_shadow_kind(const char *name, uid_t uid);
 static int passkey_usable(const char *name, uid_t uid);
 static int passkey_file(char *text, size_t capacity, size_t *length, int need_private);
 static int passkey_auth_pin(const char *name, uid_t uid, char *pin);
+static int passkey_auth_recovery(const char *name, uid_t uid, char *code);
 static int passkey_styles(const char *name, uid_t uid, int enrolled);
 static int passkey_change_pin(const char *name, uid_t uid, const char *pin);
 static int passkey_set_pin(const char *name, uid_t uid, const char *pin, const char *password);
@@ -174,6 +180,13 @@ main(
 		status = passkey_styles(request.fields[1], account.pw_uid, 1);
 		break;
 	case PASSKEY_OP_AUTH:
+		/* The recovery code is none of the sign-in methods, so the account's choice of them does not turn it off. */
+		same = strcmp(request.fields[2], "recovery");
+		if (same == 0) {
+			status = passkey_auth_recovery(request.fields[1], account.pw_uid, request.fields[3]);
+			break;
+		}
+
 		/* A method the account turned off is refused before its secret is looked at (WS200). */
 		secret = request.fields[3];
 		method = PASSKEY_METHOD_PASSWORD;
@@ -522,6 +535,85 @@ passkey_auth_pin(
 	passkey_tries_end(descriptor, good);
 	if (!good)
 		return passkey_fail("bad-secret");
+
+	/* Succeeded. */
+	return passkey_ok(uid, NULL);
+}
+
+/*
+ * Checks a recovery code against the account's line, and wipes it.  Only an
+ * account without a password signs in with one; the line stays, and signs in
+ * again until a password is set.
+ */
+static int
+passkey_auth_recovery(
+	const char *name,
+	uid_t uid,
+	char *code)
+{
+	static char text[PASSKEY_FILE_MAX];
+	char line[PASSKEY_REQUEST_MAX];
+	char typed[PASSKEY_RECOVERY_SIZE];
+	enum account_kind kind;
+	const char *hash;
+	char *made;
+	size_t length;
+	int good;
+	int same;
+	int error;
+
+	/* An account with a password signs in with it, whatever line was left behind. */
+	kind = passkey_shadow_kind(name, uid);
+	if (kind == ACCOUNT_KIND_HASH) {
+		passkey_wipe(code, strlen(code));
+		return passkey_fail("not-enrolled");
+	}
+
+	/* A locked, empty or expired account, or one of the system's, signs in with nothing. */
+	if (kind != ACCOUNT_KIND_PASSKEY) {
+		passkey_wipe(code, strlen(code));
+		return passkey_fail("locked-account");
+	}
+
+	/* The code as it is hashed, however it was typed; the typed text is not needed after it. */
+	error = passkey_recovery_normalize(code, typed);
+	passkey_wipe(code, strlen(code));
+	if (error != 0)
+		return passkey_fail("bad-secret");
+
+	/* A private file with the account's recovery line. */
+	error = passkey_file(text, sizeof(text), &length, 1);
+	if (error == 0)
+		error = passkey_record_find(text, length, name, uid, "recovery", 0U, line, sizeof(line));
+	if (error != 0) {
+		passkey_wipe(typed, sizeof(typed));
+		return passkey_fail(error == EPERM ? "internal" : "not-enrolled");
+	}
+
+	/* The hash after "name:uid:recovery:". */
+	hash = strstr(line, ":recovery:");
+	if (hash == NULL) {
+		passkey_wipe(typed, sizeof(typed));
+		return passkey_fail("not-enrolled");
+	}
+	hash += strlen(":recovery:");
+
+	/* The code hashed as the account's was. */
+	made = crypt(typed, hash);
+	passkey_wipe(typed, sizeof(typed));
+	good = 0;
+	if (made != NULL) {
+		same = strcmp(made, hash);
+		if (same == 0)
+			good = 1;
+	}
+
+	/* A wrong code is only refused; nothing is counted. */
+	if (!good)
+		return passkey_fail("bad-secret");
+
+	/* The account is proved, so its PIN's tries start again, before the answer is out. */
+	passkey_tries_clear(uid);
 
 	/* Succeeded. */
 	return passkey_ok(uid, NULL);
