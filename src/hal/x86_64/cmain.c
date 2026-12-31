@@ -10,6 +10,7 @@
  */
 
 #include <hal/hal.h>
+#include <kern/boot-banner.h>
 #include "asm.h"
 #include "bsp.h"
 #include "space.h"
@@ -25,11 +26,6 @@
 #include "bsp-pcat/lapic.h"
 #include "bsp-pcat/idle-suspend.h"
 #include "debug-log.h"
-
-/* The version, from VERSION: the Makefile defines it on the command line. */
-#ifndef ZEDBSD_VERSION
-#error ZEDBSD_VERSION is not defined
-#endif
 
 void prekern_amd64_page_init(void);
 void prekern_amd64_range_page_init(void);
@@ -52,6 +48,9 @@ prekern_amd64_cmain(
 	prekern_bsp_boot_init(raw_boot_info);
 	prekern_pcat_cons_init();
 
+	/* The banner is the first thing the kernel says on the screen. */
+	hal_puts(kern_boot_banner_for_hal());
+
 	/* Enables the boot CPU's execution environment, which cannot fail here. */
 	error = amd64_cpu_init();
 	if (error != 0)
@@ -64,8 +63,6 @@ prekern_amd64_cmain(
 	/* Establishes and selects the boot CPU's private state. */
 	prekern_amd64_percpu_bootstrap();
 
-	hal_puts("\nzedBSD " ZEDBSD_VERSION "\n");
-	hal_puts("zedBSD amd64 HAL\n");
 	hal_puts("hal: starting the HAL\n");
 
 	/* Fixes where the image is before anything converts its addresses. */

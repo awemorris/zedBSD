@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 //
-// The compiling of a module away from the thread of a window or a Worker (BROWSER_WASM=1): the promise forms of a
+// The compiling of a module away from the thread of a window or a Worker: the promise forms of a
 // module of 16 KiB or more answer in a later task, the others as they did.  later-page.html loads this file in a
 // window and in a Worker.  Prints WASMLATER PASS name / WASMLATER FAIL name why, and WASMLATER DONE name-of-the-world.
 

@@ -19,7 +19,7 @@
  * converts values and makes the functions that cross between scripts and
  * WebAssembly.
  *
- * The object is hidden unless the environment variable BROWSER_WASM is 1.
+ * Scripts see the object unless the environment variable BROWSER_WASM is 0.
  */
 
 #ifndef KEILAND_BROWSER_WASM_API_H
@@ -37,7 +37,7 @@
  */
 #define WASM_API_LATER_BYTES	(16U * 1024U)
 
-/* Tells whether the environment asks for the WebAssembly object (BROWSER_WASM=1); read once, any thread (api.c). */
+/* Tells whether scripts see the WebAssembly object, which BROWSER_WASM=0 hides; read once, any thread (api.c). */
 int wasm_api_wanted(void);
 
 /* Makes the WebAssembly object of a realm, for the first read of its name: 0, or an errno value (api.c). */

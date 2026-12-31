@@ -3,9 +3,9 @@
 <!-- Copyright (C) 2026 Awe Morris -->
 <!-- SPDX-License-Identifier: Zlib -->
 <!--
-  The WebAssembly object in a window, a Worker and a frame.  Without BROWSER_WASM=1 it is hidden in all three, and the
-  page only checks that ("hidden ..." checks); with it the window and the worker have it, and the frame has one of
-  its own ("shown ..." checks).  Prints WASMAPI PASS name / WASMAPI FAIL name why, and WASMAPI DONE.
+  The WebAssembly object in a window, a Worker, a frame and a sandboxed frame.  With BROWSER_WASM=0 it is hidden in all
+  four, and the page only checks that ("hidden ..." checks); otherwise the window and the worker have it, and each
+  frame has one of its own ("shown ..." checks).  Prints WASMAPI PASS name / WASMAPI FAIL name why, and WASMAPI DONE.
 -->
 <html><body><script>
 function report(name, passed, why) {
@@ -39,6 +39,22 @@ function fromWorker() {
 	});
 }
 
+// What a frame of an opaque origin says of the object, and of a module it compiles and instantiates.
+function fromSandbox() {
+	return new Promise(function (resolve) {
+		var sandboxed = document.createElement('iframe');
+		sandboxed.sandbox = 'allow-scripts';
+		sandboxed.srcdoc = '<script>if (!("WebAssembly" in window)) parent.postMessage("hidden", "*"); else ' +
+		    'WebAssembly.instantiate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])).then(function (pair) {' +
+		    'parent.postMessage(origin + " " + (pair.instance instanceof WebAssembly.Instance), "*"); });<' + '/script>';
+		addEventListener('message', function (event) {
+			if (event.source === sandboxed.contentWindow)
+				resolve(event.data);
+		});
+		document.body.appendChild(sandboxed);
+	});
+}
+
 var empty = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
 var frame = document.createElement('iframe');
 document.body.appendChild(frame);
@@ -51,6 +67,7 @@ onload = async function () {
 		is(group + ' window', typeof WebAssembly, 'undefined');
 		is(group + ' frame', 'WebAssembly' in other, false);
 		is(group + ' worker', await fromWorker(), 'hidden');
+		is(group + ' sandbox', await fromSandbox(), 'hidden');
 	} else {
 		var found = Object.getOwnPropertyDescriptor(window, 'WebAssembly');
 		is(group + ' window attributes', [found.writable, found.enumerable, found.configurable].join(), 'true,false,true');
@@ -240,6 +257,7 @@ onload = async function () {
 		is(group + ' realm-gone runs no getter', getterRuns, 0);
 
 		is(group + ' worker', await fromWorker(), 'object,true,0,CompileError,3,true,DataCloneError,true');
+		is(group + ' sandbox', await fromSandbox(), 'null true');
 	}
 	console.log('WASMAPI DONE');
 };

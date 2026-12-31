@@ -1,0 +1,34 @@
+<!doctype html><meta charset=utf-8><title>site</title><p>sign in</p>
+<script>
+// site.html?c=<case>&idp=<origin>: one shape of a sign-in by a popup, written after what published libraries do.  A click
+// runs it; each step is told on the console after "L ".
+var APP = location.origin, IDP = new URLSearchParams(location.search).get('idp'), c = new URLSearchParams(location.search).get('c');
+var w = null, done = false, n = 0;
+function log(s) { console.log('L ' + s); }
+function t(f) { try { return String(f()); } catch (e) { return e.name; } }
+function idp(end, extra) { return IDP + '/idp.html?step=1&end=' + end + '&app=' + encodeURIComponent(APP) + (extra || ''); }
+function state() { return 'closed=' + t(function () { return w.closed; }) + ' href=' + t(function () { return w.location.href; }).replace(/:\d+/, '') + ' hash=' + t(function () { return w.location.hash; }); }
+function finish(s) { if (done) return; done = true; log(s); log('close: ' + t(function () { return w.close(); }) + ' then ' + 'closed=' + w.closed); setTimeout(function () { log('later closed=' + w.closed); }, 500); }
+addEventListener('message', function (e) {
+  if (e.source !== w) return;
+  log('message from ' + e.origin.replace(/:\d+$/, '') + ' source===w ' + (e.source === w) + ' data=' + JSON.stringify(e.data) + ' ports=' + e.ports.length);
+  finish('done by message');
+});
+function poll(ms) { var id = setInterval(function () { var h = ''; if (done) return clearInterval(id); if (w.closed) { clearInterval(id); return log('poll: closed'); } try { h = w.location.href; } catch (e) { n++; } if (h && h !== 'about:blank') { clearInterval(id); log('threw before: ' + (n > 0)); finish('poll: ' + state()); } }, ms); }
+var CASES = {
+  // A blank window first, the address later; its address is watched until it is back at this origin.
+  blank: function () { w = open('about:blank', 'win.x', 'width=483,height=600'); log('blank: ' + state() + ' opener=' + t(function () { return w.opener === window; }) + ' title=' + t(function () { return w.document.title = 'x'; })); w.focus(); setTimeout(function () { log('assign: ' + t(function () { return w.location.assign(idp('hash')); })); poll(50); }, 200); },
+  // An empty address, then location.href; the account's page posts to the opener.
+  empty: function () { w = open('', 'sign:popup', 'width=400,height=600'); w.location.href = idp('post'); },
+  // No address at all, location.replace; the page of this origin posts to the opener.
+  replace: function () { w = open(undefined, '_blank', 'popup=yes,width=500'); w.location.replace(idp('samepost')); },
+  // The address at once; the account's page posts a string and closes itself.
+  string: function () { w = open(idp('string'), 'token_window_1', 'toolbar=no,width=500,height=600'); w.focus(); },
+  // A form of this page sent to the window it opened.
+  form: function () { w = open('about:blank', 'pay'); var f = document.createElement('form'); f.method = 'post'; f.action = idp('post'); f.target = 'pay'; var i = document.createElement('input'); i.type = 'hidden'; i.name = 'code'; i.value = '1'; f.appendChild(i); document.body.appendChild(f); f.submit(); },
+  // The person closes nothing, the popup closes itself with no answer.
+  closes: function () { w = open(idp('close'), 'x'); poll(50); }
+};
+var ran = false;
+onclick = function () { if (ran) return; ran = true; log('case ' + c); CASES[c](); };
+</script>

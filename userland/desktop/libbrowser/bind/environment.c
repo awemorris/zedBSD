@@ -3360,11 +3360,6 @@ environment_install_window(
 	if (error != 0)
 		return vm_pin_return(window->realm->heap, mark, error);
 
-	/* Browsing-context relatives are live accessors on Window's prototype. */
-	error = bind_window_global_value(realm, "opener", VM_VALUE_NULL, VM_PROPERTY_CONFIGURABLE, 1);
-	if (error != 0)
-		return vm_pin_return(window->realm->heap, mark, error);
-
 	/* The count of the window's frames (length) is the prelude's: it counts the windows of the document's frames. */
 
 	/* The window's name is an accessor: a frame's is its element's. */
@@ -3711,7 +3706,7 @@ environment_navigator_agent_data(
 	unsigned count,
 	vm_value *result)
 {
-	struct net_agent_brand brands[3];
+	struct net_agent_brand brands[NET_AGENT_BRANDS];
 	char text[512];
 	const char *family;
 	const char *bits;
@@ -3732,7 +3727,7 @@ environment_navigator_agent_data(
 	net_agent_platform_version(version, sizeof(version));
 
 	/* The fields, one string. */
-	length = (size_t)snprintf(text, sizeof(text), "%s|%s|%s|%s|%s|%s", WB_AGENT_OWN_MAJOR, WB_AGENT_OWN_FULL, family, bits, version, WB_AGENT_PLATFORM);
+	length = (size_t)snprintf(text, sizeof(text), "%s|%s|%s|%s|%s|%s", WB_AGENT_MAJOR, WB_AGENT_BUILD, family, bits, version, WB_AGENT_PLATFORM);
 	number = net_agent_brands(brands);
 	length += (size_t)snprintf(text + length, sizeof(text) - length, "|%u", (unsigned)number);
 	for (index = 0; index < number && length < sizeof(text); index++)

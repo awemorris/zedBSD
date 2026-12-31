@@ -95,6 +95,7 @@ static const struct glsl_type *link_input_type(const struct glsl_shader *consume
 static const struct glsl_type *link_output_type(const struct glsl_shader *producer, const struct glsl_symbol *output);
 static unsigned link_place_outputs(struct glsl_shader *producer, unsigned patch, unsigned location);
 static void link_outputs(struct link_state *state, struct glsl_shader *fragment);
+static unsigned link_draw_outputs(const struct glsl_shader *fragment);
 static struct glsl_symbol *link_find(struct glsl_shader *shader, const char *name, unsigned where);
 static struct glsl_symbol *link_find_varying(struct glsl_shader *producer, struct glsl_symbol *input, const struct glsl_type *type);
 static int link_take_output(struct link_state *state, struct glsl_symbol *symbol, unsigned char taken[2][LINK_MAX_LOCATIONS]);
@@ -326,6 +327,7 @@ glsl_link_pipeline(
 
 	/* The fragment outputs and the captured outputs. */
 	link_outputs(state, fragment);
+	program->draw_outputs = link_draw_outputs(fragment);
 	link_captures(state, capturing, captures, capture_count);
 	if (state->errors != 0U)
 		longjmp(state->failure, 1);
@@ -1365,6 +1367,45 @@ link_outputs(
 	/* Both kinds cannot be written together. */
 	if (builtins > 1U || (builtins != 0U && outputs != 0U))
 		link_error(state, "the fragment shader writes more than one of gl_FragColor, gl_FragData and its own outputs");
+}
+
+/* Returns the draw buffers (bit i draw buffer i) a linked fragment shader writes. */
+static unsigned
+link_draw_outputs(
+	const struct glsl_shader *fragment)
+{
+	const struct glsl_symbol *symbol;
+	unsigned outputs;
+	unsigned location;
+	unsigned end;
+
+	/* Each output the code writes. */
+	outputs = 0U;
+	for (symbol = fragment->globals; symbol != NULL; symbol = symbol->next_global) {
+		if (!symbol->used || !symbol->written || symbol->where != GLSL_VAR_OUTPUT)
+			continue;
+
+		/* gl_FragColor is draw buffer 0, or every one when it broadcasts. */
+		if (symbol->builtin == GLSL_BUILTIN_FRAG_COLOR) {
+			outputs |= 1U;
+			if (symbol == fragment->broadcast)
+				outputs |= (1U << fragment->draw_buffers) - 1U;
+		}
+
+		/* gl_FragData: the elements main's code writes. */
+		if (symbol->builtin == GLSL_BUILTIN_FRAG_DATA)
+			outputs |= symbol->written_elements & symbol->elements;
+
+		/* The shader's own outputs: their locations. */
+		if (symbol->builtin != GLSL_BUILTIN_NONE)
+			continue;
+		end = symbol->location + glsl_type_locations(symbol->type);
+		for (location = symbol->location; location < end && location < 32U; location++)
+			outputs |= 1U << location;
+	}
+
+	/* Succeeded: the draw buffers. */
+	return outputs;
 }
 
 /* Marks the locations a fragment output takes; -1 (reported) when one is taken already or out of range. */

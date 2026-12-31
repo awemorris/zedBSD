@@ -511,6 +511,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/indexed-upgrade.c \
 	$(LIBBROWSER_DIR)/storage/indexed-site.c \
 	$(LIBBROWSER_DIR)/storage/indexed-repair.c \
+	$(LIBBROWSER_DIR)/storage/indexed-door.c \
 	$(LIBBROWSER_DIR)/storage/indexed-read.c \
 	$(LIBBROWSER_DIR)/storage/indexed-message.c \
 	$(LIBBROWSER_DIR)/storage/indexed-engine.c \
@@ -545,6 +546,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/importmap.c \
 	$(LIBBROWSER_DIR)/page/geometry.c \
 	$(LIBBROWSER_DIR)/page/storage.c \
+	$(LIBBROWSER_DIR)/page/indexed-key.c \
 	$(LIBBROWSER_DIR)/page/images.c \
 	$(LIBBROWSER_DIR)/page/svg.c \
 	$(LIBBROWSER_DIR)/page/svg-filter-read.c \
