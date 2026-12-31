@@ -137,6 +137,8 @@ struct rf_change {
 	uint64_t cursor;		/* the units before it the server has, as of cursor_epoch and cursor_asks */
 	uint64_t cursor_epoch;
 	uint64_t cursor_asks;
+	int64_t grow_due_ms;		/* when what the file grew by is sent next */
+	int grow_off;			/* the server's file is not the known one: nothing is sent while it grows */
 	int settled;			/* rf_changes_halt or close has seen it */
 };
 
@@ -194,5 +196,6 @@ void rf_change_fit(struct rf_change *change, uint64_t size);
 void rf_change_forget(struct rf_change *change);
 void rf_change_forget_beyond(struct rf_change *change, uint64_t size);
 int rf_change_send_units(struct change_sender *sender, struct rf_change *change, uint64_t size);
+int rf_change_send_grown(struct change_sender *sender, struct rf_change *change, uint64_t first, uint64_t end);
 
 #endif

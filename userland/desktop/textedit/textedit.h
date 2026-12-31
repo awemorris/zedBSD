@@ -467,7 +467,7 @@ struct te_app {
 	double scroll_x;
 	double scroll_y;
 
-	/* The fingers' selection in the text (libkeiland's text view touch: one finger selects, two scroll), and whether its handles are drawn. */
+	/* The fingers' selection in the text (libkeiland's text view touch: one finger scrolls, a long press selects, the handles move the ends), and whether its handles are drawn. */
 	struct kl_text_touch touch;
 	int handles_shown;
 
