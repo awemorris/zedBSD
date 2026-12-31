@@ -32,6 +32,8 @@ static void webgpu_dispatch_buffer_destroy(struct webgpu_session *session, void 
 static void webgpu_dispatch_write_buffer(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_module(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_module_info(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_compute_pipeline(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_pipeline_group_layout(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_free_block(const struct webgpu_command_info *info, const void *command);
 
 /*
@@ -54,7 +56,10 @@ static const struct webgpu_command_info webgpu_command_table[WEBGPU_OP_COUNT] = 
 	{sizeof(struct webgpu_command_buffer_name), webgpu_dispatch_buffer_destroy, -1, 0},
 	{sizeof(struct webgpu_command_write_buffer), webgpu_dispatch_write_buffer, (int)offsetof(struct webgpu_command_write_buffer, data), 0},
 	{sizeof(struct webgpu_command_module), webgpu_dispatch_module, (int)offsetof(struct webgpu_command_module, source), 0},
-	{sizeof(struct webgpu_command_module_info), webgpu_dispatch_module_info, -1, 1}
+	{sizeof(struct webgpu_command_module_info), webgpu_dispatch_module_info, -1, 1},
+	{sizeof(struct webgpu_command_compute_pipeline), webgpu_dispatch_compute_pipeline, -1, 0},
+	{sizeof(struct webgpu_command_compute_pipeline), webgpu_dispatch_compute_pipeline, -1, 1},
+	{sizeof(struct webgpu_command_pipeline_group_layout), webgpu_dispatch_pipeline_group_layout, -1, 0}
 };
 
 /*
@@ -397,6 +402,36 @@ webgpu_dispatch_module_info(
 	/* The device layer answers the promise. */
 	info = command;
 	webgpu_module_info(info->module, info->promise);
+}
+
+/* Makes a compute pipeline. */
+static void
+webgpu_dispatch_compute_pipeline(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_compute_pipeline *make;
+
+	UNUSED_PARAMETER(session);
+
+	/* The device layer checks and makes it. */
+	make = command;
+	webgpu_compute_pipeline_create(make->device, make->pipeline, make->layout, &make->stage, make->label, make->promise);
+}
+
+/* Answers getBindGroupLayout. */
+static void
+webgpu_dispatch_pipeline_group_layout(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_pipeline_group_layout *get;
+
+	UNUSED_PARAMETER(session);
+
+	/* The device layer fills the handle. */
+	get = command;
+	webgpu_pipeline_group_layout(get->pipeline, get->index, get->layout);
 }
 
 /* Frees the block of a command, if its operation has one. */

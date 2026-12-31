@@ -48,6 +48,7 @@ main(
 	test_client_cases();
 	test_layout_cases();
 	test_module_cases();
+	test_pipeline_cases();
 
 	/* Reports the outcome. */
 	if (failures != 0) {

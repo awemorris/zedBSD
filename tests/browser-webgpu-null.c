@@ -100,6 +100,7 @@ null_make(
 	int failed;
 
 	null = native;
+	null->makes++;
 
 	/* Fails when the test asked for it. */
 	failed = null_failing(null, NULL_MAKE);

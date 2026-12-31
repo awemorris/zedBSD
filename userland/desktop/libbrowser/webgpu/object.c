@@ -17,6 +17,7 @@
 #include "webgpu/device.h"
 #include "webgpu/layout-object.h"
 #include "webgpu/module.h"
+#include "webgpu/pipeline.h"
 #include "webgpu/session.h"
 
 #include <assert.h>
@@ -50,7 +51,7 @@ static const struct webgpu_object_kind webgpu_object_kinds[WEBGPU_KIND_COUNT] = 
 	{sizeof(struct webgpu_pipeline_layout), webgpu_pipeline_layout_free, "PipelineLayout"},
 	{0, NULL, "BindGroup"},
 	{sizeof(struct webgpu_module), webgpu_module_free, "ShaderModule"},
-	{0, NULL, "ComputePipeline"},
+	{sizeof(struct webgpu_compute_pipeline), webgpu_compute_pipeline_free, "ComputePipeline"},
 	{0, NULL, "RenderPipeline"},
 	{0, NULL, "CommandEncoder"},
 	{0, NULL, "ComputePassEncoder"},
