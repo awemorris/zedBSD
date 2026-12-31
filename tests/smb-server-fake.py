@@ -50,6 +50,7 @@ number of the connection, from 1):
     request C COMMAND mid=N charge=N credits=N signed=0|1 sealed=0|1 related=0|1 tree=N size=N
     answer C COMMAND mid=N status=%08x credits=N signed=0|1 sealed=0|1
     login C NAME account|guest|anonymous dialect=%04x cipher=N signing=N spn=TEXT
+    session C id=%016x previous=%016x
     fault C NAME
     open C FID SHARE/PATH
     close C FID
@@ -57,6 +58,8 @@ number of the connection, from 1):
     left C N
     end C window=N
 
+"session" follows each "login": the number of the session, and the number the
+client named as the session it replaces (0 when it named none).
 FID is the number of the handle; "close" is written for a CLOSE, and "left"
 gives the handles still open when the connection ended.
 

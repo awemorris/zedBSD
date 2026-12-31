@@ -658,6 +658,9 @@ bind_frame_install(
 		host.request = parent->host.request;
 		host.request_cancel = parent->host.request_cancel;
 		host.request_leave = parent->host.request_leave;
+
+		/* What other threads finish for it wakes the page's thread, as for its parent. */
+		host.thread_wake = parent->host.thread_wake;
 		host.socket_open = parent->host.socket_open;
 		host.socket_drop = parent->host.socket_drop;
 		host.socket_send = parent->host.socket_send;

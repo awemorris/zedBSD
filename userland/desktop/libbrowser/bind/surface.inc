@@ -90,6 +90,8 @@ int bind_svg_script_type_set(struct vm_realm *realm, vm_value this_value, const 
 int bind_typed_om_factory(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_webgl_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_webgl_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_webgpu_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_webgpu_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_window_bar_prop_visible(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_window_external_ignore(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
@@ -132,7 +134,7 @@ static const char *const surface_group_names[] = {
  * Object.getOwnPropertyNames; the names are those of the WHATWG and W3C
  * specifications that define the interfaces.
  */
-#define SURFACE_MEMBER_COUNT 1977
+#define SURFACE_MEMBER_COUNT 1980
 static const struct surface_member surface_members[] = {
 	/* WebGLShaderPrecisionFormat */
 	{ "rangeMin", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0, 0.0, NULL, bind_webgl_get, NULL },
@@ -2235,6 +2237,10 @@ static const struct surface_member surface_members[] = {
 	{ "extractable", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_BOOLEAN, 0, 0, 0, 0.0, NULL, bind_subtle_key_extractable, NULL },
 	{ "algorithm", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0, 0.0, NULL, bind_subtle_key_algorithm, NULL },
 	{ "usages", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0, 0.0, NULL, bind_subtle_key_usages, NULL },
+	/* GPU */
+	{ "wgslLanguageFeatures", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0, 0.0, NULL, bind_webgpu_get, NULL },
+	{ "getPreferredCanvasFormat", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0, 0.0, NULL, bind_webgpu_call, NULL },
+	{ "requestAdapter", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0, 0.0, NULL, bind_webgpu_call, NULL },
 	/* StorageManager */
 	{ "estimate", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "persisted", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0, 0.0, NULL, NULL, NULL },
@@ -2300,7 +2306,7 @@ static const struct surface_member surface_members[] = {
 };
 
 /* The interfaces, namespaces and aliases the table holds, by surface number (the observed order of their names). */
-#define SURFACE_INTERFACE_COUNT 218
+#define SURFACE_INTERFACE_COUNT 220
 static const struct surface_interface surface_interfaces[] = {
 	{ "webkitURL", SURFACE_ALIAS, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 5, 0, 0, NULL, NULL, 0, 0 }, /* 0 */
 	{ "WebKitMutationObserver", SURFACE_ALIAS, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 4, 0, 0, NULL, NULL, 0, 0 }, /* 1 */
@@ -2512,14 +2518,16 @@ static const struct surface_interface surface_interfaces[] = {
 	{ "AudioBuffer", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_SCRIPT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 16, SURFACE_PARENT_OBJECT, 0, 0, 1, NULL, NULL, 1903, 7 }, /* 207 */
 	{ "AnalyserNode", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_SCRIPT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 16, SURFACE_PARENT_OBJECT, 202, 0, 1, NULL, NULL, 1910, 9 }, /* 208 */
 	{ "CryptoKey", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1919, 4 }, /* 209 */
-	{ "StorageManager", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1923, 4 }, /* 210 */
-	{ "SubtleCrypto", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1927, 18 }, /* 211 */
-	{ "Lock", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 3, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1945, 2 }, /* 212 */
-	{ "LockManager", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 3, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1947, 2 }, /* 213 */
-	{ "CSSFontFeatureValuesRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_GLOBAL, 1, SURFACE_PARENT_OBJECT, 3, 0, 0, NULL, NULL, 1949, 7 }, /* 214 */
-	{ "PerformanceLongAnimationFrameTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 1956, 8 }, /* 215 */
-	{ "PerformanceScriptTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 1964, 11 }, /* 216 */
-	{ "QuotaExceededError", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_NATIVE, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_DOM_EXCEPTION, 0, 0, bind_quota_exceeded_construct, NULL, 1975, 2 }, /* 217 */
+	{ "GPU", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1923, 3 }, /* 210 */
+	{ "GPUAdapter", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1926, 0 }, /* 211 */
+	{ "StorageManager", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1926, 4 }, /* 212 */
+	{ "SubtleCrypto", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1930, 18 }, /* 213 */
+	{ "Lock", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 3, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1948, 2 }, /* 214 */
+	{ "LockManager", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 3, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1950, 2 }, /* 215 */
+	{ "CSSFontFeatureValuesRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_GLOBAL, 1, SURFACE_PARENT_OBJECT, 3, 0, 0, NULL, NULL, 1952, 7 }, /* 216 */
+	{ "PerformanceLongAnimationFrameTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 1959, 8 }, /* 217 */
+	{ "PerformanceScriptTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 1967, 11 }, /* 218 */
+	{ "QuotaExceededError", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_NATIVE, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_DOM_EXCEPTION, 0, 0, bind_quota_exceeded_construct, NULL, 1978, 2 }, /* 219 */
 };
 
 /* The local names of the SVG elements whose objects have an interface of the table, with its surface number. */
@@ -3517,8 +3525,8 @@ static const struct surface_order surface_order[] = {
 	{ "DeviceMotionEventRotationRate", -1 },
 	{ "DeviceOrientationEvent", -1 },
 	{ "FederatedCredential", -1 },
-	{ "GPU", -1 },
-	{ "GPUAdapter", -1 },
+	{ "GPU", 210 },
+	{ "GPUAdapter", 211 },
 	{ "GPUAdapterInfo", -1 },
 	{ "GPUBindGroup", -1 },
 	{ "GPUBindGroupLayout", -1 },
@@ -3593,8 +3601,8 @@ static const struct surface_order surface_order[] = {
 	{ "Sensor", -1 },
 	{ "SensorErrorEvent", -1 },
 	{ "ServiceWorkerRegistration", -1 },
-	{ "StorageManager", 210 },
-	{ "SubtleCrypto", 211 },
+	{ "StorageManager", 212 },
+	{ "SubtleCrypto", 213 },
 	{ "VideoDecoder", -1 },
 	{ "VideoEncoder", -1 },
 	{ "VirtualKeyboard", -1 },
@@ -3615,8 +3623,8 @@ static const struct surface_order surface_order[] = {
 	{ "CaptureController", -1 },
 	{ "Clipboard", -1 },
 	{ "ClipboardItem", -1 },
-	{ "Lock", 212 },
-	{ "LockManager", 213 },
+	{ "Lock", 214 },
+	{ "LockManager", 215 },
 	{ "ServiceWorker", -1 },
 	{ "ServiceWorkerContainer", -1 },
 	{ "CrashReportContext", -1 },
@@ -3752,7 +3760,7 @@ static const struct surface_order surface_order[] = {
 	{ "BackgroundFetchManager", -1 },
 	{ "BackgroundFetchRecord", -1 },
 	{ "BackgroundFetchRegistration", -1 },
-	{ "CSSFontFeatureValuesRule", 214 },
+	{ "CSSFontFeatureValuesRule", 216 },
 	{ "CSSFunctionDeclarations", -1 },
 	{ "CSSFunctionDescriptors", -1 },
 	{ "CSSFunctionRule", -1 },
@@ -3777,15 +3785,15 @@ static const struct surface_order surface_order[] = {
 	{ "Notification", -1 },
 	{ "Origin", -1 },
 	{ "PageSwapEvent", -1 },
-	{ "PerformanceLongAnimationFrameTiming", 215 },
-	{ "PerformanceScriptTiming", 216 },
+	{ "PerformanceLongAnimationFrameTiming", 217 },
+	{ "PerformanceScriptTiming", 218 },
 	{ "RTCDataChannel", -1 },
 	{ "PeriodicSyncManager", -1 },
 	{ "Profiler", -1 },
 	{ "PushManager", -1 },
 	{ "PushSubscription", -1 },
 	{ "PushSubscriptionOptions", -1 },
-	{ "QuotaExceededError", 217 },
+	{ "QuotaExceededError", 219 },
 	{ "RTCRtpScriptTransform", -1 },
 	{ "RemotePlayback", -1 },
 	{ "RestrictionTarget", -1 },

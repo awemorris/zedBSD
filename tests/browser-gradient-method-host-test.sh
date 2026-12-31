@@ -191,7 +191,7 @@ build=$(cd "$(dirname -- "$browser")/.." && pwd)
 cc=${CC:-cc}
 . "$root/tests/browser-host-heap.sh"
 heap_flags=$(browser_host_heap_flags "$build") || { echo "$name: FAIL (heap)"; exit 1; }
-# WebGL's objects are left out: they need EGL.  bind/webgl-none.c answers what the others ask of them.
+# WebGL's and WebGPU's objects are left out: they need EGL or a GPU.  bind/webgl-none.c and webgpu-none.c answer what the others ask of them.
 objs=$(find "$build/obj/userland/desktop/libbrowser" \
 	"$build/obj/userland/desktop/libmedia" \
 	"$build/obj/userland/desktop/libwebp" \
@@ -204,7 +204,7 @@ objs=$(find "$build/obj/userland/desktop/libbrowser" \
 	"$build/obj/userland/desktop/libglesv2/glsl/arena.o" \
 	"$build/obj/userland/base" \
 	"$build/obj/userland/desktop/pdfhelper/protocol.o" \
-	-name '*.o' ! -path '*/webgl/*' ! -path '*/bind/webgl*.o' 2>/dev/null | sort -u)
+	-name '*.o' ! -path '*/webgl/*' ! -path '*/bind/webgl*.o' ! -path '*/bind/webgpu*.o' 2>/dev/null | sort -u)
 if "$cc" -std=gnu17 -O1 -g $heap_flags -D_GNU_SOURCE \
 	-I"$root" -I"$root/apps/keiland/include" -I"$build/include" \
 	-I"$root/userland/desktop/libbrowser" -I"$root/userland/desktop/browser" \
@@ -212,6 +212,7 @@ if "$cc" -std=gnu17 -O1 -g $heap_flags -D_GNU_SOURCE \
 	"$root/tests/browser-gradient-method-host-test.c" \
 	"$root/userland/tests/browser-threads/threads-posix.c" \
 	"$root/userland/desktop/libbrowser/bind/webgl-none.c" \
+	"$root/userland/desktop/libbrowser/bind/webgpu-none.c" \
 	$objs \
 	-L"$build/lib" -Wl,-rpath,"$build/lib" \
 	-l:libkeiland-compat.a -l:libkeiland.so -l:libtruetype.so -l:libjpeg.so -l:libpng.so -l:libz.so -l:libgif.so -l:libvulkan.so.1 -lm -ldl -lpthread \

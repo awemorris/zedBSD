@@ -28,6 +28,13 @@ struct zbl6_framebuffer;
 const struct zbl6_framebuffer *
 bsp_boot_framebuffer(void);
 
+/* The loader's text screen record; only pointers are used here. */
+struct zbl6_text_screen;
+
+/* The copy of the record, unchecked, or NULL; the early console checks it. */
+const struct zbl6_text_screen *
+bsp_boot_text_screen(void);
+
 uint64_t
 bsp_mem_probe(void);
 

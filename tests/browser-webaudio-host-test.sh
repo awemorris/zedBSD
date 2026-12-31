@@ -8,7 +8,8 @@
 # many large buffers, as the collector usually runs and as it moves, where the process must stay under 600 MiB.  Of an
 # OfflineAudioContext's rendering, tests/browser-webaudio/offline.html checks the promise, the events, the stops and
 # the ended sources, as the collector usually runs and as it moves, and tests/browser-webaudio/offline-frames.html that
-# a rendering whose document goes stops, and that the browser does not wait for one when the page ends.  Of
+# a rendering whose document goes stops, and that the browser does not wait for one when the page ends, and
+# tests/browser-webaudio/offline-frame-wake.html that the end of an iframe's rendering wakes a view of its own threads.  Of
 # decodeAudioData, tests/browser-webaudio/decode.html checks the promise, the callbacks, the refusals and the buffers,
 # and that the page ends without waiting for decodings.  Of an
 # AudioContext, computed in real time, tests/browser-webaudio/live.html checks the states, the time, the promises and the
@@ -172,6 +173,12 @@ if [ "$spent" -ge 7000 ]; then
 else
 	echo "ok: frames left after ${spent} ms"
 fi
+
+# An iframe's rendering on a view of its own threads, whose end wakes the page long before the page's own timer.
+(cd "$work" && BROWSER_WEBAUDIO=1 timeout 120 "$browser" --render --async --threads --settle-ms=15000 \
+	--output=frame-wake.ppm --width=200 --height=200 "$root/tests/browser-webaudio/offline-frame-wake.html" \
+	>/dev/null 2>frame-wake.log)
+judge frame-wake $? "fr1"
 
 # decodeAudioData: hidden, as the collector usually runs, and as it moves; and as a page that ends with decodings
 # still going, which the browser is not to wait for.
