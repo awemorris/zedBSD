@@ -317,6 +317,7 @@ trip_round(
 	uint32_t wrong;
 	uint32_t usage;
 	uint64_t offset;
+	int differs;
 	int read;
 
 	/* The buffers of the page's round, filled once. */
@@ -379,7 +380,8 @@ trip_round(
 		for (image = 0U; image < images[index]; image++) {
 			for (row = 0U; row < rows; row++) {
 				offset = offsets[index] + (uint64_t)256U * (image * rows + row);
-				if (memcmp(source_bytes + offset, back_bytes + offset, widths[index]) != 0)
+				differs = memcmp(source_bytes + offset, back_bytes + offset, widths[index]);
+				if (differs != 0)
 					wrong++;
 			}
 		}
@@ -503,6 +505,7 @@ test_union_layout(void)
 	struct spot spot;
 	uint32_t row;
 	uint32_t wrong;
+	int differs;
 	int read;
 	int ready;
 
@@ -536,7 +539,8 @@ test_union_layout(void)
 	read = read_buffer(target, back_bytes);
 	wrong = 0U;
 	for (row = 0U; read && row < 4U; row++) {
-		if (memcmp(back_bytes + 256U * row, bytes + 16U * row, 16U) != 0)
+		differs = memcmp(back_bytes + 256U * row, bytes + 16U * row, 16U);
+		if (differs != 0)
 			wrong++;
 	}
 	run_check(read && wrong == 0U, "the copy reads what was written");
@@ -562,6 +566,7 @@ test_write(void)
 	uint32_t row;
 	uint32_t wrong;
 	uint64_t at;
+	int differs;
 	int read;
 	int ready;
 
@@ -586,7 +591,8 @@ test_write(void)
 		for (image = 0U; read && image < 2U; image++) {
 			for (row = 0U; row < 3U; row++) {
 				at = 3U + (uint64_t)strides[index] * (image * 3U + row);
-				if (memcmp(back_bytes + 256U * (image * 3U + row), bytes + at, 20U) != 0)
+				differs = memcmp(back_bytes + 256U * (image * 3U + row), bytes + at, 20U);
+				if (differs != 0)
 					wrong++;
 			}
 		}
@@ -604,10 +610,13 @@ test_write(void)
 	submit(encoder);
 	expect_done("writeTexture of a stencil");
 	read = read_buffer(target, back_bytes);
-	wrong = 1U;
-	if (read && memcmp(back_bytes, bytes, 3U) == 0 && memcmp(back_bytes + 256, bytes + 3, 3U) == 0)
-		wrong = 0U;
-	run_check(wrong == 0U, "a stencil's bytes are written");
+	wrong = 0U;
+	for (row = 0U; read && row < 2U; row++) {
+		differs = memcmp(back_bytes + 256U * row, bytes + 3U * row, 3U);
+		if (differs != 0)
+			wrong++;
+	}
+	run_check(read && wrong == 0U, "a stencil's bytes are written");
 	page_finish();
 }
 
@@ -742,6 +751,7 @@ test_within(void)
 	struct spot spot;
 	uint32_t row;
 	uint32_t wrong;
+	int differs;
 	int read;
 	int ready;
 
@@ -768,9 +778,13 @@ test_within(void)
 	read = read_buffer(target, back_bytes);
 	wrong = 0U;
 	for (row = 0U; read && row < 4U; row++) {
-		if (memcmp(back_bytes + 1024U + 256U * row, bytes + 16U * row, 16U) != 0)
+		differs = memcmp(back_bytes + 1024U + 256U * row, bytes + 16U * row, 16U);
+		if (differs != 0)
 			wrong++;
-		if (row < 2U && memcmp(back_bytes + 256U * row, bytes + 16U * row, 8U) != 0)
+		differs = 0;
+		if (row < 2U)
+			differs = memcmp(back_bytes + 256U * row, bytes + 16U * row, 8U);
+		if (differs != 0)
 			wrong++;
 	}
 	run_check(read && wrong == 0U, "the level and the layer hold the copies");
@@ -792,7 +806,7 @@ test_edge_blocks(void)
 	struct webgpu_encoder *encoder;
 	struct spot source;
 	struct spot spot;
-	uint32_t wrong;
+	int differs;
 	int read;
 	int ready;
 
@@ -818,10 +832,12 @@ test_edge_blocks(void)
 	submit(encoder);
 	expect_done("copies of blocks at different edges");
 	read = read_buffer(target, back_bytes);
-	wrong = 1U;
-	if (read && memcmp(back_bytes, bytes, 8U) == 0 && memcmp(back_bytes + 512, bytes, 8U) == 0)
-		wrong = 0U;
-	run_check(wrong == 0U, "the block goes across and back");
+	differs = 1;
+	if (read)
+		differs = memcmp(back_bytes, bytes, 8U);
+	if (differs == 0)
+		differs = memcmp(back_bytes + 512, bytes, 8U);
+	run_check(differs == 0, "the block goes across and back");
 	page_finish();
 }
 
@@ -844,6 +860,7 @@ test_slices(
 	uint32_t image;
 	uint32_t row;
 	uint32_t wrong;
+	int differs;
 	int read;
 	int ready;
 
@@ -873,7 +890,8 @@ test_slices(
 	wrong = 0U;
 	for (image = 1U; read && image < 4U; image++) {
 		for (row = 0U; row < 4U; row++) {
-			if (memcmp(back_bytes + 256U * (image * 4U + row), bytes + 64U * (image - 1U) + 16U * row, 16U) != 0)
+			differs = memcmp(back_bytes + 256U * (image * 4U + row), bytes + 64U * (image - 1U) + 16U * row, 16U);
+			if (differs != 0)
 				wrong++;
 		}
 	}
