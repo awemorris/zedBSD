@@ -16,7 +16,9 @@
 /* The bytes of a NAL unit before its RBSP: the start code and the header. */
 #define H264ENC_NAL_PREFIX	5U
 
-/* Starts an empty RBSP in the caller's buffer. */
+/*
+ * Starts an empty RBSP in the caller's buffer.
+ */
 void
 h264enc_bits_init(
 	struct h264enc_bits *bits,
@@ -59,6 +61,8 @@ h264enc_bits_put(
 			bits->overflow = 1;
 			return;
 		}
+
+		/* A whole byte goes out. */
 		waiting -= 8U;
 		bits->data[bits->size] = (uint8_t)(pending >> waiting);
 		bits->size++;
@@ -87,6 +91,8 @@ h264enc_bits_ue(
 	length = 0U;
 	for (rest = code; rest != 0U; rest >>= 1)
 		length++;
+
+	/* A zero code takes nothing. */
 	if (length == 0U)
 		return;
 
@@ -95,6 +101,8 @@ h264enc_bits_ue(
 		h264enc_bits_put(bits, code, 2U * length - 1U);
 		return;
 	}
+
+	/* The zeros that say its length, then the code. */
 	h264enc_bits_put(bits, 0U, length - 1U);
 	h264enc_bits_put(bits, code, length);
 }
@@ -115,6 +123,8 @@ h264enc_bits_se(
 		mapped = (uint32_t)(-value) * 2U;
 	else
 		mapped = (uint32_t)value * 2U - 1U;
+
+	/* Coded as the unsigned code of its place. */
 	h264enc_bits_ue(bits, mapped);
 }
 
@@ -152,6 +162,8 @@ h264enc_nal(
 	/* The start code and the header. */
 	if (room < H264ENC_NAL_PREFIX)
 		return 0U;
+
+	/* The four bytes of the start code, then the header. */
 	output[0] = 0x00U;
 	output[1] = 0x00U;
 	output[2] = 0x00U;
@@ -165,12 +177,18 @@ h264enc_nal(
 		if (zeros == 2U && rbsp[index] <= 0x03U) {
 			if (length >= room)
 				return 0U;
+
+			/* The emulation prevention byte. */
 			output[length] = 0x03U;
 			length++;
 			zeros = 0U;
 		}
+
+		/* No room for the byte. */
 		if (length >= room)
 			return 0U;
+
+		/* The byte itself. */
 		output[length] = rbsp[index];
 		length++;
 		if (rbsp[index] == 0x00U)

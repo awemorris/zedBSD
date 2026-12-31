@@ -502,6 +502,8 @@ handle_message(
 		client->version = AUDIOD_PROTOCOL_VERSION_1;
 		if (length >= sizeof(request.hello) && request.hello.version >= AUDIOD_PROTOCOL_VERSION_2)
 			client->version = request.hello.version;
+
+		/* Never more than audiod's. */
 		if (client->version > AUDIOD_PROTOCOL_VERSION)
 			client->version = AUDIOD_PROTOCOL_VERSION;
 		memset(&welcome, 0, sizeof(welcome));
@@ -542,6 +544,8 @@ handle_message(
 				error = EINVAL;
 				break;
 			}
+
+			/* The seat's user or root alone. */
 			allowed = audiod_route_monitor_allowed(client);
 			if (!allowed) {
 				error = EACCES;
@@ -706,11 +710,17 @@ handle_message(
 		client->subscribed = request.subscribe.mask;
 		if (client->version < AUDIOD_PROTOCOL_VERSION_2)
 			client->subscribed &= AUDIOD_SUBSCRIBE_VOLUME;
+
+		/* The recordings' bit is version 3's. */
 		if (client->version < AUDIOD_PROTOCOL_VERSION_3)
 			client->subscribed &= ~AUDIOD_SUBSCRIBE_RECORDING;
+
+		/* Taken, then what stands is told. */
 		send_result(client, &request.header, 0);
 		if ((client->subscribed & AUDIOD_SUBSCRIBE_VOLUME) != 0U)
 			audiod_route_send_volume(client);
+
+		/* And the recordings as they are counted now. */
 		if ((client->subscribed & AUDIOD_SUBSCRIBE_RECORDING) != 0U) {
 			recording_count(&captures, &monitors);
 			recording_send(client, captures, monitors);
@@ -823,6 +833,8 @@ create_stream(
 	count = 0U;
 	for (stream = client->streams; stream != NULL; stream = stream->next)
 		count++;
+
+	/* No more streams than a client may hold. */
 	if (count >= AUDIOD_STREAMS_MAX)
 		return ENOMEM;
 
@@ -1005,6 +1017,8 @@ audiod_recording_tell(
 	recording_count(&captures, &monitors);
 	if (captures == told_captures && monitors == told_monitors)
 		return;
+
+	/* What the subscribers now know. */
 	told_captures = captures;
 	told_monitors = monitors;
 
@@ -1033,8 +1047,12 @@ recording_count(
 		for (stream = client->streams; stream != NULL; stream = stream->next) {
 			if (!stream->running || stream->broken)
 				continue;
+
+			/* One of the microphone's or of the mix's. */
 			if (stream->direction == AUDIOD_CAPTURE)
 				(*captures)++;
+
+			/* A monitor records the mix. */
 			if (stream->direction == AUDIOD_MONITOR)
 				(*monitors)++;
 		}

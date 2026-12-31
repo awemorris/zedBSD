@@ -121,7 +121,9 @@ h264enc_mb_load(
 	}
 
 	/* A change in any plane. */
-	if (changed_y != 0 || changed_u != 0 || changed_v != 0)
+	if (changed_y != 0 ||
+	    changed_u != 0 ||
+	    changed_v != 0)
 		return 1;
 
 	/* Succeeded: the macroblock is the one of the picture before. */
@@ -154,9 +156,13 @@ h264enc_mb_can_skip(
 	sum = mb_sad(enc->cur_y + luma, enc->ref_y + luma, enc->stride_y, 16U, 0U);
 	if (sum >= H264ENC_SKIP_SAD)
 		return 0;
+
+	/* And the two chroma planes, added on. */
 	sum = mb_sad(enc->cur_u + chroma, enc->ref_u + chroma, enc->stride_c, 8U, sum);
 	if (sum >= H264ENC_SKIP_SAD)
 		return 0;
+
+	/* The other chroma plane. */
 	sum = mb_sad(enc->cur_v + chroma, enc->ref_v + chroma, enc->stride_c, 8U, sum);
 	if (sum >= H264ENC_SKIP_SAD)
 		return 0;
@@ -243,6 +249,8 @@ h264enc_mb_write(
 	delta = (int32_t)mb->qp - (int32_t)band->last_qp;
 	if (delta > 25)
 		delta -= 52;
+
+	/* And from below. */
 	if (delta < -26)
 		delta += 52;
 
@@ -257,6 +265,8 @@ h264enc_mb_write(
 		type = 1U + 2U + 4U * (mb->cbp >> 4);
 		if ((mb->cbp & 15U) != 0U)
 			type += 12U;
+
+		/* The slice's type of macroblock, with its coded pattern. */
 		h264enc_bits_ue(bits, type);
 		h264enc_bits_ue(bits, 0U);
 		h264enc_bits_se(bits, delta);
@@ -333,6 +343,8 @@ mb_load_block(
 		if (order != 0)
 			break;
 	}
+
+	/* Every row the same: nothing changed. */
 	if (row == side)
 		return 0;
 
@@ -367,10 +379,14 @@ mb_pad(
 		from_y = y + row;
 		if (from_y >= height)
 			from_y = height - 1U;
+
+		/* Each sample of the row. */
 		for (column = 0U; column < side; column++) {
 			from_x = x + column;
 			if (from_x >= width)
 				from_x = width - 1U;
+
+			/* The sample, or the edge's beside it. */
 			memcpy(padded + (size_t)(row * side + column) * bytes,
 			       plane + (size_t)from_y * plane_stride + (size_t)from_x * bytes, bytes);
 		}
@@ -440,6 +456,8 @@ mb_transform_intra_luma(
 	/* Succeeded: the AC values are coded when one is left. */
 	if (coded != 0U)
 		return 15U;
+
+	/* Succeeded: no AC value is left. */
 	return 0U;
 }
 
@@ -521,6 +539,8 @@ mb_transform_chroma(
 			} else {
 				mb_residual(cur + offset, ref + offset, enc->stride_c, samples);
 			}
+
+			/* Its transform; the DC is coded with the others'. */
 			h264enc_forward(samples, mb->chroma[plane][block]);
 			dc[block] = mb->chroma[plane][block][0];
 			coded_ac |= h264enc_quantize(mb->chroma[plane][block], qp, is_idr, 1);
@@ -538,8 +558,12 @@ mb_transform_chroma(
 	/* Succeeded: the AC values too, the DC values alone, or nothing. */
 	if (coded_ac != 0U)
 		return H264ENC_CHROMA_AC;
+
+	/* The DC values alone. */
 	if (coded_dc != 0)
 		return H264ENC_CHROMA_DC;
+
+	/* Succeeded: nothing of the chroma is coded. */
 	return H264ENC_CHROMA_NONE;
 }
 
@@ -574,6 +598,8 @@ mb_write_luma(
 	for (block = 0U; block < 16U; block++) {
 		if ((mb->cbp & (1U << (block / 4U))) == 0U)
 			continue;
+
+		/* The block's place in the macroblock. */
 		bx = ((block >> 2) & 1U) * 2U + (block & 1U);
 		by = (block >> 3) * 2U + ((block >> 1) & 1U);
 		context = mb_luma_context(enc, band, mbx, mby, bx, by);
@@ -609,11 +635,15 @@ mb_write_chroma(
 	/* The AC blocks. */
 	if ((mb->cbp >> 4) != H264ENC_CHROMA_AC)
 		return;
+
+	/* Where the macroblock's counts lie. */
 	index = mby * enc->mb_w + mbx;
 	for (plane = 0U; plane < 2U; plane++) {
 		counts = enc->nz_u;
 		if (plane == 1U)
 			counts = enc->nz_v;
+
+		/* Each block's AC values, in their context. */
 		for (block = 0U; block < 4U; block++) {
 			context = mb_chroma_context(enc, band, counts, mbx, mby, block & 1U, block >> 1);
 			h264enc_block(&band->bits, mb->chroma[plane][block], 15U, context, &nonzero);
@@ -653,6 +683,8 @@ mb_rebuild_luma(
 		/* An inter block without values is the reference as it is, an intra one without them or a DC value is flat. */
 		if (counts[block] == 0U && is_idr == 0)
 			continue;
+
+		/* A flat block of intra prediction. */
 		if (counts[block] == 0U && dc[raster] == 0) {
 			mb_fill(enc->ref_y + offset, enc->stride_y, mb->pred_luma);
 			continue;
@@ -662,6 +694,8 @@ mb_rebuild_luma(
 		h264enc_dequantize(mb->luma[block], mb->qp, is_idr);
 		if (is_idr != 0)
 			mb->luma[block][0] = dc[raster];
+
+		/* Back over the prediction. */
 		h264enc_inverse(mb->luma[block], samples);
 		if (is_idr != 0)
 			mb_add_flat(enc->ref_y + offset, enc->stride_y, mb->pred_luma, samples);
@@ -712,6 +746,7 @@ mb_rebuild_chroma(
 			if (counts[block] == 0U && dc[block] == 0) {
 				if (is_idr != 0)
 					mb_fill(ref + offset, enc->stride_c, mb->pred_chroma[plane][block]);
+
 				continue;
 			}
 
@@ -746,6 +781,8 @@ mb_sad(
 			difference = (int32_t)cur[y * stride + x] - (int32_t)ref[y * stride + x];
 			if (difference < 0)
 				difference = -difference;
+
+			/* Added to the sum. */
 			sum += (uint32_t)difference;
 		}
 	}
@@ -772,6 +809,8 @@ mb_dc_luma(
 	have_left = 0;
 	if (mbx > 0U)
 		have_left = 1;
+
+	/* The one above, inside the slice. */
 	have_above = 0;
 	if (mby > band->first_row)
 		have_above = 1;
@@ -783,6 +822,8 @@ mb_dc_luma(
 		for (at = 0U; at < 16U; at++)
 			sum += enc->ref_y[base + at * enc->stride_y - 1U];
 	}
+
+	/* And the edge above. */
 	if (have_above != 0) {
 		for (at = 0U; at < 16U; at++)
 			sum += enc->ref_y[base - enc->stride_y + at];
@@ -791,6 +832,8 @@ mb_dc_luma(
 	/* The mean of the two edges, or of the one there is. */
 	if (have_left != 0 && have_above != 0)
 		return (uint8_t)((sum + 16U) >> 5);
+
+	/* One edge alone. */
 	if (have_left != 0 || have_above != 0)
 		return (uint8_t)((sum + 8U) >> 4);
 
@@ -824,14 +867,20 @@ mb_dc_chroma(
 	have_left = 0;
 	if (mbx > 0U)
 		have_left = 1;
+
+	/* The one above, inside the slice. */
 	have_above = 0;
 	if (mby > band->first_row)
 		have_above = 1;
+
+	/* The sums of the edges there are. */
 	left = 0U;
 	if (have_left != 0) {
 		for (at = 0U; at < 4U; at++)
 			left += plane[offset + at * enc->stride_c - (block & 1U) * 4U - 1U];
 	}
+
+	/* And the edge above. */
 	above = 0U;
 	if (have_above != 0) {
 		for (at = 0U; at < 4U; at++)
@@ -839,12 +888,19 @@ mb_dc_chroma(
 	}
 
 	/* The blocks on the diagonal, and those with one neighbour alone. */
-	if ((block == 0U || block == 3U) && have_left != 0 && have_above != 0)
+	if ((block == 0U ||
+	     block == 3U) &&
+	    have_left != 0 &&
+	    have_above != 0)
 		return (uint8_t)((left + above + 4U) >> 3);
 	if (block == 1U && have_above != 0)
 		return (uint8_t)((above + 2U) >> 2);
+
+	/* The left edge, for the blocks that prefer it. */
 	if (have_left != 0)
 		return (uint8_t)((left + 2U) >> 2);
+
+	/* Else the one above. */
 	if (have_above != 0)
 		return (uint8_t)((above + 2U) >> 2);
 
@@ -932,6 +988,8 @@ mb_context(
 	/* The one there is, or nothing. */
 	if (left >= 0)
 		return left;
+
+	/* The one above alone. */
 	if (above >= 0)
 		return above;
 
@@ -1087,6 +1145,8 @@ mb_clip(
 	/* Below and above the range. */
 	if (value < 0)
 		return 0U;
+
+	/* Above the range. */
 	if (value > 255)
 		return 255U;
 
