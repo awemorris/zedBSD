@@ -2222,6 +2222,14 @@ struct css_timeline_uses {
  */
 struct css_timeline_state {
 	struct css_timeline_use use;
+	/*
+	 * The number of what the clock runs along, new each time it is made again or finds another scroller or subject;
+	 * what it is (0 none or no name, 1 scroll(), 2 view()), its axis and its view timeline's subject (NULL: not found).
+	 */
+	uint32_t number;
+	int named;
+	int axis;
+	struct dom_element *subject;
 	/* The scroller (NULL: none; cleared when it leaves the tree), or the document's. */
 	struct dom_element *source;
 	int document;
@@ -4208,6 +4216,25 @@ struct css_motion_listed {
 	int paused;
 	int finished;
 	int pending;
+	double iterations;
+	/* Whether a time was written as the duration of a CSS animation (0: auto). */
+	int written;
+	/*
+	 * Of a CSS animation on a progress timeline (timeline 0: on the document's), whose times are in percent: the
+	 * number of its timeline state, what that is (css_timeline_state named), its axis, its scroller (or the
+	 * document's), a view timeline's subject, its sample, and the pixels of a view timeline's ends (NaN without).
+	 * resolved is 0 while such a clock has no time (no sample or no range, and none held).
+	 */
+	uint32_t timeline;
+	int resolved;
+	int timeline_kind;
+	int timeline_axis;
+	const struct dom_element *source;
+	int source_document;
+	const struct dom_element *subject;
+	double percent;
+	double edge_start;
+	double edge_end;
 };
 /*
  * The scroll timelines: the clocks that run along one (css_motions_timelines),

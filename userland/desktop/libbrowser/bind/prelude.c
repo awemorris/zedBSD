@@ -396,6 +396,10 @@ static int prelude_ease(struct vm_realm *realm, vm_value this_value, const vm_va
 static int prelude_css_animations(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animation_sync(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animation_control(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_css_animation_query(struct vm_realm *realm, const vm_value *args, unsigned count, struct css_motion_listed *item);
+static int prelude_css_timeline(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_css_animation_timing(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_timeline_percent(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_transition_endpoints(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_color(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static const char *prelude_pseudo_name(int pseudo);
@@ -12044,12 +12048,13 @@ prelude_css_animations(
 			goto cleanup;
 
 		/* 5: currentTimeMs */
-		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(out_index++), vm_value_number(items[index].elapsed * 1000.0), VM_PROPERTY_DEFAULT);
+		value = !items[index].transition && !items[index].resolved ? VM_VALUE_NULL : vm_value_number(items[index].elapsed * 1000.0);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(out_index++), value, VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			goto cleanup;
 
 		/* 6: startTimeMs (null while paused or pending) */
-		value = items[index].paused || items[index].pending ? VM_VALUE_NULL : vm_value_number(items[index].start * 1000.0);
+		value = items[index].paused || items[index].pending || (!items[index].transition && !items[index].resolved) ? VM_VALUE_NULL : vm_value_number(items[index].start * 1000.0);
 		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(out_index++), value, VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			goto cleanup;
@@ -12094,6 +12099,11 @@ prelude_css_animations(
 		roots[1] = vm_value_is_cell(value) ? vm_value_as_cell(value) : NULL;
 		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(out_index++), value, VM_PROPERTY_DEFAULT);
 		roots[1] = NULL;
+		if (status != 0)
+			goto cleanup;
+
+		/* 13: the progress timeline's number (0: the document's timeline) */
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(out_index++), vm_value_number((double)items[index].timeline), VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			goto cleanup;
 	}
@@ -12178,7 +12188,7 @@ prelude_css_animation_control(
  * When serial is 0, returns [revision, motionTime] when clean or null when dirty.
  * When serial is non-zero, returns true when style and motion state are unchanged since
  * (lastRevision, lastTime), [revision, motionTime, 0] when gone, or
- * [revision, motionTime, 1, currentTimeMs, startTimeMs, playState, pending, delayMs, durationMs, index].
+ * [revision, motionTime, 1, currentTimeMs, startTimeMs, playState, pending, delayMs, durationMs, index, timeline].
  */
 static int
 prelude_css_animation_sync(
@@ -12191,7 +12201,7 @@ prelude_css_animation_sync(
 	struct bind_window *window;
 	struct dom_node *root;
 	struct css_motion_listed item;
-	vm_value parts[10];
+	vm_value parts[11];
 	uint32_t serial;
 	uint32_t revision;
 	double motion_time;
@@ -12208,9 +12218,9 @@ prelude_css_animation_sync(
 		return 0;
 
 	/* Initializes and pins the output slots before allocating any array. */
-	for (part_index = 0U; part_index < 10U; part_index++)
+	for (part_index = 0U; part_index < 11U; part_index++)
 		parts[part_index] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(realm->heap, parts, 10U);
+	vm_pin_local_values(realm->heap, parts, 11U);
 
 	/* Parses serial and optional previous sync stamp arguments. */
 	status = vm_to_uint32(realm, args[1], &serial);
@@ -12279,7 +12289,7 @@ prelude_css_animation_sync(
 		return 0;
 	}
 
-	/* Packs the synced entry fields into the 10-element response array. */
+	/* Packs the synced entry fields into the response array. */
 	play_state = 0;
 	if (item.paused)
 		play_state = 1;
@@ -12288,19 +12298,178 @@ prelude_css_animation_sync(
 	parts[0] = vm_value_number((double)revision);
 	parts[1] = vm_value_number(motion_time);
 	parts[2] = vm_value_int32(1);
-	parts[3] = vm_value_number(item.elapsed * 1000.0);
-	parts[4] = item.paused || item.pending ? VM_VALUE_NULL : vm_value_number(item.start * 1000.0);
+	parts[3] = !item.transition && !item.resolved ? VM_VALUE_NULL : vm_value_number(item.elapsed * 1000.0);
+	parts[4] = item.paused || item.pending || (!item.transition && !item.resolved) ? VM_VALUE_NULL : vm_value_number(item.start * 1000.0);
 	parts[5] = vm_value_int32(play_state);
 	parts[6] = item.pending ? VM_VALUE_TRUE : VM_VALUE_FALSE;
 	parts[7] = vm_value_number(item.delay * 1000.0);
 	parts[8] = vm_value_number(item.duration * 1000.0);
 	parts[9] = vm_value_int32(item.index);
-	status = js_builtin_array(realm, parts, 10U, result);
+	parts[10] = vm_value_number((double)item.timeline);
+	status = js_builtin_array(realm, parts, 11U, result);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: returned synced animation state. */
 	return 0;
+}
+
+/*
+ * Queries the CSS animation of an element (args[0]) and a serial (args[1]), its document's layout brought up to date;
+ * returns 1 when it is found.
+ */
+static int
+prelude_css_animation_query(
+	struct vm_realm *realm,
+	const vm_value *args,
+	unsigned count,
+	struct css_motion_listed *item)
+{
+	struct bind_window *window;
+	struct dom_node *root;
+	uint32_t serial;
+	uint32_t revision;
+	double motion_time;
+	int status;
+
+	if (count < 2U)
+		return 0;
+	status = vm_to_uint32(realm, args[1], &serial);
+	if (status != 0 || serial == 0U)
+		return 0;
+
+	/* The window of the element's document, as cssAnimationSync finds it. */
+	root = bind_node_of(args[0]);
+	window = bind_window_of(realm);
+	if (root != NULL && root->document != NULL && root->document->view != NULL)
+		window = root->document->view;
+	if (window == NULL || window->host.css_animation_sync == NULL || window->detached)
+		return 0;
+
+	/* A stamp of 0 always queries. */
+	revision = 0U;
+	motion_time = 0.0;
+	memset(item, 0, sizeof(*item));
+	return window->host.css_animation_sync(window->host.context, root, serial, &revision, &motion_time, item) > 0;
+}
+
+/*
+ * cssTimeline(element, serial): the progress timeline a CSS animation runs along, or null when it runs along the
+ * document's (or is gone): [what it is (0 none, 1 scroll(), 2 view()), axis, source (the element, true for the
+ * document's scroller, or null), subject or null, percent or null, a view timeline's start and end in pixels or null].
+ */
+static int
+prelude_css_timeline(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct css_motion_listed item;
+	struct bind_window *window;
+	const struct dom_element *elements[2];
+	vm_value parts[7];
+	double numbers[3];
+	size_t index;
+	int status;
+	int found;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	found = prelude_css_animation_query(realm, args, count, &item);
+	if (!found || item.timeline == 0U)
+		return 0;
+
+	for (index = 0; index < 7U; index++)
+		parts[index] = VM_VALUE_NULL;
+	vm_pin_local_values(realm->heap, parts, 7U);
+	parts[0] = vm_value_int32(item.timeline_kind);
+	parts[1] = vm_value_int32(item.timeline_axis);
+
+	/* The source and the subject are wrapped in their own document's window. */
+	elements[0] = item.source;
+	elements[1] = item.subject;
+	for (index = 0; index < 2U; index++) {
+		if (elements[index] == NULL)
+			continue;
+		window = bind_window_of(realm);
+		if (elements[index]->node.document->view != NULL)
+			window = elements[index]->node.document->view;
+		status = bind_wrap(window, (struct dom_node *)&elements[index]->node, &parts[2U + index]);
+		if (status != 0)
+			return status;
+	}
+	if (item.source_document)
+		parts[2] = VM_VALUE_TRUE;
+
+	numbers[0] = item.percent;
+	numbers[1] = item.edge_start;
+	numbers[2] = item.edge_end;
+	for (index = 0; index < 3U; index++) {
+		if (!isnan(numbers[index]))
+			parts[4U + index] = vm_value_number(numbers[index]);
+	}
+	return js_builtin_array(realm, parts, 7U, result);
+}
+
+/*
+ * cssAnimationTiming(element, serial): [delay, duration, iterations, end, written] of a CSS animation as it runs, in
+ * its timeline's time (milliseconds, or thousandths of a percent on a progress timeline), written being false for an
+ * auto duration; null when it is gone.
+ */
+static int
+prelude_css_animation_timing(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct css_motion_listed item;
+	vm_value parts[5];
+	double iterations;
+	double end;
+	int found;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	found = prelude_css_animation_query(realm, args, count, &item);
+	if (!found)
+		return 0;
+
+	/* A negative count is endless. */
+	iterations = item.iterations < 0.0 ? HUGE_VAL : item.iterations;
+	end = item.delay + (item.duration > 0.0 ? item.duration * iterations : 0.0);
+	if (end < 0.0)
+		end = 0.0;
+	parts[0] = vm_value_number(item.delay * 1000.0);
+	parts[1] = vm_value_number(item.duration * 1000.0);
+	parts[2] = vm_value_number(iterations);
+	parts[3] = vm_value_number(end * 1000.0);
+	parts[4] = item.written ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+	return js_builtin_array(realm, parts, 5U, result);
+}
+
+/*
+ * timelinePercent(value): the number of a CSSUnitValue in percent, or null for anything else.
+ */
+static int
+prelude_timeline_percent(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value value;
+
+	UNUSED_PARAMETER(this_value);
+	value = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &value);
+	value = js_argument(args, count, 0);
+	*result = VM_VALUE_NULL;
+	return bind_surface_group_call(realm, "CSSUnitValue", "percentOf", &value, 1U, result);
 }
 
 /*
@@ -17727,6 +17896,18 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "cssAnimationControl", 4, prelude_css_animation_control, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "cssAnimationControl", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "cssTimeline", 2, prelude_css_timeline, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cssTimeline", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "cssAnimationTiming", 2, prelude_css_animation_timing, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cssAnimationTiming", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "timelinePercent", 1, prelude_timeline_percent, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "timelinePercent", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "cssTransitionEndpoints", 3, prelude_css_transition_endpoints, NULL, &function);
 	if (status == 0)

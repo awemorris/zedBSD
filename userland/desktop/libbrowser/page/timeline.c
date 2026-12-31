@@ -568,6 +568,9 @@ page_timeline_find(
 	state->port = 0.0;
 	state->scroll_length = 0.0;
 	state->zoom = 1.0;
+	state->subject = NULL;
+	state->named = state->use.kind == CSS_TIMELINE_SCROLL ? 1 : (state->use.kind == CSS_TIMELINE_VIEW ? 2 : 0);
+	state->axis = state->use.axis;
 	if (state->use.kind != CSS_TIMELINE_SCROLL && state->use.kind != CSS_TIMELINE_NAME && state->use.kind != CSS_TIMELINE_VIEW)
 		return;
 	found = page_timeline_place(view, element, &place);
@@ -592,7 +595,10 @@ page_timeline_find(
 		if (named == NULL)
 			return;
 		axis = named->axis;
+		state->named = named->view ? 2 : 1;
+		state->axis = axis;
 		if (named->view) {
+			state->subject = named->element;
 			/* A named view timeline's subject is the element that gives the name. */
 			measured = named->element;
 			insets = named->inset;

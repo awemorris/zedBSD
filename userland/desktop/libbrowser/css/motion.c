@@ -662,6 +662,8 @@ struct motion_clock {
 	int seeked;
 	int play_override;
 	int last_css_paused;
+	/* Whether the style wrote a time as the duration (0: auto). */
+	int written;
 	int begun;
 	int timed;
 	int live;
@@ -811,6 +813,8 @@ struct css_motions {
 	unsigned timelines;
 	void (*timelines_changed)(void *context, unsigned count);
 	void *timelines_context;
+	/* The number given last to a clock's timeline state. */
+	uint32_t timeline_numbers;
 	/* The page lays a view transition's tree out at every frame of its own: its pseudo-elements' animations mark no element. */
 	int transition_framed;
 	/* The names of the lists read lately, each in the slot of its hash (another name of the same slot takes it over). */
@@ -911,7 +915,10 @@ static void motion_range_keep(struct css_range_edge *kept, const struct css_rang
 static void motion_record_note(struct motion_record *record, int reshaped);
 static double motion_run_elapsed(const struct motion_run *run, double now);
 static void motion_fill_run_listed(const struct motion_record *record, int kind, const struct motion_run *run, double elapsed, struct css_motion_listed *item);
-static void motion_fill_clock_listed(const struct motion_record *record, int kind, const struct motion_clock *clock, double elapsed, int ended, struct css_motion_listed *item);
+static void motion_fill_clock_listed(const struct motion_record *record, int kind, const struct motion_clock *clock, double now, struct css_motion_listed *item);
+static double motion_timeline_start(const struct motion_clock *clock);
+static double motion_clock_current(const struct motion_clock *clock, double now);
+static int motion_clock_resolved(const struct motion_clock *clock);
 static int motion_node_order(const struct dom_node *a, const struct dom_node *b);
 static size_t motion_order_hash(const struct dom_node *node);
 static struct motion_order_slot *motion_order_find(struct motion_order_slot *slots, size_t mask, const struct dom_node *node);
@@ -5122,6 +5129,40 @@ motion_clock_ticking(
 	return clock->timeline == NULL || (clock->timeline->sampled && clock->timeline->active);
 }
 
+/* The start of a clock on a progress timeline: one that follows the attachment range is at its end running backwards. */
+static double
+motion_timeline_start(
+	const struct motion_clock *clock)
+{
+	if (clock->timeline->aligned && !clock->has_held)
+		return motion_clock_rate(clock) < 0.0 ? clock->timeline->range_end : clock->timeline->range_start;
+	return clock->start;
+}
+
+/* The current time of a clock: a start that follows the attachment range is taken from the range as it is now. */
+static double
+motion_clock_current(
+	const struct motion_clock *clock,
+	double now)
+{
+	struct motion_clock shifted;
+
+	if (clock->timeline == NULL || clock->has_held || !clock->timeline->aligned)
+		return motion_clock_elapsed(clock, motion_clock_time(clock, now));
+	shifted = *clock;
+	shifted.start = motion_timeline_start(clock);
+	shifted.pending = 0;
+	return motion_clock_elapsed(&shifted, clock->timeline->percent);
+}
+
+/* Tells whether a clock has a current time: a held one, or one whose timeline has one. */
+static int
+motion_clock_resolved(
+	const struct motion_clock *clock)
+{
+	return clock->timeline == NULL || clock->has_held || motion_clock_ticking(clock);
+}
+
 /*
  * What a clock shows at a time past its delay of an active duration span:
  * 0 nothing, 1 the start before its delay, 2 a time in it, 3 its end; the
@@ -5328,10 +5369,18 @@ motion_fill_clock_listed(
 	const struct motion_record *record,
 	int kind,
 	const struct motion_clock *clock,
-	double elapsed,
-	int ended,
+	double now,
 	struct css_motion_listed *item)
 {
+	const struct css_timeline_state *state;
+	double elapsed;
+	double span;
+	double end_time;
+	int ended;
+
+	elapsed = motion_clock_current(clock, now);
+	span = motion_clock_span(clock);
+	ended = clock->has_progress && elapsed - clock->delay >= span - MOTION_SLACK;
 	memset(item, 0, sizeof(*item));
 	item->element = record->element;
 	item->pseudo = record->pseudo;
@@ -5350,12 +5399,30 @@ motion_fill_clock_listed(
 	if (ended && !clock->has_held)
 		item->finished = 1;
 	item->pending = clock->pending;
-	if (clock->timeline != NULL) {
-		item->start = 0.0;
-		item->held = 0.0;
-		item->elapsed = 0.0;
-		item->finished = 0;
+	item->iterations = clock->iterations;
+	item->written = clock->written;
+	item->resolved = motion_clock_resolved(clock);
+	state = clock->timeline;
+	if (state == NULL)
+		return;
+
+	/* On a progress timeline the times are percent, and its end is the end time, delay included. */
+	end_time = motion_clock_end_time(clock);
+	item->finished = item->resolved && !clock->has_held && clock->has_progress && isfinite(end_time) && elapsed >= end_time - MOTION_SLACK;
+	item->start = motion_timeline_start(clock);
+	if (!item->resolved) {
+		item->start = NAN;
+		item->elapsed = NAN;
 	}
+	item->timeline = state->number;
+	item->timeline_kind = state->named;
+	item->timeline_axis = state->axis;
+	item->source = state->source;
+	item->source_document = state->document;
+	item->subject = state->use.kind == CSS_TIMELINE_VIEW ? record->element : state->subject;
+	item->percent = state->sampled && state->active ? state->percent : NAN;
+	item->edge_start = state->view && state->sampled && state->active ? state->edge[0] : NAN;
+	item->edge_end = state->view && state->sampled && state->active ? state->edge[3] : NAN;
 }
 
 /* The timing function's progress of a transition at a time. */
@@ -6733,12 +6800,19 @@ motion_timelines_drop_tree(
 			continue;
 		for (kind = 0; kind < record->anim_count; kind++) {
 			state = record->anim[kind].timeline;
-			if (state == NULL || state->source == NULL)
+			if (state == NULL)
 				continue;
-			if (state->source->node.document != record->element->node.document ||
-			    dom_is_host_including_inclusive_ancestor(node, &state->source->node)) {
+			if (state->source != NULL &&
+			    (state->source->node.document != record->element->node.document ||
+			     dom_is_host_including_inclusive_ancestor(node, &state->source->node))) {
 				/* The sample is kept until then, so that the next layout sees what changed. */
 				state->source = NULL;
+				state->laid_serial = 0;
+			}
+			if (state->subject != NULL &&
+			    (state->subject->node.document != record->element->node.document ||
+			     dom_is_host_including_inclusive_ancestor(node, &state->subject->node))) {
+				state->subject = NULL;
 				state->laid_serial = 0;
 			}
 		}
@@ -7949,6 +8023,7 @@ css_motions_animation_progress(
 	clock->forwards = animation->forwards;
 	clock->backwards = animation->backwards;
 	clock->direction = animation->direction;
+	clock->written = animation->timed;
 	clock->has_progress = 1;
 	ticking = motion_clock_ticking(clock);
 	now = motion_clock_time(clock, motion_now(motions));
@@ -8577,7 +8652,7 @@ css_motions_list(
 				ended = 1;
 			if (ended && !clock->forwards && clock->timeline == NULL)
 				continue;
-			motion_fill_clock_listed(record, kind, clock, elapsed, ended, &item);
+			motion_fill_clock_listed(record, kind, clock, now, &item);
 			error = wb_vector_push(out, &item);
 			if (error != 0)
 				return error;
@@ -8610,10 +8685,8 @@ css_motions_query(
 	const struct motion_run *run;
 	double now;
 	double elapsed;
-	double span;
 	size_t index;
 	int kind;
-	int ended;
 
 	/* Rejects an empty table, zero serial, or missing output slot. */
 	if (motions == NULL || serial == 0U || out == NULL)
@@ -8631,12 +8704,7 @@ css_motions_query(
 			clock = &record->anim[kind];
 			if (clock->name == NULL || clock->cancelled || clock->serial != serial)
 				continue;
-			elapsed = motion_clock_elapsed(clock, motion_clock_time(clock, now));
-			span = motion_clock_span(clock);
-			ended = 0;
-			if (clock->has_progress && elapsed - clock->delay >= span - MOTION_SLACK)
-				ended = 1;
-			motion_fill_clock_listed(record, kind, clock, elapsed, ended, out);
+			motion_fill_clock_listed(record, kind, clock, now, out);
 
 			/* Succeeded: populated the matching CSS animation state. */
 			return 1;
@@ -8668,7 +8736,9 @@ css_motions_query(
 /*
  * Controls a CSS animation or transition identified by serial.
  * operation: 0 query elapsed, 1 pause, 2 play, 3 set currentTime (seconds), 4 finish, 5 cancel,
- * 6 synchronous hold (startTime = null), 7 synchronous start (startTime = finite).
+ * 6 synchronous hold (startTime = null), 7 synchronous start (startTime = finite):
+ * its time is the current time the start gives, and for a clock on a progress
+ * timeline (whose times are percent) the start time itself.
  * Returns 0 on success, ENOENT when serial is not found, or EINVAL on invalid arguments or infinite finish.
  */
 int
@@ -8718,7 +8788,7 @@ css_motions_animation_control(
 			span = motion_clock_span(clock);
 			end_time = motion_clock_end_time(clock);
 			if (operation == 0) {
-				current = motion_clock_elapsed(clock, clock_now);
+				current = motion_clock_resolved(clock) ? motion_clock_current(clock, now) : NAN;
 				if (elapsed != NULL)
 					*elapsed = current;
 
@@ -8728,9 +8798,12 @@ css_motions_animation_control(
 			if (operation == 1) {
 				if (clock->cancelled)
 					return 0;
-				if (!clock->has_held) {
-					clock->held = motion_clock_elapsed(clock, clock_now);
+				if (!clock->has_held && motion_clock_resolved(clock)) {
+					clock->held = motion_clock_current(clock, now);
 					clock->has_held = 1;
+					clock->pending = 1;
+				} else if (!clock->has_held) {
+					/* One with no time is held once its timeline has one. */
 					clock->pending = 1;
 				}
 				clock->timed = 0;
@@ -8771,6 +8844,8 @@ css_motions_animation_control(
 				clock->still = 0;
 				clock->live = clock->timeline == NULL;
 				clock->timed = clock->timeline == NULL;
+				if (clock->timeline != NULL && !motion_clock_ticking(clock))
+					clock->pending = 1;
 				clock->play_override = 2;
 				motion_bump_revision(motions);
 				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
@@ -8796,6 +8871,13 @@ css_motions_animation_control(
 				} else if (clock->has_held) {
 					clock->held = time;
 					clock->pending = 0;
+				} else if (!motion_clock_ticking(clock)) {
+					/* A progress timeline without a time holds the time until a play. */
+					clock->has_held = 1;
+					clock->held = time;
+					clock->ahead = time;
+					clock->pending = 0;
+					clock->play_override = 1;
 				} else {
 					/* Seeking a running animation preserves any pending play task. */
 					clock->start = clock_now - time;
@@ -8857,11 +8939,11 @@ css_motions_animation_control(
 				/* Holds the clock at its current time without scheduling a pending pause. */
 				if (clock->cancelled)
 					return 0;
-				if (!clock->has_held) {
-					clock->held = motion_clock_elapsed(clock, clock_now);
+				if (!clock->has_held && motion_clock_resolved(clock)) {
+					clock->held = motion_clock_current(clock, now);
 					clock->has_held = 1;
 				}
-				clock->pending = 0;
+				clock->pending = !clock->has_held;
 				clock->timed = 0;
 				clock->live = 0;
 				clock->still = 0;
@@ -8878,7 +8960,13 @@ css_motions_animation_control(
 				clock->cancelled = 0;
 				clock->has_held = 0;
 				clock->held = 0.0;
-				clock->start = clock_now - time;
+				/* On a progress timeline the start itself is given, as its time may not be known. */
+				if (clock->timeline != NULL) {
+					clock->start = time;
+					time = clock_now - time;
+				} else {
+					clock->start = clock_now - time;
+				}
 				clock->ahead = time;
 				clock->pending = 0;
 				clock->still = 0;
@@ -9448,6 +9536,9 @@ css_motions_animation_timeline(
 	motion_range_keep(&state->end, end);
 	state->range_end = 100.0;
 	state->aligned = 1;
+	state->number = ++motions->timeline_numbers;
+	state->named = use->kind == CSS_TIMELINE_SCROLL ? 1 : (use->kind == CSS_TIMELINE_VIEW ? 2 : 0);
+	state->axis = use->axis;
 	motion_bump_revision(motions);
 }
 
@@ -9495,9 +9586,7 @@ motion_timeline_shows(
 	/* One with no time now shows nothing: a change when it showed a value. */
 	if (!motion_clock_ticking(clock) && !clock->has_held)
 		return clock->shown_phase != 0 ? 1 : 0;
-	start = clock->start;
-	if (clock->timeline->aligned && !clock->has_held)
-		start = motion_clock_rate(clock) < 0.0 ? clock->timeline->range_end : clock->timeline->range_start;
+	start = motion_timeline_start(clock);
 	time = clock->has_held ? clock->held : (clock->timeline->percent - start) * motion_clock_rate(clock);
 	time -= clock->delay;
 	span = motion_clock_span(clock);
@@ -9585,6 +9674,13 @@ css_motions_timelines_sample(
 			}
 			ranged = fabs(measured.range_start - state->range_start) > MOTION_SLACK || fabs(measured.range_end - state->range_end) > MOTION_SLACK;
 
+			/* Another scroller or subject is another timeline to a script. */
+			if (measured.source != state->source || measured.document != state->document || measured.subject != state->subject ||
+			    measured.named != state->named || measured.axis != state->axis) {
+				measured.number = ++motions->timeline_numbers;
+				motion_bump_revision(motions);
+			}
+
 			/* After a layout, a scroll alone waits for the next frame. */
 			if (phase != 0 && state->sampled && !ranged && measured.active == state->active &&
 			    measured.source == state->source && measured.document == state->document && measured.horizontal == state->horizontal &&
@@ -9608,6 +9704,7 @@ css_motions_timelines_sample(
 			/* A changed range times the animation anew, even where the value shown at once stays. */
 			shows = motion_timeline_shows(clock);
 			if (shows != 0 || ranged) {
+				motion_bump_revision(motions);
 				motion_record_note(record, shows == 1 || clock->shown_phase == 0);
 				if (relayout != NULL)
 					*relayout = 1;
