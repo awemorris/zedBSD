@@ -205,6 +205,7 @@ static size_t software_group_end(const struct paint_list *list, size_t start, si
 static int software_items(const struct paint_list *list, struct text_system *text, size_t first, size_t last, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video, struct software_memo *memo, const struct paint_clip *base);
 static void software_group_split(const struct paint_bitmap *dark, const struct paint_bitmap *light, int first_x, int first_y, int width, int height, float *pixels, float *alpha);
 static int software_group_works(const struct paint_item *group);
+static int software_page_picture(const struct paint_list *list, struct text_system *text, const struct paint_item *rect, size_t count, const struct paint_item *filtered, const struct paint_scroll *scroll, int target_width, int target_height, const struct paint_clip *clip, const struct paint_video_state *video, struct paint_group_picture *out);
 static int software_mask_cover(const struct paint_list *list, struct text_system *text, size_t start, size_t mask_end, const struct paint_scroll *scroll, const struct paint_video_state *video, int left, int top, int width, int height, float *cover);
 static int software_group_single(const struct paint_list *list, size_t start, size_t end, uint32_t *color);
 static int software_group_front(const struct paint_list *fronts, struct text_system *text, const struct paint_scroll *scroll, struct paint_video_state *video, int width, int height, float *colors);
@@ -4590,6 +4591,30 @@ paint_software_backdrop(
 	struct paint_group_picture *out)
 {
 	const struct paint_item *item;
+
+	item = wb_vector_at(&list->items, at);
+	return software_page_picture(list, text, item, at, item, scroll, target_width, target_height, clip, video, out);
+}
+
+/*
+ * Draws the first count items of the page inside the whole rectangle of rect (within the target), and then the backdrop
+ * filter of filtered over it (NULL: none), into an opaque picture of the rectangle cut to the clip, in the target's
+ * pixels.  A rectangle of no pixels gives a width of 0.  The caller frees the pixels.
+ */
+static int
+software_page_picture(
+	const struct paint_list *list,
+	struct text_system *text,
+	const struct paint_item *rect,
+	size_t count,
+	const struct paint_item *filtered,
+	const struct paint_scroll *scroll,
+	int target_width,
+	int target_height,
+	const struct paint_clip *clip,
+	const struct paint_video_state *video,
+	struct paint_group_picture *out)
+{
 	struct paint_video_state inner;
 	struct paint_bitmap target;
 	struct paint_clip region;
@@ -4605,16 +4630,15 @@ paint_software_backdrop(
 
 	/* Its rectangle in the target: the part cut to the clip it changes, and the whole that its filter reads. */
 	memset(out, 0, sizeof(*out));
-	item = wb_vector_at(&list->items, at);
-	item_scroll = paint_item_scroll(scroll, item);
+	item_scroll = paint_item_scroll(scroll, rect);
 	target.width = target_width;
 	target.height = target_height;
-	if (!software_region(&target, item, item_scroll, clip, &out->x, &out->y, &out->width, &out->height))
+	if (!software_region(&target, rect, item_scroll, clip, &out->x, &out->y, &out->width, &out->height))
 		return 0;
 	memset(&region, 0, sizeof(region));
 	region.right = (float)target_width;
 	region.bottom = (float)target_height;
-	if (!software_region(&target, item, item_scroll, &region, &read_x, &read_y, &read_width, &read_height)) {
+	if (!software_region(&target, rect, item_scroll, &region, &read_x, &read_y, &read_width, &read_height)) {
 		memset(out, 0, sizeof(*out));
 		return 0;
 	}
@@ -4643,9 +4667,9 @@ paint_software_backdrop(
 		inner.picture = video->picture;
 		inner.picture_context = video->picture_context;
 	}
-	error = software_items(list, text, 0, at, scroll, &target, &inner, NULL, &region);
-	if (error == 0)
-		error = software_backdrop(&target, item, item_scroll, clip);
+	error = software_items(list, text, 0, count, scroll, &target, &inner, NULL, &region);
+	if (error == 0 && filtered != NULL)
+		error = software_backdrop(&target, filtered, paint_item_scroll(scroll, filtered), clip);
 	if (error == 0) {
 		out->pixels = malloc((size_t)out->width * (size_t)out->height * sizeof(uint32_t));
 		if (out->pixels == NULL)
