@@ -10,12 +10,10 @@
  * table says which interface the chip has and where, the device MSFT0101
  * whether it is there.
  *
- * Only a chip with the FIFO interface is attached.  One whose commands go
- * through a buffer (start methods 2, 7 and 8) is named in the log and left
- * alone.  A machine without the table says nothing.
- *
- * Procedure referenced: TCG ACPI Specification, version 1.4, Tables 7 and 8;
- * PC Client Platform TPM Profile for TPM 2.0, version 1.06, section 6.5.
+ * A chip with the FIFO interface (start method 6) and one with the command
+ * and response buffer interface (start method 7) are attached.  One whose
+ * commands are started through a firmware method (start methods 2 and 8) is
+ * named in the log and left alone.  A machine without the table says nothing.
  */
 
 #include <drivers/tpm/tpm-acpi.h>
@@ -60,32 +58,45 @@ struct tpm_acpi_search {
 	int named;
 };
 
+/* Where a chip's registers are and how they are spoken to, from the table's start method. */
+struct tpm_acpi_place {
+	uint32_t start_method;
+	uint64_t address;
+	size_t size;
+};
+
 /* The register page looked for in the device's resources. */
 struct tpm_acpi_range {
 	uint64_t address;
+	size_t size;
 	int inside;
 };
 
+static int tpm_acpi_locate(const struct tpm_table *table, struct tpm_acpi_place *place);
 static int tpm_acpi_find_device(struct drv_acpi_node **device);
 static int tpm_acpi_find(struct drv_acpi_node *node, unsigned depth, void *argument);
 static int tpm_acpi_identifies(struct drv_acpi_node *node, const char *method);
 static int tpm_acpi_names(const struct drv_acpi_object *identifier);
-static int tpm_acpi_check_resources(struct drv_acpi_node *device, uint64_t address);
+static int tpm_acpi_check_resources(struct drv_acpi_node *device, const struct tpm_acpi_place *place);
 static int tpm_acpi_resource(const struct drv_acpi_resource *resource, void *argument);
-static int tpm_acpi_publish(uint64_t address);
+static int tpm_acpi_publish(const struct tpm_acpi_place *place);
+static void tpm_acpi_give_up(struct tpm_chip *chip, void *mapped, size_t size);
 static uint32_t tpm_acpi_get_le32(const uint8_t *at);
 static uint64_t tpm_acpi_get_le64(const uint8_t *at);
 
 /*
  * Finds the machine's TPM 2.0, starts it and publishes its node.
+ *
+ * Procedure referenced: TCG ACPI Specification, version 1.4, Tables 7 and 8;
+ * PC Client Platform TPM Profile for TPM 2.0, version 1.06, section 6.5.
  */
 int
 drv_tpm_acpi_attach(void)
 {
 	struct tpm_table table;
+	struct tpm_acpi_place place;
 	struct drv_acpi_node *device;
 	const uint8_t *data;
-	uint64_t address;
 	size_t size;
 	int error;
 
@@ -110,24 +121,10 @@ drv_tpm_acpi_attach(void)
 		  (unsigned long long)table.log_address,
 		  table.log_size);
 
-	/* Only the FIFO interface is driven. */
-	switch (table.start_method) {
-	case TPM_START_FIFO:
-		break;
-	case TPM_START_ACPI:
-	case TPM_START_CRB:
-	case TPM_START_CRB_ACPI:
-		kern_logf("tpm: start method %u (command buffer) is not usable yet\n", table.start_method);
-		return EOPNOTSUPP;
-	default:
-		kern_logf("tpm: start method %u is not supported\n", table.start_method);
-		return EOPNOTSUPP;
-	}
-
-	/* Where the registers are. */
-	address = table.control;
-	if (address == 0U)
-		address = TPM_FIFO_ADDRESS;
+	/* Which interface the chip has and where its registers are. */
+	error = tpm_acpi_locate(&table, &place);
+	if (error != 0)
+		return error;
 
 	/* A chip switched off in the firmware is left alone. */
 	error = tpm_acpi_find_device(&device);
@@ -138,16 +135,16 @@ drv_tpm_acpi_attach(void)
 
 	/* The registers are where the device's resources say its memory is. */
 	if (device != NULL) {
-		error = tpm_acpi_check_resources(device, address);
+		error = tpm_acpi_check_resources(device, &place);
 		if (error != 0) {
 			kern_logf("tpm: the registers at 0x%llx are outside the device's memory\n",
-				  (unsigned long long)address);
+				  (unsigned long long)place.address);
 			return error;
 		}
 	}
 
 	/* Maps the registers, starts the chip and publishes its node. */
-	error = tpm_acpi_publish(address);
+	error = tpm_acpi_publish(&place);
 	if (error != 0)
 		return error;
 
@@ -192,8 +189,55 @@ tpm_acpi_start(
 {
 	(void)chip;
 
-	/* Not implemented yet: no chip with a command buffer is attached. */
+	/* Not implemented yet: no chip started through the firmware is attached. */
 	return ENOSYS;
+}
+
+/*
+ * Gives the start method, the address of the registers' page and its size.
+ * EOPNOTSUPP, with a line in the log, for a table the driver does not attach.
+ */
+static int
+tpm_acpi_locate(
+	const struct tpm_table *table,
+	struct tpm_acpi_place *place)
+{
+	uint64_t address;
+	uint64_t in_page;
+
+	/* The table's start method says how the chip is spoken to. */
+	switch (table->start_method) {
+	case TPM_START_FIFO:
+		/* The FIFO's registers are at the table's address, or at the usual one. */
+		address = table->control;
+		if (address == 0U)
+			address = TPM_FIFO_ADDRESS;
+		break;
+	case TPM_START_CRB:
+		/* The control area lies at its place inside a locality's registers. */
+		in_page = table->control & (TPM_REGISTERS_SIZE - 1U);
+		if (in_page != TPM_CONTROL_OFFSET) {
+			kern_logf("tpm: the control area at 0x%llx is not where a chip with a command buffer has it\n",
+				  (unsigned long long)table->control);
+			return EOPNOTSUPP;
+		}
+		address = table->control - TPM_CONTROL_OFFSET;
+		break;
+	case TPM_START_ACPI:
+	case TPM_START_CRB_ACPI:
+		kern_logf("tpm: start method %u (command buffer) is not usable yet\n", table->start_method);
+		return EOPNOTSUPP;
+	default:
+		kern_logf("tpm: start method %u is not supported\n", table->start_method);
+		return EOPNOTSUPP;
+	}
+
+	place->start_method = table->start_method;
+	place->address = address;
+	place->size = TPM_REGISTERS_SIZE;
+
+	/* Succeeded: the registers' page is known. */
+	return 0;
 }
 
 /*
@@ -328,12 +372,13 @@ tpm_acpi_names(
 static int
 tpm_acpi_check_resources(
 	struct drv_acpi_node *device,
-	uint64_t address)
+	const struct tpm_acpi_place *place)
 {
 	struct tpm_acpi_range range;
 
 	/* A device without memory in its _CRS holds no register page. */
-	range.address = address;
+	range.address = place->address;
+	range.size = place->size;
 	range.inside = 0;
 	(void)drv_acpi_resources_walk(device, "_CRS", tpm_acpi_resource, &range);
 	if (!range.inside)
@@ -355,10 +400,10 @@ tpm_acpi_resource(
 	if (resource->kind != DRV_ACPI_RESOURCE_MEMORY)
 		return 0;
 
-	/* The differences cannot wrap once the address is at or past the base and the range holds a page. */
+	/* The differences cannot wrap once the address is at or past the base and the range holds the page. */
 	if (range->address < resource->base ||
-	    resource->length < TPM_REGISTERS_SIZE ||
-	    range->address - resource->base > resource->length - TPM_REGISTERS_SIZE)
+	    resource->length < range->size ||
+	    range->address - resource->base > resource->length - range->size)
 		return 0;
 
 	range->inside = 1;
@@ -366,12 +411,12 @@ tpm_acpi_resource(
 }
 
 /*
- * Maps the FIFO's register page, checks that a chip is behind it, starts the
- * chip and publishes its node.  A failure is logged and gives everything back.
+ * Maps the register page, checks that a chip is behind it, starts the chip
+ * and publishes its node.  A failure is logged and gives everything back.
  */
 static int
 tpm_acpi_publish(
-	uint64_t address)
+	const struct tpm_acpi_place *place)
 {
 	struct security_info info;
 	struct tpm_chip *chip;
@@ -387,24 +432,36 @@ tpm_acpi_publish(
 	}
 
 	/* The registers of locality 0, uncached. */
-	error = kern_device_map(address, TPM_REGISTERS_SIZE, KERN_DEVICE_UNCACHED, &mapped);
+	error = kern_device_map(place->address, place->size, KERN_DEVICE_UNCACHED, &mapped);
 	if (error != 0) {
 		kern_logf("tpm: the registers were not mapped (error %d)\n", error);
 		kern_free(chip);
 		return error;
 	}
-	chip->interface = &tpm_tis_interface;
 	chip->registers = mapped;
-	chip->start_method = TPM_START_FIFO;
+	chip->start_method = place->start_method;
 
-	/* A chip with the FIFO interface answers there. */
-	error = tpm_tis_probe(chip);
+	/* The chip of the interface the table names answers there. */
+	if (place->start_method == TPM_START_FIFO) {
+		chip->interface = &tpm_tis_interface;
+		error = tpm_tis_probe(chip);
+		if (error != 0) {
+			kern_logf("tpm: no chip with the FIFO interface at 0x%llx (error %d)\n",
+				  (unsigned long long)place->address,
+				  error);
+		}
+	} else {
+		chip->interface = &tpm_crb_interface;
+		chip->control = chip->registers + TPM_CONTROL_OFFSET;
+		error = tpm_crb_probe(chip, place->address);
+		if (error != 0) {
+			kern_logf("tpm: no chip with the command buffer interface at 0x%llx (error %d)\n",
+				  (unsigned long long)place->address,
+				  error);
+		}
+	}
 	if (error != 0) {
-		kern_logf("tpm: no chip with the FIFO interface at 0x%llx (error %d)\n",
-			  (unsigned long long)address,
-			  error);
-		(void)kern_device_unmap(mapped, TPM_REGISTERS_SIZE);
-		kern_free(chip);
+		tpm_acpi_give_up(chip, mapped, place->size);
 		return error;
 	}
 
@@ -415,8 +472,8 @@ tpm_acpi_publish(
 		error = drv_security_register(&tpm2_security_ops, chip, &info, &chip->node);
 	if (error != 0) {
 		kern_logf("tpm: the node was not published (error %d)\n", error);
-		(void)kern_device_unmap(mapped, TPM_REGISTERS_SIZE);
-		kern_free(chip);
+		tpm_crb_release(chip);
+		tpm_acpi_give_up(chip, mapped, place->size);
 		return error;
 	}
 
@@ -426,6 +483,17 @@ tpm_acpi_publish(
 
 	/* Succeeded: the node is published and the chip lives as long as the system. */
 	return 0;
+}
+
+/* Gives back the register page and the record of a chip that was not published. */
+static void
+tpm_acpi_give_up(
+	struct tpm_chip *chip,
+	void *mapped,
+	size_t size)
+{
+	(void)kern_device_unmap(mapped, size);
+	kern_free(chip);
 }
 
 /* Reads a little-endian 32-bit word. */
