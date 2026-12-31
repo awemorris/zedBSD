@@ -481,6 +481,38 @@ void vm_masm_fload_const(struct vm_masm *m, enum vm_masm_freg dst, uint32_t inde
 void vm_masm_fbranch(struct vm_masm *m, enum vm_masm_fcond cond, enum vm_masm_freg a, enum vm_masm_freg b, vm_masm_label label);
 
 /*
+ * A double from memory at base plus disp, to memory, and its square root,
+ * rounded to nearest.  The rule of disp is load64's.
+ */
+void vm_masm_fload64(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_reg base, int32_t disp);
+void vm_masm_fstore64(struct vm_masm *m, enum vm_masm_freg src, enum vm_masm_reg base, int32_t disp);
+void vm_masm_fsqrt(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_freg a);
+
+/* The arithmetic of two values: addition, subtraction, multiplication and division. */
+enum vm_masm_arithmetic {
+	VM_MASM_FADD,
+	VM_MASM_FSUB,
+	VM_MASM_FMUL,
+	VM_MASM_FDIV,
+	VM_MASM_ARITHMETIC_COUNT
+};
+
+/*
+ * Singles (IEEE 754's binary32), which a double register holds in the
+ * machine's own way: one comes in by fload32 or as the result of an operation
+ * on singles, and goes out by fmov32_to, which leaves the high half of dst 0.
+ * The rest of the register is not said to be anything.  A disp of fload32 is
+ * as load32's: riscv64 takes only a multiple of 4.  The arithmetic and the
+ * square root are rounded to nearest; which NaN they give is the machine's.
+ * The comparisons are fbranch's, with singles.
+ */
+void vm_masm_fload32(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_reg base, int32_t disp);
+void vm_masm_fmov32_to(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_freg src);
+void vm_masm_farith32(struct vm_masm *m, enum vm_masm_arithmetic op, enum vm_masm_freg dst, enum vm_masm_freg a, enum vm_masm_freg b);
+void vm_masm_fsqrt32(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_freg a);
+void vm_masm_fbranch32(struct vm_masm *m, enum vm_masm_fcond cond, enum vm_masm_freg a, enum vm_masm_freg b, vm_masm_label label);
+
+/*
  * Calls the C function at address, number callee among the compiler's, with
  * args[0..count), count at most VM_MASM_ARGS_MAX: the registers' values are
  * moved into the ABI's argument registers as one parallel move, then the

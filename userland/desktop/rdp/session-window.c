@@ -16,6 +16,17 @@
  * is trusted and passed to the session, once frames arrive, and when the
  * window closes.  A window closed while its session runs keeps its record
  * until the session's last post.
+ *
+ * The picture is shown through the GPU when there is one, and only the
+ * rectangle the server changed is drawn and shown again.
+ *
+ * The View menu's Full Screen (F11) makes the window fill the screen and
+ * takes it back.  It is carried out by the window itself, so it works
+ * whether the server answers or not.
+ *
+ * The keys the desktop keeps for itself (the Windows key, Alt+Tab, Alt+Space,
+ * Ctrl+Alt+Del) reach the server through the keys rdp_key_substitute gives,
+ * in a window and in full screen alike.
  */
 
 #include "app.h"
@@ -38,6 +49,23 @@
 /* The keys held down that are told apart. */
 #define SESSION_HELD_MAX	32U
 
+/* The window's menu: View and, in it, Full Screen, with the action it sends and its shortcut F11 (an XKB keysym). */
+#define SESSION_MENU_VIEW		1U
+#define SESSION_MENU_FULLSCREEN		2U
+#define SESSION_MENU_ACTION_FULLSCREEN	1U
+#define SESSION_KEY_F11			0xffc8U
+
+/* The scancodes of the held keys that choose a replaced key; Ctrl's and Alt's extended forms carry the flag above. */
+#define SESSION_SCAN_CTRL		0x1dU
+#define SESSION_SCAN_LEFT_ALT		0x38U
+#define SESSION_SCAN_LEFT_SHIFT		0x2aU
+#define SESSION_SCAN_RIGHT_SHIFT	0x36U
+
+/* The evdev keys of the replaced keys that are treated apart. */
+#define SESSION_KEY_HOME		102U
+#define SESSION_KEY_PAGE_UP		104U
+#define SESSION_KEY_PAGE_DOWN		109U
+
 /* How far a touch pad's fingers scroll for one notch of the server's wheel (logical pixels; the window does not follow the compositor's scale). */
 #define SESSION_NOTCH_PIXELS	60.0
 
@@ -56,8 +84,13 @@ struct rdp_session_window {
 	uint32_t height;
 	int picture;				/* The server's picture is shown instead of a card. */
 	int dirty;				/* The window must be drawn. */
+	int whole;				/* All of the window's pixels must be drawn and shown again. */
+	int part_any;				/* part holds what was not shown yet. */
+	struct kl_rect part;			/* The rectangle of the picture that is new and not yet shown. */
+	int menu;				/* The window shows the View menu. */
 	uint32_t held[SESSION_HELD_MAX];	/* The held keys' scancodes, with their flags above. */
 	unsigned held_count;
+	uint32_t replaced;			/* The key whose press was last replaced, while it may repeat; 0 else. */
 	double scroll_way;			/* The touch pad's fingers' way down not yet sent as a notch. */
 };
 
@@ -68,8 +101,15 @@ static void session_connect(struct rdp_session_window *w);
 static void session_act(struct rdp_session_window *w, enum session_action action);
 static void session_ended(struct rdp_session_window *w);
 static void session_resize(struct rdp_session_window *w);
+static void session_menu(struct rdp_session_window *w);
+static void session_menu_state(struct rdp_session_window *w);
+static void session_fullscreen_toggle(struct rdp_session_window *w);
 static enum session_action session_draw(struct rdp_session_window *w);
+static void session_show_picture(struct rdp_session_window *w);
+static void session_ground(struct rdp_session_window *w, const struct kl_rect *picture);
+static void session_part_add(struct rdp_session_window *w, const struct kl_rect *part);
 static void session_key(struct rdp_session_window *w, const struct kl_window_event *event);
+static int session_replace_key(struct rdp_session_window *w, const struct kl_window_event *event);
 static void session_pointer(struct rdp_session_window *w, const struct kl_window_event *event);
 static void session_wheel(struct rdp_session_window *w, int down, uint16_t x, uint16_t y);
 static void session_release_held(struct rdp_session_window *w);
@@ -114,7 +154,7 @@ rdp_session_window_open(
 	options.title = w->target.name[0] != '\0' ? w->target.name : w->target.host_name;
 	options.width = w->target.width;
 	options.height = w->target.height;
-	options.present = KL_PRESENT_SHM;
+	options.present = KL_PRESENT_VULKAN;
 	errno = 0;
 	w->window = kl_app_window_create(app->app, &options);
 	if (w->window == NULL) {
@@ -122,6 +162,9 @@ rdp_session_window_open(
 		session_free(w);
 		return error;
 	}
+
+	/* The View menu, where the compositor shows menus. */
+	session_menu(w);
 	w->width = w->target.width;
 	w->height = w->target.height;
 	session_resize(w);
@@ -195,6 +238,8 @@ rdp_session_window_post(
 		if (!ready)
 			return;
 		w->picture = 1;
+		w->whole = 1;
+		w->part_any = 0;
 		OPENSSL_cleanse(w->target.password, sizeof(w->target.password));
 		session_view_wipe(&w->view);
 		kl_window_text_input(w->window, 0);
@@ -212,10 +257,19 @@ rdp_session_window_event(
 		session_close(w);
 		return;
 	}
+
+	/* The menu's Full Screen (F11 is its shortcut), on a card as over the picture. */
+	if (event->kind == KL_WINDOW_ACTION && event->code == SESSION_MENU_ACTION_FULLSCREEN) {
+		session_fullscreen_toggle(w);
+		return;
+	}
+
+	/* A new size, also the compositor's own leaving of full screen; the menu shows which it is. */
 	if (event->kind == KL_WINDOW_RESIZE) {
 		session_resize(w);
 		if (w->session != NULL)
 			rdp_app_session_request_resize(w->session, w->width, w->height);
+		session_menu_state(w);
 		w->dirty = 1;
 		return;
 	}
@@ -271,8 +325,14 @@ rdp_session_windows_mark(
 	unsigned slot;
 
 	for (slot = 0U; slot < RDP_SESSIONS_MAX; slot++) {
-		if (app->sessions[slot] != NULL)
-			app->sessions[slot]->dirty = 1;
+		if (app->sessions[slot] == NULL)
+			continue;
+		app->sessions[slot]->dirty = 1;
+		app->sessions[slot]->whole = 1;
+
+		/* The menu's words are in the display language too. */
+		if (app->sessions[slot]->window != NULL)
+			session_menu(app->sessions[slot]);
 	}
 }
 
@@ -530,6 +590,10 @@ session_resize(
 
 	if (w->window == NULL)
 		return;
+
+	/* New pixels, or a new swapchain, hold nothing that was shown. */
+	w->whole = 1;
+	w->part_any = 0;
 	width = w->width;
 	height = w->height;
 	error = kl_window_present_resize(w->window, &width, &height);
@@ -554,6 +618,73 @@ session_resize(
 	w->height = height;
 }
 
+/* Gives the window its View menu, in the display language; without the System Menu it has none and works as before. */
+static void
+session_menu(
+	struct rdp_session_window *w)
+{
+	struct kl_menu_entry entries[2];
+	int error;
+
+	/* The View menu. */
+	memset(entries, 0, sizeof(entries));
+	entries[0].id = SESSION_MENU_VIEW;
+	entries[0].parent = KL_MENU_ROOT;
+	entries[0].type = KL_MENU_ITEM_SUBMENU;
+	entries[0].label = kl_tr("View");
+	entries[0].role = KL_MENU_ROLE_NONE;
+
+	/* Full Screen, with F11, checked while the window fills the screen. */
+	entries[1].id = SESSION_MENU_FULLSCREEN;
+	entries[1].parent = SESSION_MENU_VIEW;
+	entries[1].type = KL_MENU_ITEM_CHECKBOX;
+	entries[1].label = kl_tr("Full Screen");
+	entries[1].action = SESSION_MENU_ACTION_FULLSCREEN;
+	entries[1].role = KL_MENU_ROLE_FULLSCREEN;
+	entries[1].keysym = SESSION_KEY_F11;
+
+	/* A compositor without the System Menu shows none. */
+	error = kl_window_set_menu(w->window, entries, sizeof(entries) / sizeof(entries[0]));
+	if (error != 0)
+		return;
+
+	/* Succeeded: the menu is shown, checked as the window is now. */
+	w->menu = 1;
+	session_menu_state(w);
+}
+
+/* Checks the menu's Full Screen as the window is now. */
+static void
+session_menu_state(
+	struct rdp_session_window *w)
+{
+	unsigned state;
+	int fullscreen;
+
+	/* Nothing to show without a menu. */
+	if (!w->menu)
+		return;
+
+	/* The state the compositor configured last, never one remembered here. */
+	state = 0U;
+	fullscreen = kl_window_fullscreen(w->window);
+	if (fullscreen)
+		state = KL_ACTION_CHECKED;
+	(void)kl_window_set_action_state(w->window, SESSION_MENU_ACTION_FULLSCREEN, state);
+}
+
+/* Makes the window fill the screen, or takes it back to a window; the server is not waited for. */
+static void
+session_fullscreen_toggle(
+	struct rdp_session_window *w)
+{
+	int fullscreen;
+
+	/* Asks for the other state; the compositor's answer comes as a new size. */
+	fullscreen = kl_window_fullscreen(w->window);
+	kl_window_set_fullscreen(w->window, !fullscreen);
+}
+
 /* Draws the picture or the card; returns what the card was told. */
 static enum session_action
 session_draw(
@@ -562,31 +693,29 @@ session_draw(
 	struct kl_canvas canvas;
 	struct kl_style style;
 	enum session_action action;
-	size_t total;
-	size_t i;
 	int error;
 
 	w->dirty = 0;
 	action = SESSION_ACTION_NONE;
 	if (w->pixels == NULL)
 		return action;
+
+	/* The server's picture takes the card's place. */
 	if (w->picture) {
-		/* The server's picture from the top left, the ground around it. */
-		total = (size_t)w->width * (size_t)w->height;
-		for (i = 0U; i < total; i++)
-			w->pixels[i] = SESSION_GROUND;
-		(void)rdp_app_session_copy_frame(w->session, w->pixels, w->width, w->height);
-	} else {
-		error = kl_canvas_init(&canvas, w->pixels, (size_t)w->width, (int)w->width, (int)w->height);
-		if (error != 0)
-			return action;
-		memset(&style, 0, sizeof(style));
-		style.canvas = &canvas;
-		style.text = &w->app->text;
-		style.theme = kl_theme_default();
-		action = session_view_draw(&w->view, w->ui, &style, (int)w->width, (int)w->height, session_now_us());
-		kl_canvas_release(&canvas);
+		session_show_picture(w);
+		return action;
 	}
+
+	/* The card, drawn over all of the window. */
+	error = kl_canvas_init(&canvas, w->pixels, (size_t)w->width, (int)w->width, (int)w->height);
+	if (error != 0)
+		return action;
+	memset(&style, 0, sizeof(style));
+	style.canvas = &canvas;
+	style.text = &w->app->text;
+	style.theme = kl_theme_default();
+	action = session_view_draw(&w->view, w->ui, &style, (int)w->width, (int)w->height, session_now_us());
+	kl_canvas_release(&canvas);
 
 	/* A buffer still read by the compositor is drawn again after its events. */
 	error = kl_window_present(w->window, w->pixels, (size_t)w->width);
@@ -596,10 +725,116 @@ session_draw(
 	} else if (error == EBUSY) {
 		w->dirty = 1;
 	}
-	if (!w->picture)
-		kl_ui_window_text(w->ui, w->window);
+	kl_ui_window_text(w->ui, w->window);
 
 	return action;
+}
+
+/*
+ * Draws what is new of the server's picture and shows it: all of the window
+ * when its pixels must be drawn again, else the rectangle not shown yet.
+ */
+static void
+session_show_picture(
+	struct rdp_session_window *w)
+{
+	const struct kl_rect *parts;
+	struct kl_rect part;
+	unsigned count;
+	int kind;
+	int error;
+
+	/* What is new of the picture, at its place from the top left of the window. */
+	memset(&part, 0, sizeof(part));
+	kind = rdp_app_session_take_frame(w->session, w->pixels, w->width, w->height, w->whole, &part);
+	if (kind == RDP_APP_FRAME_WHOLE)
+		w->whole = 1;
+
+	/* The whole window with the ground around the picture, or the rectangle not shown yet. */
+	parts = NULL;
+	count = 0U;
+	if (w->whole) {
+		session_ground(w, &part);
+	} else {
+		if (kind == RDP_APP_FRAME_PART)
+			session_part_add(w, &part);
+		if (!w->part_any)
+			return;
+		parts = &w->part;
+		count = 1U;
+	}
+
+	/* What was shown is not owed any more. */
+	error = kl_window_present_parts(w->window, w->pixels, (size_t)w->width, parts, count);
+	if (error == 0) {
+		w->whole = 0;
+		w->part_any = 0;
+		return;
+	}
+
+	/* A buffer still read by the compositor keeps what is owed, shown after its events. */
+	if (error == EBUSY) {
+		w->dirty = 1;
+		return;
+	}
+
+	/* Anything else loses it: all of the window is drawn again, at the size it now has after EAGAIN. */
+	w->whole = 1;
+	if (error == EAGAIN) {
+		session_resize(w);
+		w->dirty = 1;
+	}
+}
+
+/* Paints the ground where the picture, at the window's top left, does not reach. */
+static void
+session_ground(
+	struct rdp_session_window *w,
+	const struct kl_rect *picture)
+{
+	uint32_t from;
+	uint32_t x;
+	uint32_t y;
+
+	/* A row beside the picture starts at its right edge, a row below it at the left. */
+	for (y = 0U; y < w->height; y++) {
+		from = 0U;
+		if (y < (uint32_t)picture->height)
+			from = (uint32_t)picture->width;
+		for (x = from; x < w->width; x++)
+			w->pixels[(size_t)y * w->width + x] = SESSION_GROUND;
+	}
+}
+
+/* Grows the rectangle not yet shown to hold part too. */
+static void
+session_part_add(
+	struct rdp_session_window *w,
+	const struct kl_rect *part)
+{
+	int right;
+	int bottom;
+
+	/* The first one is kept as it is. */
+	if (!w->part_any) {
+		w->part = *part;
+		w->part_any = 1;
+		return;
+	}
+
+	/* Else the rectangle around both. */
+	right = w->part.x + w->part.width;
+	if (part->x + part->width > right)
+		right = part->x + part->width;
+	bottom = w->part.y + w->part.height;
+	if (part->y + part->height > bottom)
+		bottom = part->y + part->height;
+	if (part->x < w->part.x)
+		w->part.x = part->x;
+	if (part->y < w->part.y)
+		w->part.y = part->y;
+	w->part.width = right - w->part.x;
+	w->part.height = bottom - w->part.y;
 }
 
 /* A key: the server's while its picture shows, else the card's. */
@@ -616,8 +851,16 @@ session_key(
 	unsigned i;
 	int mapped;
 	int kept;
+	int replaced;
 
 	if (w->picture) {
+		/* A key the desktop keeps for itself goes as the keys that stand for it. */
+		if (event->pressed) {
+			replaced = session_replace_key(w, event);
+			if (replaced)
+				return;
+		}
+
 		mapped = rdp_evdev_to_scancode(event->code, &scan, &flags);
 		if (!mapped)
 			return;
@@ -660,6 +903,76 @@ session_key(
 	}
 	(void)kl_ui_window_input(w->ui, event);
 	w->dirty = 1;
+}
+
+/*
+ * Sends the keys that stand for a key the desktop keeps for itself and
+ * returns 1 when this press is taken; 0 when the key goes as it is.  The key
+ * itself is not held, so its release goes nowhere.
+ */
+static int
+session_replace_key(
+	struct rdp_session_window *w,
+	const struct kl_window_event *event)
+{
+	struct rdp_key_step steps[RDP_KEY_STEPS_MAX];
+	unsigned count;
+	unsigned kept;
+	unsigned i;
+	uint32_t scan;
+	int ctrl;
+	int alt;
+	int shift;
+
+	/* A new press ends the repeats of the key replaced before. */
+	if (!event->repeated)
+		w->replaced = 0U;
+
+	/* A held replaced key is sent once; only Alt+PageUp and Alt+PageDown go on, walking the windows. */
+	if (event->repeated &&
+	    event->code == w->replaced &&
+	    event->code != SESSION_KEY_PAGE_UP &&
+	    event->code != SESSION_KEY_PAGE_DOWN)
+		return 1;
+
+	/* What is held at the server: either Ctrl, the left Alt (the right one is AltGr), either Shift. */
+	ctrl = 0;
+	alt = 0;
+	shift = 0;
+	for (i = 0U; i < w->held_count; i++) {
+		scan = w->held[i] & 0xffffU;
+		if (scan == SESSION_SCAN_CTRL)
+			ctrl = 1;
+		if (w->held[i] == SESSION_SCAN_LEFT_ALT)
+			alt = 1;
+		if (w->held[i] == SESSION_SCAN_LEFT_SHIFT || w->held[i] == SESSION_SCAN_RIGHT_SHIFT)
+			shift = 1;
+	}
+
+	/* The keys that stand for this one, if it is one of them. */
+	count = rdp_key_substitute(event->code, ctrl, alt, shift, steps);
+	if (count == 0U)
+		return 0;
+
+	/* In order, as the server must see them. */
+	for (i = 0U; i < count; i++)
+		rdp_app_session_send_key(w->session, steps[i].scancode, steps[i].flags);
+	w->replaced = event->code;
+
+	/* Home's keys let go of the left Alt at the server, so its release is not sent again. */
+	if (event->code == SESSION_KEY_HOME) {
+		kept = 0U;
+		for (i = 0U; i < w->held_count; i++) {
+			if (w->held[i] == SESSION_SCAN_LEFT_ALT)
+				continue;
+			w->held[kept] = w->held[i];
+			kept++;
+		}
+		w->held_count = kept;
+	}
+
+	/* Succeeded: the press was replaced. */
+	return 1;
 }
 
 /* The pointer, to the server. */

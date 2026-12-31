@@ -264,6 +264,13 @@ remote_create(
 	config.output = MEDIA_ENCODER_ANNEX_B;
 	config.rate_control = MEDIA_ENCODER_RATE_CQP;
 	config.qp = REMOTE_QP;
+
+	/* The stream says it is sRGB sent as BT.709 in full range (the H.273 code points). */
+	config.colour_description = 1;
+	config.full_range = 1;
+	config.primaries = 1U;
+	config.transfer = 13U;
+	config.matrix = 1U;
 	status = media_encoder_create(&config, &remote->encoder);
 	if (status != 0)
 		return status;
@@ -366,7 +373,7 @@ remote_load_luma(
 	int blue;
 	int luma;
 
-	/* BT.601's luma in limited range, row by row. */
+	/* BT.709's luma in full range, row by row, in 1/65536. */
 	stride = (size_t)remote->width * 4U;
 	for (y = 0U; y < remote->height; y++) {
 		row = pixels + (size_t)y * stride;
@@ -375,7 +382,7 @@ remote_load_luma(
 			red = row[x * 4U + red_at];
 			green = row[x * 4U + 1U];
 			blue = row[x * 4U + blue_at];
-			luma = ((66 * red + 129 * green + 25 * blue + 128) >> 8) + 16;
+			luma = (13933 * red + 46871 * green + 4732 * blue + 32768) >> 16;
 			luma = remote_clamp(luma);
 			out[x] = (uint8_t)luma;
 		}
@@ -404,20 +411,20 @@ remote_load_chroma(
 	int cb;
 	int cr;
 
-	/* The chroma rows follow the luma plane, each as long as a luma row. */
+	/* The chroma rows follow the luma plane, each as long as a luma row; a last odd row or column has none. */
 	stride = (size_t)remote->width * 4U;
-	for (y = 0U; y < remote->height; y += 2U) {
+	for (y = 0U; y + 1U < remote->height; y += 2U) {
 		row0 = pixels + (size_t)y * stride;
 		row1 = pixels + (size_t)(y + 1U) * stride;
 		out = remote->picture + (size_t)remote->width * (size_t)remote->height + (size_t)(y / 2U) * (size_t)remote->width;
-		for (x = 0U; x < remote->width; x += 2U) {
+		for (x = 0U; x + 1U < remote->width; x += 2U) {
 			left = (size_t)x * 4U;
 			right = left + 4U;
-			red = (row0[left + red_at] + row0[right + red_at] + row1[left + red_at] + row1[right + red_at]) >> 2;
-			green = (row0[left + 1U] + row0[right + 1U] + row1[left + 1U] + row1[right + 1U]) >> 2;
-			blue = (row0[left + blue_at] + row0[right + blue_at] + row1[left + blue_at] + row1[right + blue_at]) >> 2;
-			cb = ((-38 * red - 74 * green + 112 * blue + 128) >> 8) + 128;
-			cr = ((112 * red - 94 * green - 18 * blue + 128) >> 8) + 128;
+			red = (row0[left + red_at] + row0[right + red_at] + row1[left + red_at] + row1[right + red_at] + 2) >> 2;
+			green = (row0[left + 1U] + row0[right + 1U] + row1[left + 1U] + row1[right + 1U] + 2) >> 2;
+			blue = (row0[left + blue_at] + row0[right + blue_at] + row1[left + blue_at] + row1[right + blue_at] + 2) >> 2;
+			cb = (-7509 * red - 25259 * green + 32768 * blue + (128 << 16) + 32768) >> 16;
+			cr = (32768 * red - 29763 * green - 3005 * blue + (128 << 16) + 32768) >> 16;
 			cb = remote_clamp(cb);
 			cr = remote_clamp(cr);
 			out[x] = (uint8_t)cb;

@@ -15,6 +15,8 @@
 
 #include "userland/desktop/librdp/rdp-internal.h"
 
+#include "librdp-ntlm-fixed-data.h"
+
 #include <crypto/crypto.h>
 #include <crypto/evp.h>
 #include <crypto/rand.h>
@@ -44,6 +46,14 @@ static unsigned wrap_free_leaks;
 static uint8_t watch_secrets[6][32];
 static size_t watch_secret_lens[6];
 static size_t watch_secret_count;
+
+/*
+ * Fixed values RAND_bytes hands out in turn, the draws counted so far, and the
+ * draw that fails.  All are zero outside the fixed-byte tests.
+ */
+static const uint8_t *wrap_rand_bytes[2];
+static int wrap_rand_calls;
+static int wrap_rand_fail_at;
 
 void __real_free(void *ptr);
 void __wrap_free(void *ptr);
@@ -79,6 +89,11 @@ static void test_server_wipe_and_rand_fail(void);
 static void test_channel_binding(void);
 static void test_nla_client_roundtrip(void);
 static void test_nla_client_fuzz(void);
+static int fixed_authenticate(const uint8_t *challenge_msg, size_t challenge_len, const char *password, const char *server_name, const uint8_t binding[16], struct rdp_buf *out, uint8_t key[16]);
+static void test_fixed_authenticate(void);
+static int is_fixed_message(const struct rdp_buf *out);
+static void test_fixed_rand_failures(void);
+static void test_fixed_certificates(void);
 
 /*
  * Runs all NTLM and CredSSP wire unit tests.
@@ -112,6 +127,11 @@ main(void)
 	test_channel_binding();
 	test_nla_client_roundtrip();
 	test_nla_client_fuzz();
+
+	/* Pins the client's NLA bytes against values computed apart from the library. */
+	test_fixed_authenticate();
+	test_fixed_rand_failures();
+	test_fixed_certificates();
 
 	/* Reports the failure count or success. */
 	if (failures != 0U) {
@@ -217,14 +237,30 @@ __wrap_free(
 	__real_free(ptr);
 }
 
-/* Wraps RAND_bytes() so tests can inject CSPRNG failures cleanly. */
+/* Wraps RAND_bytes() so tests can fail a draw or hand out fixed values. */
 int
 __wrap_RAND_bytes(
 	unsigned char *buf,
 	int num)
 {
+	int draw;
+
+	/* Fails every draw while a test asks for it. */
 	if (wrap_rand_fail != 0)
 		return 0;
+
+	/* Counts the draw and fails the one a test named. */
+	wrap_rand_calls++;
+	if (wrap_rand_calls == wrap_rand_fail_at)
+		return 0;
+
+	/* Hands out the fixed value of one of the first two draws when it is set. */
+	draw = wrap_rand_calls - 1;
+	if (draw < 2 && wrap_rand_bytes[draw] != NULL) {
+		memcpy(buf, wrap_rand_bytes[draw], (size_t)num);
+		return 1;
+	}
+
 	return __real_RAND_bytes(buf, num);
 }
 
@@ -2954,4 +2990,198 @@ test_nla_client_fuzz(void)
 	rdp_buf_wipe(&msg_err);
 	rdp_buf_wipe(&mut);
 	rdp_buf_wipe(&dctx.base.last_tx);
+}
+
+/* Encodes one AUTHENTICATE of the fixed account with the fixed random values. */
+static int
+fixed_authenticate(
+	const uint8_t *challenge_msg,
+	size_t challenge_len,
+	const char *password,
+	const char *server_name,
+	const uint8_t binding[16],
+	struct rdp_buf *out,
+	uint8_t key[16])
+{
+	struct rdp_ntlm_challenge chal;
+	int error;
+
+	/* Reads the fixed CHALLENGE the server sent. */
+	error = rdp_ntlm_decode_challenge(challenge_msg, challenge_len, &chal);
+	if (error != RDP_OK)
+		return error;
+
+	/* Encodes with the client challenge and then the session key fixed. */
+	wrap_rand_bytes[0] = nla_fixed_client_challenge;
+	wrap_rand_bytes[1] = nla_fixed_exported_key;
+	wrap_rand_calls = 0;
+	error = rdp_ntlm_encode_authenticate(&chal, NLA_FIXED_DOMAIN, NLA_FIXED_USER, password, server_name,
+					     binding, nla_fixed_negotiate, sizeof(nla_fixed_negotiate),
+					     challenge_msg, challenge_len, out, key);
+
+	/* Gives the later tests the real random source back. */
+	wrap_rand_bytes[0] = NULL;
+	wrap_rand_bytes[1] = NULL;
+	wrap_rand_calls = 0;
+
+	/* Reports what the encoder said. */
+	return error;
+}
+
+/* Compares AUTHENTICATE messages of the fixed account with bytes computed apart (MS-NLMP 3.3.2). */
+static void
+test_fixed_authenticate(void)
+{
+	struct rdp_buf out;
+	uint8_t other_binding[16];
+	uint8_t key[16];
+	uint32_t lm_offset;
+	uint16_t lm_len;
+	int inside;
+	int same;
+	int error;
+
+	/* Starts with an empty message and a zero key. */
+	rdp_buf_init(&out);
+	memset(key, 0, sizeof(key));
+
+	/* A CHALLENGE with a Timestamp gives the whole fixed message and the fixed key. */
+	error = fixed_authenticate(nla_fixed_challenge_time, sizeof(nla_fixed_challenge_time),
+				   NLA_FIXED_PASSWORD, NLA_FIXED_SERVER, nla_fixed_binding, &out, key);
+	check_cond("fixed authenticate encodes", error == RDP_OK);
+	check_cond("fixed authenticate length", out.len == sizeof(nla_fixed_authenticate_time));
+	if (out.len == sizeof(nla_fixed_authenticate_time))
+		check_bytes("fixed authenticate message", out.data, nla_fixed_authenticate_time,
+			    sizeof(nla_fixed_authenticate_time));
+	check_bytes("fixed authenticate exported key", key, nla_fixed_exported_key, sizeof(key));
+
+	/* Another server name changes those bytes. */
+	error = fixed_authenticate(nla_fixed_challenge_time, sizeof(nla_fixed_challenge_time),
+				   NLA_FIXED_PASSWORD, "PC-8.example", nla_fixed_binding, &out, key);
+	check_cond("fixed authenticate with another server encodes", error == RDP_OK);
+	same = is_fixed_message(&out);
+	check_cond("fixed authenticate with another server differs", same == 0);
+
+	/* Another channel binding changes those bytes. */
+	memcpy(other_binding, nla_fixed_binding, sizeof(other_binding));
+	other_binding[15] ^= 0x01U;
+	error = fixed_authenticate(nla_fixed_challenge_time, sizeof(nla_fixed_challenge_time),
+				   NLA_FIXED_PASSWORD, NLA_FIXED_SERVER, other_binding, &out, key);
+	check_cond("fixed authenticate with another binding encodes", error == RDP_OK);
+	same = is_fixed_message(&out);
+	check_cond("fixed authenticate with another binding differs", same == 0);
+
+	/* Another password changes those bytes. */
+	error = fixed_authenticate(nla_fixed_challenge_time, sizeof(nla_fixed_challenge_time),
+				   "another password", NLA_FIXED_SERVER, nla_fixed_binding, &out, key);
+	check_cond("fixed authenticate with another password encodes", error == RDP_OK);
+	same = is_fixed_message(&out);
+	check_cond("fixed authenticate with another password differs", same == 0);
+
+	/* Without a Timestamp only the LM response is compared, as the message carries the clock. */
+	error = fixed_authenticate(nla_fixed_challenge_no_time, sizeof(nla_fixed_challenge_no_time),
+				   NLA_FIXED_PASSWORD, NLA_FIXED_SERVER, nla_fixed_binding, &out, key);
+	check_cond("fixed lm encodes", error == RDP_OK);
+
+	/* Reads the LmChallengeResponseFields at offset 12 of the header. */
+	lm_len = 0U;
+	lm_offset = 0U;
+	if (out.len >= 20U) {
+		lm_len = (uint16_t)(out.data[12] | (out.data[13] << 8));
+		lm_offset = (uint32_t)out.data[16] | ((uint32_t)out.data[17] << 8) |
+			    ((uint32_t)out.data[18] << 16) | ((uint32_t)out.data[19] << 24);
+	}
+
+	/* The response the header names is 24 bytes and lies inside the message. */
+	inside = 0;
+	if (lm_len == sizeof(nla_fixed_lm_no_time) && out.len >= sizeof(nla_fixed_lm_no_time)) {
+		if (lm_offset <= out.len - sizeof(nla_fixed_lm_no_time))
+			inside = 1;
+	}
+	check_cond("fixed lm response present", inside == 1);
+	if (inside == 1)
+		check_bytes("fixed lm response", out.data + lm_offset, nla_fixed_lm_no_time,
+			    sizeof(nla_fixed_lm_no_time));
+
+	rdp_buf_free(&out);
+}
+
+/* Returns 1 when the message is the whole fixed AUTHENTICATE. */
+static int
+is_fixed_message(
+	const struct rdp_buf *out)
+{
+	int diff;
+
+	/* A message of another length is another message. */
+	if (out->len != sizeof(nla_fixed_authenticate_time))
+		return 0;
+
+	/* Compares every byte. */
+	diff = memcmp(out->data, nla_fixed_authenticate_time, sizeof(nla_fixed_authenticate_time));
+	if (diff != 0)
+		return 0;
+
+	/* Succeeded: the message is the fixed one. */
+	return 1;
+}
+
+/* A failed draw of either random value gives an error, an empty buffer and no key. */
+static void
+test_fixed_rand_failures(void)
+{
+	static const uint8_t zero_key[16];
+	struct rdp_buf out;
+	char label[64];
+	uint8_t key[16];
+	int draw;
+	int error;
+
+	rdp_buf_init(&out);
+
+	/* Fails the client challenge first and then the session key. */
+	for (draw = 1; draw <= 2; draw++) {
+		/* Starts from a zero key and a buffer that still holds old bytes. */
+		memset(key, 0, sizeof(key));
+		rdp_buf_clear(&out);
+		error = rdp_buf_append(&out, "stale", 5U);
+		check_cond("fixed rand failure buffer ready", error == RDP_OK);
+
+		/* Encodes with the named draw failing. */
+		wrap_rand_fail_at = draw;
+		error = fixed_authenticate(nla_fixed_challenge_time, sizeof(nla_fixed_challenge_time),
+					   NLA_FIXED_PASSWORD, NLA_FIXED_SERVER, nla_fixed_binding, &out, key);
+		wrap_rand_fail_at = 0;
+
+		/* The caller is told, gets no bytes and no key. */
+		snprintf(label, sizeof(label), "fixed rand failure of draw %d is an error", draw);
+		check_cond(label, error != RDP_OK);
+		snprintf(label, sizeof(label), "fixed rand failure of draw %d leaves no bytes", draw);
+		check_cond(label, out.len == 0U);
+		snprintf(label, sizeof(label), "fixed rand failure of draw %d leaves no key", draw);
+		check_bytes(label, key, zero_key, sizeof(key));
+	}
+
+	rdp_buf_free(&out);
+}
+
+/* Channel bindings of certificates around the padding edge of SHA-384 (RFC 5929 4.1, FIPS 180-4). */
+static void
+test_fixed_certificates(void)
+{
+	const struct nla_fixed_certificate *certificate;
+	char label[64];
+	uint8_t binding[16];
+	size_t i;
+	int ok;
+
+	/* Checks each fixed certificate against its binding computed apart. */
+	for (i = 0U; i < sizeof(nla_fixed_certificates) / sizeof(nla_fixed_certificates[0]); i++) {
+		certificate = &nla_fixed_certificates[i];
+		memset(binding, 0, sizeof(binding));
+		ok = rdp_credssp_channel_binding(certificate->der, certificate->len, binding);
+		snprintf(label, sizeof(label), "fixed channel binding of a %zu byte certificate", certificate->len);
+		check_cond(label, ok == 1);
+		check_bytes(label, binding, certificate->binding, sizeof(binding));
+	}
 }

@@ -12,6 +12,8 @@
 #ifndef LIBRDP_GFX_SURFACE_H
 #define LIBRDP_GFX_SURFACE_H
 
+#include "rdp.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -83,5 +85,9 @@ uint32_t rdp_gfx_confirmed_version(const struct rdp_gfx *gfx);
 
 /* Returns the command identifier of the last PDU read, or 0. */
 uint16_t rdp_gfx_last_command(const struct rdp_gfx *gfx);
+
+/* Adds this pipeline's frames, surfaces and codec counts, and writes its caps and sizes. */
+void rdp_gfx_statistics(const struct rdp_gfx *gfx,
+			struct rdp_client_statistics *statistics);
 
 #endif

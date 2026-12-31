@@ -75,9 +75,10 @@
 #define X86_XMM_SPARE	15U
 #endif
 
-/* The prefixes that choose what an instruction of the 0F table works on: a scalar double, or packed ones. */
+/* The prefixes that choose what an instruction of the 0F table works on: a scalar double or single, or packed ones. */
 #define X86_PREFIX_NONE		0U
 #define X86_PREFIX_SCALAR	0xf2U
+#define X86_PREFIX_SINGLE	0xf3U
 #define X86_PREFIX_PACKED	0x66U
 
 /* The one kind of waiting place: a 32-bit displacement from the end of its field. */
@@ -217,6 +218,20 @@ static const unsigned char x86_conditions[VM_MASM_COND_COUNT] = {
 	0x3U	/* VM_MASM_GEU */
 };
 
+/*
+ * The opcode of each arithmetic operation of two singles, after the prefix F3,
+ * in the order of enum vm_masm_arithmetic.
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (ADDSS, F3 0F 58 /r; SUBSS, F3 0F 5C /r;
+ * MULSS, F3 0F 59 /r; DIVSS, F3 0F 5E /r).
+ */
+static const unsigned x86_single_opcodes[VM_MASM_ARITHMETIC_COUNT] = {
+	0x0f58U,	/* VM_MASM_FADD */
+	0x0f5cU,	/* VM_MASM_FSUB */
+	0x0f59U,	/* VM_MASM_FMUL */
+	0x0f5eU		/* VM_MASM_FDIV */
+};
+
 static unsigned x86_reg(struct vm_masm *m, enum vm_masm_reg reg);
 static unsigned x86_freg(struct vm_masm *m, enum vm_masm_freg reg);
 static unsigned x86_frame_bytes(uint32_t saved);
@@ -236,7 +251,9 @@ static void x86_jump_to(struct vm_masm *m, unsigned opcode, vm_masm_label label)
 static void x86_jcc(struct vm_masm *m, enum vm_masm_cond cond, vm_masm_label label);
 static void x86_sse(struct vm_masm *m, unsigned prefix, unsigned wide, unsigned opcode, unsigned reg, unsigned rm);
 static void x86_fmov(struct vm_masm *m, unsigned dst, unsigned src);
-static void x86_farith(struct vm_masm *m, unsigned opcode, int commutative, enum vm_masm_freg dst, enum vm_masm_freg a, enum vm_masm_freg b);
+static void x86_farith(struct vm_masm *m, unsigned prefix, unsigned opcode, int commutative, enum vm_masm_freg dst, enum vm_masm_freg a, enum vm_masm_freg b);
+static void x86_fbranch(struct vm_masm *m, unsigned prefix, enum vm_masm_fcond cond, enum vm_masm_freg a, enum vm_masm_freg b, vm_masm_label label);
+static void x86_fsqrt(struct vm_masm *m, unsigned prefix, enum vm_masm_freg dst, enum vm_masm_freg a);
 static void x86_arguments_move(struct vm_masm *m, uint32_t count, const struct vm_masm_arg *args);
 static int x86_reaches(uint64_t from, uint64_t to);
 static int x86_call_reaches(const struct vm_masm *m, uint64_t address);
@@ -1756,7 +1773,7 @@ vm_masm_fadd(
 	enum vm_masm_freg a,
 	enum vm_masm_freg b)
 {
-	x86_farith(m, 0x0f58U, 1, dst, a, b);
+	x86_farith(m, X86_PREFIX_SCALAR, 0x0f58U, 1, dst, a, b);
 }
 
 /*
@@ -1771,7 +1788,7 @@ vm_masm_fsub(
 	enum vm_masm_freg a,
 	enum vm_masm_freg b)
 {
-	x86_farith(m, 0x0f5cU, 0, dst, a, b);
+	x86_farith(m, X86_PREFIX_SCALAR, 0x0f5cU, 0, dst, a, b);
 }
 
 /*
@@ -1786,7 +1803,7 @@ vm_masm_fmul(
 	enum vm_masm_freg a,
 	enum vm_masm_freg b)
 {
-	x86_farith(m, 0x0f59U, 1, dst, a, b);
+	x86_farith(m, X86_PREFIX_SCALAR, 0x0f59U, 1, dst, a, b);
 }
 
 /*
@@ -1801,7 +1818,7 @@ vm_masm_fdiv(
 	enum vm_masm_freg a,
 	enum vm_masm_freg b)
 {
-	x86_farith(m, 0x0f5eU, 0, dst, a, b);
+	x86_farith(m, X86_PREFIX_SCALAR, 0x0f5eU, 0, dst, a, b);
 }
 
 /*
@@ -1926,48 +1943,173 @@ vm_masm_fbranch(
 	enum vm_masm_freg b,
 	vm_masm_label label)
 {
+	x86_fbranch(m, X86_PREFIX_PACKED, cond, a, b, label);
+}
+
+/*
+ * Loads a double from memory.
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (MOVSD, F2 0F 10 /r).
+ */
+void
+vm_masm_fload64(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_reg base,
+	int32_t disp)
+{
+	unsigned d;
+	unsigned b;
+
+	/* The physical registers. */
+	d = x86_freg(m, dst);
+	b = x86_reg(m, base);
+
+	/* movsd dst, qword ptr [base + disp]: the prefix comes before the REX prefix x86_mem writes. */
+	vm_masm_put8(m, X86_PREFIX_SCALAR);
+	x86_mem(m, 0, 0, 0x0f10U, d, b, X86_NO_INDEX, 0, disp);
+}
+
+/*
+ * Stores a double to memory.
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (MOVSD, F2 0F 11 /r).
+ */
+void
+vm_masm_fstore64(
+	struct vm_masm *m,
+	enum vm_masm_freg src,
+	enum vm_masm_reg base,
+	int32_t disp)
+{
 	unsigned s;
-	unsigned t;
+	unsigned b;
 
-	/* The physical registers, the other way round for "less". */
-	s = x86_freg(m, a);
-	t = x86_freg(m, b);
-	if (cond == VM_MASM_FLT || cond == VM_MASM_FLE) {
-		s = x86_freg(m, b);
-		t = x86_freg(m, a);
-	}
+	/* The physical registers. */
+	s = x86_freg(m, src);
+	b = x86_reg(m, base);
 
-	/* ucomisd s, t. */
-	x86_sse(m, X86_PREFIX_PACKED, 0, 0x0f2eU, s, t);
+	/* movsd qword ptr [base + disp], src. */
+	vm_masm_put8(m, X86_PREFIX_SCALAR);
+	x86_mem(m, 0, 0, 0x0f11U, s, b, X86_NO_INDEX, 0, disp);
+}
 
-	/* The branch or the two of them. */
-	switch (cond) {
-	case VM_MASM_FEQ:
-		/* jp over the 6 bytes of je label. */
-		vm_masm_put8(m, 0x7aU);
-		vm_masm_put8(m, 6U);
-		x86_jump_to(m, 0x0f84U, label);
-		break;
-	case VM_MASM_FNE:
-		x86_jump_to(m, 0x0f85U, label);
-		x86_jump_to(m, 0x0f8aU, label);
-		break;
-	case VM_MASM_FLT:
-	case VM_MASM_FGT:
-		x86_jump_to(m, 0x0f87U, label);
-		break;
-	case VM_MASM_FLE:
-	case VM_MASM_FGE:
-		x86_jump_to(m, 0x0f83U, label);
-		break;
-	case VM_MASM_FUNORD:
-		x86_jump_to(m, 0x0f8aU, label);
-		break;
-	default:
-		/* Not a condition. */
+/*
+ * Takes the square root of a double.
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (SQRTSD, F2 0F 51 /r).
+ */
+void
+vm_masm_fsqrt(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_freg a)
+{
+	x86_fsqrt(m, X86_PREFIX_SCALAR, dst, a);
+}
+
+/*
+ * Loads a single from memory.
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (MOVSS, F3 0F 10 /r).
+ */
+void
+vm_masm_fload32(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_reg base,
+	int32_t disp)
+{
+	unsigned d;
+	unsigned b;
+
+	/* The physical registers. */
+	d = x86_freg(m, dst);
+	b = x86_reg(m, base);
+
+	/* movss dst, dword ptr [base + disp]. */
+	vm_masm_put8(m, X86_PREFIX_SINGLE);
+	x86_mem(m, 0, 0, 0x0f10U, d, b, X86_NO_INDEX, 0, disp);
+}
+
+/*
+ * Copies a single's 32 bits to a register, whose high half becomes 0.
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (MOVD, 66 0F 7E /r; a 32-bit destination
+ * clears the high half of the 64-bit register).
+ */
+void
+vm_masm_fmov32_to(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_freg src)
+{
+	unsigned d;
+	unsigned s;
+
+	/* The physical registers. */
+	d = x86_reg(m, dst);
+	s = x86_freg(m, src);
+
+	/* movd dst32, src: the double register is the instruction's reg operand. */
+	x86_sse(m, X86_PREFIX_PACKED, 0, 0x0f7eU, s, d);
+}
+
+/*
+ * Does the arithmetic of op on two singles.
+ */
+void
+vm_masm_farith32(
+	struct vm_masm *m,
+	enum vm_masm_arithmetic op,
+	enum vm_masm_freg dst,
+	enum vm_masm_freg a,
+	enum vm_masm_freg b)
+{
+	int commutative;
+
+	/* Not an operation. */
+	if ((unsigned)op >= (unsigned)VM_MASM_ARITHMETIC_COUNT) {
 		vm_masm_fail(m, EINVAL);
-		break;
+		return;
 	}
+
+	/* The sum and the product do not depend on the order of their operands. */
+	commutative = 0;
+	if (op == VM_MASM_FADD || op == VM_MASM_FMUL)
+		commutative = 1;
+
+	/* The operation of the F3 prefix. */
+	x86_farith(m, X86_PREFIX_SINGLE, x86_single_opcodes[op], commutative, dst, a, b);
+}
+
+/*
+ * Takes the square root of a single.
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (SQRTSS, F3 0F 51 /r).
+ */
+void
+vm_masm_fsqrt32(
+	struct vm_masm *m,
+	enum vm_masm_freg dst,
+	enum vm_masm_freg a)
+{
+	x86_fsqrt(m, X86_PREFIX_SINGLE, dst, a);
+}
+
+/*
+ * Compares two singles and branches to label when cond holds.  The flags are
+ * set as fbranch's comparison of doubles sets them.
+ */
+void
+vm_masm_fbranch32(
+	struct vm_masm *m,
+	enum vm_masm_fcond cond,
+	enum vm_masm_freg a,
+	enum vm_masm_freg b,
+	vm_masm_label label)
+{
+	x86_fbranch(m, X86_PREFIX_NONE, cond, a, b, label);
 }
 
 /*
@@ -2741,11 +2883,13 @@ x86_fmov(
 }
 
 /*
- * Writes a three-operand operation on doubles as x86's two-operand form.
+ * Writes a three-operand operation on doubles or singles (by the prefix) as
+ * x86's two-operand form.
  */
 static void
 x86_farith(
 	struct vm_masm *m,
+	unsigned prefix,
 	unsigned opcode,
 	int commutative,
 	enum vm_masm_freg dst,
@@ -2764,7 +2908,7 @@ x86_farith(
 	/* dst is b and not a: op dst, a when the order does not matter, else b is kept aside. */
 	if (d == t && d != s) {
 		if (commutative != 0) {
-			x86_sse(m, X86_PREFIX_SCALAR, 0, opcode, d, s);
+			x86_sse(m, prefix, 0, opcode, d, s);
 			return;
 		}
 		x86_fmov(m, X86_XMM_SPARE, t);
@@ -2773,7 +2917,95 @@ x86_farith(
 
 	/* a in dst: op dst, b. */
 	x86_fmov(m, d, s);
-	x86_sse(m, X86_PREFIX_SCALAR, 0, opcode, d, t);
+	x86_sse(m, prefix, 0, opcode, d, t);
+}
+
+/*
+ * Writes a comparison of two double registers, of doubles (the packed prefix)
+ * or of singles (no prefix), and the branch or branches of cond.
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (UCOMISD, 66 0F 2E /r; UCOMISS, 0F 2E /r;
+ * Jcc: JP rel8 7A cb, JP rel32 0F 8A cd, JE 84, JNE 85, JA 87, JAE 83).
+ */
+static void
+x86_fbranch(
+	struct vm_masm *m,
+	unsigned prefix,
+	enum vm_masm_fcond cond,
+	enum vm_masm_freg a,
+	enum vm_masm_freg b,
+	vm_masm_label label)
+{
+	unsigned s;
+	unsigned t;
+
+	/* The physical registers, the other way round for "less". */
+	s = x86_freg(m, a);
+	t = x86_freg(m, b);
+	if (cond == VM_MASM_FLT || cond == VM_MASM_FLE) {
+		s = x86_freg(m, b);
+		t = x86_freg(m, a);
+	}
+
+	/* ucomisd or ucomiss s, t, as the prefix says. */
+	x86_sse(m, prefix, 0, 0x0f2eU, s, t);
+
+	/* The branch or the two of them. */
+	switch (cond) {
+	case VM_MASM_FEQ:
+		/* jp over the 6 bytes of je label. */
+		vm_masm_put8(m, 0x7aU);
+		vm_masm_put8(m, 6U);
+		x86_jump_to(m, 0x0f84U, label);
+		break;
+	case VM_MASM_FNE:
+		x86_jump_to(m, 0x0f85U, label);
+		x86_jump_to(m, 0x0f8aU, label);
+		break;
+	case VM_MASM_FLT:
+	case VM_MASM_FGT:
+		x86_jump_to(m, 0x0f87U, label);
+		break;
+	case VM_MASM_FLE:
+	case VM_MASM_FGE:
+		x86_jump_to(m, 0x0f83U, label);
+		break;
+	case VM_MASM_FUNORD:
+		x86_jump_to(m, 0x0f8aU, label);
+		break;
+	default:
+		/* Not a condition. */
+		vm_masm_fail(m, EINVAL);
+		break;
+	}
+}
+
+/*
+ * Writes the square root of a double or a single (by the prefix).
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (XORPS, 0F 57 /r; SQRTSD and SQRTSS, 0F 51
+ * /r, which keep the high part of their destination).
+ */
+static void
+x86_fsqrt(
+	struct vm_masm *m,
+	unsigned prefix,
+	enum vm_masm_freg dst,
+	enum vm_masm_freg a)
+{
+	unsigned d;
+	unsigned s;
+
+	/* The physical registers. */
+	d = x86_freg(m, dst);
+	s = x86_freg(m, a);
+
+	/* A destination that is not the input cleared, so that the root does not wait for what was in it. */
+	if (d != s)
+		x86_sse(m, X86_PREFIX_NONE, 0, 0x0f57U, d, d);
+
+	/* sqrtsd or sqrtss dst, a. */
+	x86_sse(m, prefix, 0, 0x0f51U, d, s);
 }
 
 /*

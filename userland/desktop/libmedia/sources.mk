@@ -8,9 +8,11 @@
 #   h264/   H.264, on the CPU and through Vulkan Video
 #   h265/   H.265, on the CPU and through Vulkan Video
 #   mp3/    MPEG audio Layer III
+#   opus/   the Opus decoder
 #   pcm/    PCM
 #   sbc/    SBC
 #   video/  what the video codecs share
+#   vp9/    VP9 frame headers and references
 # Its operating-system layer on a POSIX system (the Windows build has media-os-win32.c in its place).
 LIBMEDIA_OS_SOURCES := userland/desktop/libmedia/media-os-posix.c
 LIBMEDIA_SOURCES := $(LIBMEDIA_OS_SOURCES) userland/desktop/libmedia/engine.c userland/desktop/libmedia/decoder.c \
@@ -66,4 +68,10 @@ LIBMEDIA_SOURCES := $(LIBMEDIA_OS_SOURCES) userland/desktop/libmedia/engine.c us
 	userland/desktop/libmedia/flac/flac-frame.c userland/desktop/libmedia/flac/flac-decoder.c \
 	userland/desktop/libmedia/mp3/mp3-header.c userland/desktop/libmedia/mp3/mp3-tables.c \
 	userland/desktop/libmedia/mp3/mp3-frame.c userland/desktop/libmedia/mp3/mp3-lines.c \
-	userland/desktop/libmedia/mp3/mp3-synth.c userland/desktop/libmedia/mp3/mp3-decoder.c
+	userland/desktop/libmedia/mp3/mp3-synth.c userland/desktop/libmedia/mp3/mp3-decoder.c \
+	userland/desktop/libmedia/opus/opus-range.c userland/desktop/libmedia/opus/opus-packet.c \
+	userland/desktop/libmedia/opus/opus-silk-tables.c \
+	userland/desktop/libmedia/opus/opus-silk-lpc.c \
+	userland/desktop/libmedia/opus/opus-silk-read.c \
+	userland/desktop/libmedia/opus/opus-celt-tables.c userland/desktop/libmedia/opus/opus-celt-bits.c \
+	userland/desktop/libmedia/vp9/vp9-header.c userland/desktop/libmedia/vp9/vp9-references.c

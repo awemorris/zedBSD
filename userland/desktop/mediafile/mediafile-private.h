@@ -81,6 +81,12 @@ int mf_wav_detect(const unsigned char *head, size_t length);
 int mf_mp3_detect(const unsigned char *head, size_t length);
 int mf_flac_detect(const unsigned char *head, size_t length);
 
+/*
+ * Tells an Opus packet's samples at 48 kHz from its first bytes, or 0 for a
+ * packet that says none or more than 120 milliseconds.
+ */
+int64_t mf_opus_samples(const unsigned char *data, size_t size);
+
 int mf_read_at(struct media_file *file, uint64_t offset, void *data, size_t size);
 int mf_packet_room(struct media_file *file, size_t size);
 int mf_keep_private(struct media_track *track, const unsigned char *data, size_t size);

@@ -25,7 +25,7 @@ $CC $FLAGS "$ROOT/tests/uefi-start-wait-host-test.c" \
     "$LOADER/runtime-map.c" "$LOADER/runtime-pages.c" "$LOADER/volume-discovery.c" \
     "$LOADER/zedbsd-config.c" "$LOADER/root-config.c" \
     "$LOADER/boot-settings.c" "$LOADER/menu-files.c" "$LOADER/menu-firmware.c" \
-    "$LOADER/menu-keys.c" "$LOADER/menu-wait.c" \
+    "$LOADER/menu-keys.c" "$LOADER/menu-wait.c" "$LOADER/menu-save.c" \
     "$LOADER/text-view.c" "$LOADER/machine-facts.c" \
     "$COMMON/gallant-font.c" "$COMMON/boot-mark.c" "$COMMON/text-screen.c" \
     "$COMMON/smbios.c" "$COMMON/start-screen.c" "$LOADER/screen.c" "$LOADER/partitions.c" "$LOADER/disks.c" "$LOADER/disk-model.c" "$LOADER/disk-directory.c" \

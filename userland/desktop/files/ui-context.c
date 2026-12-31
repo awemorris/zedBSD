@@ -616,9 +616,10 @@ context_folder(
 }
 
 /*
- * Adds the Move To submenu: the sidebar's favorite folders and
- * mounted volumes, each a row that moves the selection there.  The folder
- * shown is left out, and so is a place the selection is in already.
+ * Adds the Move To submenu: the sidebar's favorite folders, mounted
+ * volumes and writable servers, each a row that moves the selection
+ * there.  The folder shown is left out, and so is a place the selection is
+ * in already.
  */
 static void
 context_move_to(
@@ -656,18 +657,29 @@ context_destination(
 	const struct fm_place *item;
 	const char *shown;
 	int differs;
+	int writable;
 
 	/* A place that is not there takes nothing. */
 	item = &app->places.items[place];
 	if (item->missing != 0)
 		return 0;
 
-	/* A favorite folder (Home among them), or a mounted volume of the locations. */
+	/*
+	 * A favorite folder (Home among them), a mounted volume of the
+	 * locations, or a server that takes changes: one that is read only, or
+	 * of which nothing is known, would only refuse the move.
+	 */
 	if (item->section == FM_SECTION_FAVORITES) {
 		if (item->location.kind != FM_LOCATION_FOLDER)
 			return 0;
 	} else if (item->section == FM_SECTION_LOCATIONS) {
 		if (item->location.kind != FM_LOCATION_FOLDER || item->icon != KL_ICON_VOLUME)
+			return 0;
+	} else if (item->section == FM_SECTION_SERVERS) {
+		if (item->server <= 0 || item->server > app->places.server_count)
+			return 0;
+		writable = app->places.servers[item->server - 1].writable;
+		if (writable == 0)
 			return 0;
 	} else {
 		return 0;

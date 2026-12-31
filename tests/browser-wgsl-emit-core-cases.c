@@ -970,7 +970,7 @@ core_refusals(void)
 		"@fragment fn fs(@location(0) p: vec4f) -> @location(0) vec4f { loop { break; } return p; }\n",
 		"fn f(a: f32) -> f32 { return a; }\n@fragment fn fs(@location(0) p: vec4f) -> @location(0) vec4f { return vec4f(f(p.x)); }\n",
 		"override o: f32 = 1.0;\n@fragment fn fs() -> @location(0) vec4f { return vec4f(o); }\n",
-		"@fragment fn fs(@location(0) p: vec4f) -> @location(0) vec4f { return abs(p); }\n",
+		"@fragment fn fs(@location(0) p: vec4f) -> @location(0) vec4f { return dpdx(p); }\n",
 		"@fragment fn fs(@location(0) p: vec4f) -> @location(0) vec4f { let m = mat2x2f(p.x, p.y, p.z, p.w); return p; }\n",
 		"override n: u32 = 4u;\n@compute @workgroup_size(n) fn main() {}\n"
 	};
