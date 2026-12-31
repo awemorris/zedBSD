@@ -222,10 +222,11 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	userland/desktop/libglesv2/glsl/module.c \
 	userland/desktop/libglesv2/glsl/arena.c
 
-# The memories, tables and globals of WebAssembly are bodies of the heap of vm/cell.h; the older heap has none.
+# The memories, tables, globals and tags of WebAssembly are bodies of the heap of vm/cell.h; the older heap has none.
 ifneq ($(LIBBROWSER_HEAP),old)
 LIBBROWSER_SCRIPT_SOURCES += $(LIBBROWSER_DIR)/wasm/memory.c \
 	$(LIBBROWSER_DIR)/wasm/table.c \
+	$(LIBBROWSER_DIR)/wasm/tag.c \
 	$(LIBBROWSER_DIR)/wasm/instance.c \
 	$(LIBBROWSER_DIR)/wasm/host.c \
 	$(LIBBROWSER_DIR)/wasm/errors.c \
@@ -236,7 +237,8 @@ LIBBROWSER_SCRIPT_SOURCES += $(LIBBROWSER_DIR)/wasm/memory.c \
 	$(LIBBROWSER_DIR)/wasm/api-memory.c \
 	$(LIBBROWSER_DIR)/wasm/api-table.c \
 	$(LIBBROWSER_DIR)/wasm/api-global.c \
-	$(LIBBROWSER_DIR)/wasm/api-async.c
+	$(LIBBROWSER_DIR)/wasm/api-async.c \
+	$(LIBBROWSER_DIR)/wasm/compile-job.c
 endif
 
 LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
@@ -264,9 +266,11 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webaudio/param.c \
 	$(LIBBROWSER_DIR)/webaudio/resample.c \
 	$(LIBBROWSER_DIR)/webaudio/script.c \
+	$(LIBBROWSER_DIR)/webaudio/seat.c \
 	$(LIBBROWSER_DIR)/webaudio/shaper.c \
 	$(LIBBROWSER_DIR)/webaudio/source.c \
 	$(LIBBROWSER_DIR)/webaudio/tap.c \
+	$(LIBBROWSER_DIR)/webaudio/worklet.c \
 	$(LIBBROWSER_DIR)/webgpu/binder.c \
 	$(LIBBROWSER_DIR)/webgpu/buffer.c \
 	$(LIBBROWSER_DIR)/webgpu/client.c \
@@ -406,6 +410,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/idb-value.c \
 	$(LIBBROWSER_DIR)/bind/scheduler.c \
 	$(LIBBROWSER_DIR)/bind/web-audio.c \
+	$(LIBBROWSER_DIR)/bind/wasm-compile.c \
 	$(LIBBROWSER_DIR)/bind/worker.c \
 	$(LIBBROWSER_DIR)/bind/query.c \
 	$(LIBBROWSER_DIR)/bind/geometry.c \
@@ -502,6 +507,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/indexed-value.c \
 	$(LIBBROWSER_DIR)/storage/indexed-disk.c \
 	$(LIBBROWSER_DIR)/storage/indexed-upgrade.c \
+	$(LIBBROWSER_DIR)/storage/indexed-site.c \
+	$(LIBBROWSER_DIR)/storage/indexed-repair.c \
 	$(LIBBROWSER_DIR)/storage/indexed-io.c \
 	$(LIBBROWSER_DIR)/storage/indexed-tree.c \
 	$(LIBBROWSER_DIR)/storage/indexed-database.c \
@@ -720,7 +727,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 
 LIBBROWSER_SOURCES := $(LIBBROWSER_SCRIPT_SOURCES) $(LIBBROWSER_ENGINE_SOURCES)
 
-# WebGL's layer, apart from the list above: it needs EGL and OpenGL ES, which the Windows build does not have.
+# WebGL's layer, apart from the list above: it needs EGL and OpenGL ES, which the Windows build does not have.  The
+# bindings of WebGPU are here too: their runs share images with the view as WebGL's do.
 LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/webgl/context.c \
 	$(LIBBROWSER_DIR)/webgl/buffer.c \
@@ -743,6 +751,7 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/webgl/read.c \
 	$(LIBBROWSER_DIR)/webgl/samplers.c \
 	$(LIBBROWSER_DIR)/webgl/memory.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-dictionary.c \
 	$(LIBBROWSER_DIR)/bind/webgl.c \
 	$(LIBBROWSER_DIR)/bind/webgl-call.c \
 	$(LIBBROWSER_DIR)/bind/webgl-object.c \
@@ -754,7 +763,16 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/bind/webgl-program.c \
 	$(LIBBROWSER_DIR)/bind/webgl-uniform.c \
 	$(LIBBROWSER_DIR)/bind/webgl-extension.c \
-	$(LIBBROWSER_DIR)/bind/webgl-loss.c
+	$(LIBBROWSER_DIR)/bind/webgl-loss.c \
+	$(LIBBROWSER_DIR)/bind/webgpu.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-object.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-wait.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-call.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-device.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-buffer.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-error.c
 
-# The bindings of a build without WebGL, which answer that it has none: the Windows build takes it in place of the list above.
-LIBBROWSER_WEBGL_NONE_SOURCES := $(LIBBROWSER_DIR)/bind/webgl-none.c
+# The bindings of a build without WebGL or WebGPU, which answer that it has none: the Windows build takes them in
+# place of the list above.
+LIBBROWSER_WEBGL_NONE_SOURCES := $(LIBBROWSER_DIR)/bind/webgl-none.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-none.c

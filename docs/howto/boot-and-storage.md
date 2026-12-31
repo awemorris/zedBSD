@@ -3,12 +3,13 @@
 Status: how-to; boot and root modes on x86, and installing amd64 UEFI PCs
 with the graphical installer.
 
-Start with the [build guide](build-from-source.md) and select a BIOS-capable
-amd64 image for the following disposable QEMU example. Commands run in the
-repository root on the host:
+Start with the [build guide](build-from-source.md): install the toolchain and
+accept the firmware licenses. The following disposable QEMU example builds a
+BIOS amd64 image with a console login. Commands run in the repository root on
+the host:
 
 ```sh
-make -j16 PLATFORM=x86_64 CONFIGMK=<configuration> disk
+make -j8 PLATFORM=x86_64 VARIANT=bios CONFIG_GRAPHICAL_LOGIN=n disk
 cp build/x86_64/hdd-image.img /tmp/zedbsd-trial.img
 qemu-system-x86_64 -machine pc -m 512 -smp 4 \
   -drive file=/tmp/zedbsd-trial.img,format=raw,if=ide -boot c
@@ -18,9 +19,10 @@ Use an unused destination name if that temporary file already contains work.
 The copy receives guest writes; the built image remains the reference. The
 expected observation is loader/kernel progress followed by init and `login:`.
 This IDE example verifies boot/root operation, not USB or NVMe transport.
-UEFI-only images require OVMF and a disposable writable variables file; the
-build guide links the maintained Variant runner. PC-98 requires the `pc9821`
-QEMU fork and its own image, not this PC machine command.
+The default amd64 image boots by UEFI only; QEMU then needs the OVMF firmware
+and a disposable writable copy of its variables file. PC-98 requires the
+`pc9821` QEMU fork and its own image (`PLATFORM=pc9821`), not this PC machine
+command.
 
 ## What the loader selects
 
@@ -85,19 +87,20 @@ This section and the next four describe the amd64 UEFI loader. The BIOS and
 riscv64 loaders have no first screen, menu, boot keys or saved settings.
 
 Before it reads the kernel, the loader shows a white screen with the machine,
-what it is about to start and `Return: command line    Any other key: menu`,
-with a row of dots that grows while it waits. Press **Return** for the command
-line, another key for the boot menu, or nothing to start the system. The wait
-is 1 second; `menu.wait=N` in `zedbsd.cfg` sets 0 to 30 seconds. With
-`menu.wait=0` there is no first screen: tap a key other than Return while the
-loader starts, just after the machine is turned on.
+what it is about to start and `Return: start now    Control-C: command line`,
+with a row of dots that grows while it waits. Press nothing and the system
+starts after 5 seconds; **Return** starts it at once; **Control-C** opens the
+command line (the `ok` prompt), where `menu` shows the boot menu. Other keys do
+nothing. `menu.wait=N` in `zedbsd.cfg` sets 0 to 30 seconds. With `menu.wait=0`
+there is no first screen: press Control-C while the loader starts, just after
+the machine is turned on.
 
 The menu has **Start zedBSD**, **Choose what to start** (kernel, system image,
 data image and options), **Recovery**, **Command line** (the `ok` prompt;
 `help` lists its words), **Start another system**, **Firmware settings**,
-**Restart** and **Turn off**. Nothing on the disk changes unless you save. A
-menu that is not touched for 60 seconds starts the system. Escape moves between
-the main screen and the command line.
+**Restart** and **Turn off**. Nothing on the disk changes unless you save. When
+no key is typed after Control-C for 60 seconds, the system starts. Escape moves
+between the main screen and the command line.
 
 Three keys change one start without the menu. Turn the machine on, hold the
 key and tap Space:
@@ -114,8 +117,11 @@ For **one start**, open **Choose what to start**, change what you want and take
 **Start once**. At the `ok` prompt, `boot` takes the same changes:
 
 ```text
-boot login=console kmsg=console
+boot console kmsg=console
 ```
+
+`console` is short for `login=console`, a login on the console, and may stand
+anywhere on the line.
 
 For **good**, make the changes, take **Save and start** and confirm it. At the
 prompt, use `setenv NAME VALUE` and then `save`. The loader writes `zedtry.cfg`

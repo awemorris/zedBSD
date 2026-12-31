@@ -696,7 +696,12 @@ attach(
 	level = 0;
 	output = 0;
 	error = drv_rpi5_gio_get(&bt->gio, bt->power_pin, &level, &output);
-	kern_logf("rpi5-bt: BT_ON (gio %u) was level %d, %s (%d)\n", bt->power_pin, level, output ? "output" : "input", error);
+	if (error != 0) {
+		kern_logf("rpi5-bt: BT_ON (gio %u) was level %d, %s (%d)\n", bt->power_pin, level, output ? "output" : "input", error);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+				"rpi5-bt: BT_ON (gio %u) was level %d, %s (%d)\n", bt->power_pin, level, output ? "output" : "input", error);
+	}
 
 	/* The fastest line both the UART and the board take. */
 	bt->speed_max = uart_speed_limit(bt->clock_hz, bt->tree_speed);
@@ -725,12 +730,12 @@ attach(
 		return error;
 
 	/* Records what was found, for the first bring-up on a board. */
-	kern_logf(
-		"rpi5-bt: UART at %llx, irq %d, clock %u Hz, speed up to %u baud\n",
-		(unsigned long long)bt->uart_physical,
-		bt->irq,
-		bt->clock_hz,
-		bt->speed_max);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi5-bt: UART at %llx, irq %d, clock %u Hz, speed up to %u baud\n",
+			(unsigned long long)bt->uart_physical,
+			bt->irq,
+			bt->clock_hz,
+			bt->speed_max);
 
 	/* Succeeded: the controller can be powered up. */
 	return 0;
@@ -756,7 +761,8 @@ route_pins(
 	}
 
 	/* Succeeded: the line reaches the controller. */
-	kern_logf("rpi5-bt: UART and BT_ON pins routed\n");
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi5-bt: UART and BT_ON pins routed\n");
 	return 0;
 }
 
@@ -1068,7 +1074,8 @@ power_cycle(
 	}
 
 	/* Records how long the controller took, for the first bring-up on a board. */
-	kern_logf("rpi5-bt: controller ready after about %u ms\n", waited);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi5-bt: controller ready after about %u ms\n", waited);
 
 	/* Lets the controller settle the rest of the power-on time before the first command. */
 	if (waited < POWER_SETTLE_MS)
@@ -1169,14 +1176,15 @@ setup_uart(
 
 	/* Starts receiving with RTS up and the hardware's RTS and CTS flow control. */
 	write_register(bt, UART_MCR, UART_MCR_DTR | UART_MCR_RTS | UART_MCR_OUT2 | UART_MCR_AUTO_FLOW);
-	kern_logf("rpi5-bt: the line at %u baud: LCR %02x, MCR %02x, LSR %02x, MSR %02x, divisor %u (clock %u Hz)\n",
-		  (unsigned)baud,
-		  (unsigned)read_register(bt, UART_LCR),
-		  (unsigned)read_register(bt, UART_MCR),
-		  (unsigned)read_register(bt, UART_LSR),
-		  (unsigned)read_register(bt, UART_MSR),
-		  (unsigned)divisor,
-		  (unsigned)bt->clock_hz);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi5-bt: the line at %u baud: LCR %02x, MCR %02x, LSR %02x, MSR %02x, divisor %u (clock %u Hz)\n",
+			(unsigned)baud,
+			(unsigned)read_register(bt, UART_LCR),
+			(unsigned)read_register(bt, UART_MCR),
+			(unsigned)read_register(bt, UART_LSR),
+			(unsigned)read_register(bt, UART_MSR),
+			(unsigned)divisor,
+			(unsigned)bt->clock_hz);
 
 	/* Receives again: the FIFO is read, so RTS stays up. */
 	enabled = spin_lock_irqsave(&bt->lock);
@@ -1516,11 +1524,12 @@ bt_reset(
 	 */
 	line = read_register(bt, UART_LSR);
 	modem = read_register(bt, UART_MSR);
-	kern_logf("rpi5-bt: before the program's reset: LSR %02x, MSR %02x (CTS %s, send FIFO %s)\n",
-	    line,
-	    modem,
-	    ((modem & UART_MSR_CTS) != 0U) ? "asserted" : "not asserted",
-	    ((line & UART_LSR_TX_EMPTY) != 0U) ? "empty" : "holding bytes");
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi5-bt: before the program's reset: LSR %02x, MSR %02x (CTS %s, send FIFO %s)\n",
+			line,
+			modem,
+			((modem & UART_MSR_CTS) != 0U) ? "asserted" : "not asserted",
+			((line & UART_LSR_TX_EMPTY) != 0U) ? "empty" : "holding bytes");
 
 	/*
 	 * The bytes that went out and came in since the last reset (the first
@@ -1682,7 +1691,8 @@ bt_set_speed(
 		return error;
 
 	/* Succeeded: the host's end runs at the new speed. */
-	kern_logf("rpi5-bt: line at %u baud\n", baud);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi5-bt: line at %u baud\n", baud);
 	return 0;
 }
 
@@ -1956,7 +1966,8 @@ worker_anchor(
 
 	/* The worker serves the line in step from now on. */
 	bt->worker_mode = DRV_RPI4_BT_MODE_SYNC;
-	kern_logf("rpi5-bt: in step, %llu bytes passed over\n", (unsigned long long)dropped);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi5-bt: in step, %llu bytes passed over\n", (unsigned long long)dropped);
 
 	/* The answer goes to the class, or is held. */
 	error = bt_hci_assembler_feed(&bt->assembler, NULL, 0U, deliver, bt, &consumed);
@@ -2205,15 +2216,15 @@ log_counts(
 		return;
 
 	/* One line, compared at the start and the end of a long test (ws215 p006). */
-	kern_logf(
-		"rpi5-bt: %s: %llu interrupts, %llu bytes in (%llu with errors, %llu in transitions), %llu out, %llu own resets\n",
-		when,
-		(unsigned long long)interrupts,
-		(unsigned long long)received,
-		(unsigned long long)errors,
-		(unsigned long long)dropped,
-		(unsigned long long)sent,
-		(unsigned long long)resets);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi5-bt: %s: %llu interrupts, %llu bytes in (%llu with errors, %llu in transitions), %llu out, %llu own resets\n",
+			when,
+			(unsigned long long)interrupts,
+			(unsigned long long)received,
+			(unsigned long long)errors,
+			(unsigned long long)dropped,
+			(unsigned long long)sent,
+			(unsigned long long)resets);
 }
 
 /* Logs, in hexadecimal, the first bytes that went out and came in since the last reset. */
@@ -2271,10 +2282,13 @@ log_seen(
 	}
 
 	/* One line each; the errors' line only when a byte had one. */
-	kern_logf("rpi5-bt: since the last reset %u bytes out:%s\n", out_count, out_text);
-	kern_logf("rpi5-bt: since the last reset %u bytes in:%s\n", in_count, in_text);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi5-bt: since the last reset %u bytes out:%s\n", out_count, out_text);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi5-bt: since the last reset %u bytes in:%s\n", in_count, in_text);
 	if (errors)
-		kern_logf("rpi5-bt: their errors (1 framing, 2 parity, 4 break, 8 overrun):%s\n", error_text);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+				"rpi5-bt: their errors (1 framing, 2 parity, 4 break, 8 overrun):%s\n", error_text);
 }
 
 /*

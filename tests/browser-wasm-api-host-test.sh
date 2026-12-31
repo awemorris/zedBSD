@@ -4,7 +4,11 @@
 # BROWSER_WASM=1 the checks of tests/browser-wasm/api-module.js,
 # api-instance.js, api-async.js, api-memory.js, api-table.js and api-global.js
 # pass in "browser --js", and tests/browser-wasm/api-page.html passes in a
-# window, a Worker and a frame, served on 127.0.0.1.  When WPT_JSAPI names the
+# window, a Worker and a frame, served on 127.0.0.1.  tests/browser-wasm/clone.js
+# checks a Module's structured clone, whose memory is weighed last as well.  tests/browser-wasm/later.js
+# checks the compiling of a module away from the page's thread, and
+# tests/browser-wasm/later-end.js ends what waits for it (frames, Workers and
+# pages that go, WASM_LEAVE_ROUNDS of the last).  When WPT_JSAPI names the
 # directory wasm/jsapi of the web platform tests, the pages of Module, Instance,
 # Table, Memory, Global, validate, compile, instantiate and the error classes
 # are run too and must pass as many tests as they are known to pass.  When clang has the wasm32
@@ -135,7 +139,61 @@ page() {
 env -u BROWSER_WASM timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-hidden.log" 2>"$work/page-hidden.err"
 page hidden 3 $?
 BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-shown.log" 2>"$work/page-shown.err"
-page shown 62 $?
+page shown 59 $?
+
+# Judges a run of a page of later.js or later-end.js: its log, the prefix of its lines, the status of the run and the
+# number of checks that must pass.
+later() {
+	log=$1
+	prefix=$2
+	status=$3
+	count=$4
+	fails=$(grep -c "^$prefix FAIL " "$log")
+	passes=$(grep -c "^$prefix PASS " "$log")
+	if [ "$status" -ne 0 ] || [ "$fails" -ne 0 ] || [ "$passes" -ne "$count" ] || ! grep -q "^$prefix DONE" "$log"; then
+		fail "$(basename "$log" .log) (status $status, $passes of $count passed, $fails failed)"
+		grep "^$prefix FAIL " "$log" | head -20
+	else
+		echo "ok: $(basename "$log" .log) ($passes checks)"
+		grep "^$prefix NOTE " "$log"
+	fi
+}
+
+# The compiling of a module away from the thread of the page, in a window and in a Worker (later.js): 22 checks of
+# the window, 18 of the Worker.
+BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" later-page.html >"$work/later.log" 2>"$work/later.err"
+status=$?
+later "$work/later.log" WASMLATER "$status" 40
+
+# What waits for a module that compiles is ended again and again (later-end.js): a frame removed, a Worker ended by
+# its owner and by itself, and the page leaving for another address.
+for way in frame:3 terminate:1 close:1; do
+	BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" "later-end.html?${way%:*}" \
+	    >"$work/later-${way%:*}.log" 2>"$work/later-${way%:*}.err"
+	status=$?
+	later "$work/later-${way%:*}.log" WASMEND "$status" "${way#*:}"
+done
+rounds=0
+failed=0
+while [ "$rounds" -lt "${WASM_LEAVE_ROUNDS:-50}" ]; do
+	BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" "later-end.html?navigate" \
+	    >"$work/later-navigate.log" 2>"$work/later-navigate.err"
+	status=$?
+	grep -q '^WASMEND DONE' "$work/later-navigate.log" || status=1
+	grep -q '^WASMEND FAIL' "$work/later-navigate.log" && status=1
+	if [ "$status" -ne 0 ]; then
+		failed=1
+		fail "later-navigate round $rounds (status $status)"
+		break
+	fi
+	rounds=$((rounds + 1))
+done
+[ "$failed" -eq 0 ] && echo "ok: later-navigate ($rounds runs)"
+
+# A Module in structured clones (clone.js): copies, what storage refuses, Workers, ports and frames, 24 checks.
+BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" clone-page.html >"$work/clone.log" 2>"$work/clone.err"
+status=$?
+later "$work/clone.log" WASMCLONE "$status" 24
 
 # The web platform tests, each page made into one script of testharness.js, the
 # scripts its META lines name, the page and the lines that report.  wpt_run
@@ -398,10 +456,21 @@ lifetime() {
 	esac
 }
 
+# New modules of 1 MiB cloned and posted to a port, and every tenth to a Worker ended at once, by the clone page.
+clones_peak() {
+	BROWSER_WASM=1 "$python" -I -c '
+import resource, subprocess, sys
+run = subprocess.run(sys.argv[1:], capture_output=True, text=True, errors="replace", timeout=900)
+if run.returncode == 0 and "WASMCLONE PASS churn" in run.stdout:
+	print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+' "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" "clone-page.html?churn=$1"
+}
+
 lifetime "modules (500, 2000)" "$(modules_peak 500)" "$(modules_peak 2000)"
 lifetime "instances (1000, 5000)" "$(instances_peak 1000)" "$(instances_peak 5000)"
 lifetime "memories (500, 5000)" "$(memories_peak 500)" "$(memories_peak 5000)"
 lifetime "tables (100, 1000)" "$(tables_peak 100)" "$(tables_peak 1000)"
+lifetime "clones (200, 1000)" "$(clones_peak 200)" "$(clones_peak 1000)"
 
 if [ $failures -eq 0 ]; then
 	echo "$name: PASS"

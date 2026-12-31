@@ -164,7 +164,8 @@ enum front_note_kind {
 	FRONT_NOTE_ZOOM,
 	FRONT_NOTE_LIBRARY_ASK,
 	FRONT_NOTE_FIND,
-	FRONT_NOTE_FIND_ASK
+	FRONT_NOTE_FIND_ASK,
+	FRONT_NOTE_CLOSE
 };
 
 /*
@@ -259,6 +260,8 @@ struct front_note {
 	struct browser_file_request *files;
 	struct browser_clipboard_request *clipboard;
 	struct browser_open_request *open;
+	/* The number of a request for a new window, until the program takes it. */
+	struct bind_open_ticket ticket;
 	float caret[4];
 	/* The number of a resubmit question (0: the one asked before no longer holds). */
 	uint64_t id;
@@ -353,6 +356,8 @@ struct view_front {
 	struct wb_vector notes;
 	size_t console_dropped;
 	int redraw_noted;
+	/* A page's asking to close its window waits for the program (under lock). */
+	int close_noted;
 	int wake_owed;
 	struct view_commit *latest;
 	int opportunity;
@@ -472,10 +477,12 @@ static void front_zoom(void *context, struct browser_view *view, int step);
 static void front_library_ask(void *context, struct browser_view *view, int what);
 static void front_find_told(void *context, struct browser_view *view, const struct browser_find *found);
 static void front_find_ask(void *context, struct browser_view *view, int step);
+static void front_close_window(void *context, struct browser_view *view);
 static int front_clipboard(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
 static void front_clipboard_tell(struct browser_view *view, const struct front_item *item);
 static void front_clipboard_supersede(struct view_front *front, struct browser_view *view, int scripted, uint64_t waiting);
 static struct browser_open_request *front_open_copy(const struct browser_open_request *request);
+static void front_open_drop(void *context, uint64_t number);
 static void front_tell(struct view_front *front, struct front_note *note);
 static int front_call(struct browser_view *view, int kind, struct front_call *call);
 static void front_answer(struct view_front *front, struct front_call *call, int error);
@@ -553,6 +560,8 @@ view_front_create(
 		front->inner.find_told = front_find_told;
 	if (front->program.find_ask != NULL)
 		front->inner.find_ask = front_find_ask;
+	if (front->program.close_window != NULL)
+		front->inner.close_window = front_close_window;
 	front->inner.context = front;
 
 	/* Its lock and condition. */
@@ -2621,6 +2630,7 @@ front_run(
 	struct browser_view *view;
 	struct browser_instance *instance;
 	int error;
+	int entered;
 
 	/* This thread knows itself as the front's. */
 	front = argument;
@@ -2636,6 +2646,9 @@ front_run(
 	/* The view, of this thread. */
 	options = front->options;
 	options.threading = BROWSER_THREADING_CALLER;
+
+	/* The number is taken by the registry entry below, which only a view of its own threads has. */
+	options.window_number = 0U;
 	options.stack_base = PORTABLE_FRAME_ADDRESS();
 	options.callbacks = &front->inner;
 	options.wake = front_ring;
@@ -2658,9 +2671,15 @@ front_run(
 			}
 			view_frames_set_view(front->frames, view);
 
-			/* Joins the instance's window registry; failure leaves the view running without a row. */
+			/* Joins the instance's window registry; failure leaves the view running without a row, and gives back the number of a request. */
 			instance = view_instance_of(view);
-			(void)opener_enter(instance->openers, 0U, front_opener_ring, front->frames);
+			entered = opener_enter(instance->openers, front->options.window_number, front_opener_ring, front->frames);
+			if (entered != 0)
+				browser_open_drop(instance, front->options.window_number);
+
+			/* A view made with a number begins with a blank page that gives its place to the next document. */
+			if (front->options.window_number != 0U)
+				view_opened(view);
 			front_publish(front);
 		}
 
@@ -2921,6 +2940,7 @@ front_loop(
 		unit = vm_agent_unit_begin(&front->agent, 0);
 		view_page_time_sync(front->view);
 		view_frames_deliver(front->frames);
+		view_opener_deliver(front->view);
 		answering = view_scroll_settle(front->view);
 		vm_agent_unit_end(unit);
 
@@ -3789,8 +3809,11 @@ front_commit_held(
 	if (latest->width != width || latest->height != height || latest->scale != scale)
 		return 0;
 
-	/* One of this page: a navigation that has not replaced it keeps it held, and the page before is not kept. */
-	if (latest->page_serial != page_serial)
+	/*
+	 * One of this page: a navigation that has not replaced it keeps it held, and the page before is not kept; but
+	 * one that carried its view transition to this page keeps the old page's picture until the transition shows.
+	 */
+	if (latest->page_serial != page_serial && !view_picture_carried(front->view))
 		return 0;
 
 	/* The latest stays. */
@@ -4515,6 +4538,7 @@ front_note_free(
 	note->clipboard = NULL;
 	free(note->open);
 	note->open = NULL;
+	bind_open_ticket_drop(&note->ticket);
 	if (note->image != NULL) {
 		browser_view_image_release(note->image);
 		free(note->image);
@@ -5037,6 +5061,15 @@ front_resubmit(
 	return 0;
 }
 
+/* Gives back the number of a request's ticket to the instance it came from. */
+static void
+front_open_drop(
+	void *context,
+	uint64_t number)
+{
+	browser_open_drop(context, number);
+}
+
 /* Copies a request for a new window, with its strings and body, in one block (freed with free). */
 static struct browser_open_request *
 front_open_copy(
@@ -5095,6 +5128,7 @@ front_open_copy(
 	copy->background = request->background;
 	copy->width = request->width;
 	copy->height = request->height;
+	copy->window_number = request->window_number;
 	return copy;
 }
 
@@ -5108,8 +5142,6 @@ front_open_window(
 	struct front_note note;
 	struct browser_open_request *copy;
 
-	UNUSED_PARAMETER(view);
-
 	/* The copy, and the notification. */
 	copy = front_open_copy(request);
 	if (copy == NULL)
@@ -5117,6 +5149,11 @@ front_open_window(
 	memset(&note, 0, sizeof(note));
 	note.kind = FRONT_NOTE_OPEN;
 	note.open = copy;
+
+	/* The number goes back with a notification not told or not taken. */
+	note.ticket.number = copy->window_number;
+	note.ticket.drop = front_open_drop;
+	note.ticket.context = view_instance_of(view);
 	return front_note(context, &note);
 }
 
@@ -5157,6 +5194,45 @@ front_focus_left(
 	note.kind = FRONT_NOTE_FOCUS_LEFT;
 	note.state = backward;
 	(void)front_note(context, &note);
+}
+
+/* A page asks to close its window (on the script thread): the program is told on its thread, once until it was. */
+static void
+front_close_window(
+	void *context,
+	struct browser_view *view)
+{
+	struct view_front *front;
+	struct front_note note;
+	int owed;
+	int error;
+
+	UNUSED_PARAMETER(view);
+
+	/* One asking waits for the program at a time. */
+	front = context;
+	wb_mutex_lock(&front->lock);
+
+	owed = front->close_noted;
+	front->close_noted = 1;
+
+	wb_mutex_unlock(&front->lock);
+
+	/* The notification. */
+	if (owed)
+		return;
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_CLOSE;
+	error = front_note(front, &note);
+	if (error == 0)
+		return;
+
+	/* One not queued for want of memory lets the next asking try. */
+	wb_mutex_lock(&front->lock);
+
+	front->close_noted = 0;
+
+	wb_mutex_unlock(&front->lock);
 }
 
 /*
@@ -5539,8 +5615,23 @@ front_tell(
 			calls->choose_file(calls->context, view, note->files);
 		break;
 	case FRONT_NOTE_OPEN:
-		if (calls->open_window != NULL)
-			(void)calls->open_window(calls->context, view, note->open);
+		if (calls->open_window == NULL)
+			break;
+
+		/* A program that takes the request has its number too. */
+		error = calls->open_window(calls->context, view, note->open);
+		if (error == 0)
+			note->ticket.number = 0U;
+		break;
+	case FRONT_NOTE_CLOSE:
+		/* An asking made from here on, the callback's included, is told anew. */
+		wb_mutex_lock(&front->lock);
+
+		front->close_noted = 0;
+
+		wb_mutex_unlock(&front->lock);
+		if (calls->close_window != NULL)
+			calls->close_window(calls->context, view);
 		break;
 	case FRONT_NOTE_FULLSCREEN:
 		if (calls->fullscreen == NULL)

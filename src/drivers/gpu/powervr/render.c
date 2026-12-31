@@ -1003,9 +1003,10 @@ render_open(
 
 	/* Names the session's page catalogue, which a reset's notice and a BIF fault name. */
 	if (POWERVR_DEBUG)
-		kern_logf("powervr: session context 0x%x memory context 0x%x page catalogue 0x%llx\n",
-			  (unsigned)session->identity, (unsigned)powervr_object_address(&session->memory_context, 0),
-			  (unsigned long long)powervr_gpu_mmu_root(&session->mmu));
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: session context 0x%x memory context 0x%x page catalogue 0x%llx\n",
+				(unsigned)session->identity, (unsigned)powervr_object_address(&session->memory_context, 0),
+				(unsigned long long)powervr_gpu_mmu_root(&session->mmu));
 
 	/* Succeeded: the session is the core's. */
 	*result = session;
@@ -2357,7 +2358,8 @@ self_test(
 		reverse = "seen after a clean only";
 	}
 	if (POWERVR_DEBUG)
-		kern_logf("powervr: coherency (firmware reads of cached writes): %s\n", reverse);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: coherency (firmware reads of cached writes): %s\n", reverse);
 
 destroy:
 	/* Destroys the blob. */
@@ -2384,11 +2386,12 @@ resource_log(
 
 	/* The range, the distance of the fault from its end, and what it is. */
 	end = resource->address + resource->buffer->run.size;
-	kern_logf("powervr: fault 0x%llx %s: 0x%llx..0x%llx (%llu bytes, past end by %lld) host %u shared %u blob %u deferred %u maker %p\n",
-		  (unsigned long long)fault, what, (unsigned long long)resource->address, (unsigned long long)end,
-		  (unsigned long long)resource->buffer->run.size, (long long)(fault - end),
-		  (unsigned)resource->mappable, resource->shareable, (unsigned)resource->identifier, resource->deferred,
-		  (void *)resource->origin);
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: fault 0x%llx %s: 0x%llx..0x%llx (%llu bytes, past end by %lld) host %u shared %u blob %u deferred %u maker %p\n",
+			(unsigned long long)fault, what, (unsigned long long)resource->address, (unsigned long long)end,
+			(unsigned long long)resource->buffer->run.size, (long long)(fault - end),
+			(unsigned)resource->mappable, resource->shareable, (unsigned)resource->identifier, resource->deferred,
+			(void *)resource->origin);
 }
 
 /*
@@ -2412,7 +2415,8 @@ powervr_session_describe_fault(
 
 	/* The fixed area at the general heap's start. */
 	if (fault >= POWERVR_GENERAL_HEAP_BASE && fault < POWERVR_GENERAL_HEAP_BASE + POWERVR_FIXED_GENERAL_BYTES)
-		kern_logf("powervr: fault 0x%llx is in the general heap's fixed area\n", (unsigned long long)fault);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: fault 0x%llx is in the general heap's fixed area\n", (unsigned long long)fault);
 
 	/* The live handles: the cover, or the neighbours. */
 	below = NULL;
@@ -2429,7 +2433,8 @@ powervr_session_describe_fault(
 		if (resource->address > fault && (above == NULL || resource->address < above->address))
 			above = resource;
 	}
-	kern_logf("powervr: fault 0x%llx in no live handle of %u\n", (unsigned long long)fault, count);
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: fault 0x%llx in no live handle of %u\n", (unsigned long long)fault, count);
 	if (below != NULL)
 		resource_log("above handle", below, fault);
 	if (above != NULL)
@@ -2576,14 +2581,15 @@ powervr_session_describe_briefs(
 		distance = (int32_t)(brief->fragment_before - fragment_done);
 		if (distance < -4 || distance > 4)
 			continue;
-		kern_logf("powervr: job %llu%s: fragment after %u, area %u,%u %ux%u, colour 0x%llx format %u %ux%u, %u draw(s), first pipeline %p image 0x%llx\n",
-			  (unsigned long long)brief->serial,
-			  brief->fragment_before == fragment_done ? " (the reset one)" : "",
-			  (unsigned)brief->fragment_before,
-			  (unsigned)brief->area[0], (unsigned)brief->area[1], (unsigned)brief->area[2], (unsigned)brief->area[3],
-			  (unsigned long long)brief->color_address, (unsigned)brief->color_vk_format,
-			  (unsigned)brief->color_width, (unsigned)brief->color_height,
-			  (unsigned)brief->draw_count, brief->first_pipeline, (unsigned long long)brief->first_image);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: job %llu%s: fragment after %u, area %u,%u %ux%u, colour 0x%llx format %u %ux%u, %u draw(s), first pipeline %p image 0x%llx\n",
+				(unsigned long long)brief->serial,
+				brief->fragment_before == fragment_done ? " (the reset one)" : "",
+				(unsigned)brief->fragment_before,
+				(unsigned)brief->area[0], (unsigned)brief->area[1], (unsigned)brief->area[2], (unsigned)brief->area[3],
+				(unsigned long long)brief->color_address, (unsigned)brief->color_vk_format,
+				(unsigned)brief->color_width, (unsigned)brief->color_height,
+				(unsigned)brief->draw_count, brief->first_pipeline, (unsigned long long)brief->first_image);
 	}
 }
 
@@ -2613,21 +2619,24 @@ powervr_session_describe_job(
 	note = &session->note;
 	if (note->serial == 0)
 		return;
-	kern_logf("powervr: job %llu: area %u,%u %ux%u of %ux%u, %u colour(s), %u draw(s), the first %u load draw(s)\n",
-		  (unsigned long long)note->serial, note->area[0], note->area[1], note->area[2], note->area[3],
-		  note->width, note->height, note->color_count, note->draw_count, note->prefix);
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: job %llu: area %u,%u %ux%u of %ux%u, %u colour(s), %u draw(s), the first %u load draw(s)\n",
+			(unsigned long long)note->serial, note->area[0], note->area[1], note->area[2], note->area[3],
+			note->width, note->height, note->color_count, note->draw_count, note->prefix);
 	for (index = 0; index < note->color_count && index < POWERVR_NOTE_COLORS; index++) {
-		kern_logf("powervr: job colour %u: 0x%llx format %u %ux%u pitch %u padded %u linear %u load %u\n", index,
-			  (unsigned long long)note->colors[index].address, note->colors[index].vk_format, note->colors[index].width,
-			  note->colors[index].height, note->colors[index].row_pitch, note->colors[index].padded_width,
-			  note->colors[index].linear, note->colors[index].load_op);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: job colour %u: 0x%llx format %u %ux%u pitch %u padded %u linear %u load %u\n", index,
+				(unsigned long long)note->colors[index].address, note->colors[index].vk_format, note->colors[index].width,
+				note->colors[index].height, note->colors[index].row_pitch, note->colors[index].padded_width,
+				note->colors[index].linear, note->colors[index].load_op);
 	}
 
 	/* Each draw and its textures. */
 	for (index = 0; index < note->draw_count && index < POWERVR_NOTE_DRAWS; index++) {
-		kern_logf("powervr: job draw %u: pipeline %p scissor %d,%d %ux%u, %u texture(s)\n", index,
-			  note->draws[index].pipeline, note->draws[index].scissor_x, note->draws[index].scissor_y,
-			  note->draws[index].scissor_width, note->draws[index].scissor_height, note->draws[index].texture_count);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: job draw %u: pipeline %p scissor %d,%d %ux%u, %u texture(s)\n", index,
+				note->draws[index].pipeline, note->draws[index].scissor_x, note->draws[index].scissor_y,
+				note->draws[index].scissor_width, note->draws[index].scissor_height, note->draws[index].texture_count);
 		for (number = 0; number < note->draws[index].texture_count; number++) {
 			texture = &note->draws[index].textures[number];
 			kind = (uint32_t)(texture->image[0] & 7U);
@@ -2635,10 +2644,11 @@ powervr_session_describe_job(
 			height = (uint32_t)((texture->image[0] >> 48) & 0x3fffU) + 1U;
 			stride = (uint32_t)(texture->image[1] & 0x7fffU) + 1U;
 			address = ((texture->image[1] >> 16) & ((1ULL << 38) - 1U)) << 2;
-			kern_logf("powervr: job draw %u texture set %u binding %u: words %llx %llx sampler %llx: kind %u format %u %ux%u stride %u at 0x%llx\n",
-				  index, texture->set, texture->binding, (unsigned long long)texture->image[0], (unsigned long long)texture->image[1],
-				  (unsigned long long)texture->sampler, kind, (unsigned)((texture->image[0] >> 27) & 0x7fU), width, height,
-				  kind == 4U ? stride : 0U, (unsigned long long)address);
+			kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+					"powervr: job draw %u texture set %u binding %u: words %llx %llx sampler %llx: kind %u format %u %ux%u stride %u at 0x%llx\n",
+					index, texture->set, texture->binding, (unsigned long long)texture->image[0], (unsigned long long)texture->image[1],
+					(unsigned long long)texture->sampler, kind, (unsigned)((texture->image[0] >> 27) & 0x7fU), width, height,
+					kind == 4U ? stride : 0U, (unsigned long long)address);
 
 			/* The handle it lies in, and for a strided one how far its rows reach (4-byte texels assumed). */
 			for (resource = session->all; resource != NULL; resource = resource->next_all) {
@@ -2646,14 +2656,16 @@ powervr_session_describe_job(
 					break;
 			}
 			if (resource == NULL) {
-				kern_logf("powervr: job texture at 0x%llx is in no live handle\n", (unsigned long long)address);
+				kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+						"powervr: job texture at 0x%llx is in no live handle\n", (unsigned long long)address);
 				continue;
 			}
 			reach = address + (uint64_t)stride * height * 4U;
-			kern_logf("powervr: job texture in handle 0x%llx..0x%llx (shared %u blob %u deferred %u maker %p)%s past end %lld\n",
-				  (unsigned long long)resource->address, (unsigned long long)(resource->address + resource->buffer->run.size),
-				  resource->shareable, (unsigned)resource->identifier, resource->deferred, (void *)resource->origin,
-				  kind == 4U ? " strided rows" : "", kind == 4U ? (long long)(reach - (resource->address + resource->buffer->run.size)) : 0LL);
+			kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+					"powervr: job texture in handle 0x%llx..0x%llx (shared %u blob %u deferred %u maker %p)%s past end %lld\n",
+					(unsigned long long)resource->address, (unsigned long long)(resource->address + resource->buffer->run.size),
+					resource->shareable, (unsigned)resource->identifier, resource->deferred, (void *)resource->origin,
+					kind == 4U ? " strided rows" : "", kind == 4U ? (long long)(reach - (resource->address + resource->buffer->run.size)) : 0LL);
 		}
 	}
 }

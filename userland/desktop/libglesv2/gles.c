@@ -31,32 +31,35 @@
 #include <time.h>
 
 /*
- * The extensions this library offers (glGetString's list;
- * gles_extension_names has the same names one by one): every device's,
- * then GL_EXT_color_buffer_float on a device that draws into a float
- * format (gles_state's color_buffer_float), then the two of memory another
- * device shares on one that imports it (zegl_display's external), then
- * OpenGL ES's (not libGL's) compile of a web page's shader.
+ * The extensions this library offers without a state to ask (there is no
+ * memory for one): every device's, then OpenGL ES's (not libGL's) compile
+ * of a web page's shader.  A context's own list is made with its state.
  */
 #define GLES_EXTENSIONS_EVERY \
 	"GL_OES_element_index_uint GL_OES_texture_npot GL_EXT_texture_format_BGRA8888 GL_EXT_blend_minmax"
-#define GLES_EXTENSIONS_FLOAT	GLES_EXTENSIONS_EVERY " GL_EXT_color_buffer_float"
-#define GLES_EXTENSIONS_MEMORY	" GL_EXT_memory_object GL_EXT_memory_object_fd"
 #define GLES_EXTENSIONS_WEB	" GL_ZEDBSD_web_shader"
 
 /* Where the names that depend on the device are in gles_extension_names. */
 #define GLES_EXTENSION_FLOAT	4U
-#define GLES_EXTENSION_MEMORY	5U
-#define GLES_EXTENSION_WEB	7U
+#define GLES_EXTENSION_ANISOTROPY	5U
+#define GLES_EXTENSION_TEXTURE_FLOAT		6U
+#define GLES_EXTENSION_TEXTURE_FLOAT_LINEAR	7U
+#define GLES_EXTENSION_HALF_FLOAT		8U
+#define GLES_EXTENSION_HALF_FLOAT_LINEAR	9U
+#define GLES_EXTENSION_COLOR_HALF_FLOAT		10U
+#define GLES_EXTENSION_FLOAT_BLEND		11U
+#define GLES_EXTENSION_MEMORY	12U
+#define GLES_EXTENSION_WEB	14U
 
 /* The largest uniform block a program may read, in bytes (OpenGL ES 3's minimum). */
 #define GLES_UNIFORM_BLOCK_SIZE	16384
 
 /*
- * The extensions this library offers, one name each, for glGetStringi.
- * They are the names of GLES_EXTENSIONS_FLOAT, GLES_EXTENSIONS_MEMORY then
- * GLES_EXTENSIONS_WEB in the same order, and never change; a context has
- * those it offers, in that order.
+ * The extensions this library offers, one name each, never changing.  A
+ * context has those it offers, in this order: glGetString's list, made
+ * with its state, and glGetStringi's and GL_NUM_EXTENSIONS's answers.
+ * Every device's come first, then those of the device's abilities, then
+ * the two of memory another device shares, then OpenGL ES's.
  */
 static const char *const gles_extension_names[] = {
 	"GL_OES_element_index_uint",
@@ -64,21 +67,16 @@ static const char *const gles_extension_names[] = {
 	"GL_EXT_texture_format_BGRA8888",
 	"GL_EXT_blend_minmax",
 	"GL_EXT_color_buffer_float",
+	"GL_EXT_texture_filter_anisotropic",
+	"GL_OES_texture_float",
+	"GL_OES_texture_float_linear",
+	"GL_OES_texture_half_float",
+	"GL_OES_texture_half_float_linear",
+	"GL_EXT_color_buffer_half_float",
+	"GL_EXT_float_blend",
 	"GL_EXT_memory_object",
 	"GL_EXT_memory_object_fd",
 	"GL_ZEDBSD_web_shader"
-};
-
-/* glGetString's list of a device: [draws into float formats][imports shared memory][OpenGL ES's]. */
-static const char *const gles_extension_strings[2][2][2] = {
-	{
-		{ GLES_EXTENSIONS_EVERY, GLES_EXTENSIONS_EVERY GLES_EXTENSIONS_WEB },
-		{ GLES_EXTENSIONS_EVERY GLES_EXTENSIONS_MEMORY, GLES_EXTENSIONS_EVERY GLES_EXTENSIONS_MEMORY GLES_EXTENSIONS_WEB }
-	},
-	{
-		{ GLES_EXTENSIONS_FLOAT, GLES_EXTENSIONS_FLOAT GLES_EXTENSIONS_WEB },
-		{ GLES_EXTENSIONS_FLOAT GLES_EXTENSIONS_MEMORY, GLES_EXTENSIONS_FLOAT GLES_EXTENSIONS_MEMORY GLES_EXTENSIONS_WEB }
-	}
 };
 
 /* The fixed-function layer, NULL without one (libGL sets it before its first context). */
@@ -113,9 +111,12 @@ static int gles_blend_equations_check(struct zegl_context *context, GLenum rgb, 
 static void gles_blend_functions_split(struct gles_state *state);
 static int gles_version_three(struct zegl_context *context);
 static int gles_color_buffer_float(struct gles_state *state);
+static unsigned gles_float_abilities(struct gles_state *state, VkFormat format);
+static int gles_float_able(unsigned abilities, unsigned wanted);
 static unsigned gles_extension_count(const struct gles_state *state);
 static int gles_extension_offered(const struct gles_state *state, unsigned index);
 static const char *gles_extension_string(const struct gles_state *state);
+static char *gles_extensions_join(const struct gles_state *state);
 static int gles_compute_offered(struct zegl_context *context, const VkPhysicalDeviceLimits *limits);
 static int gles_es31_minimums(struct gles_state *state);
 static unsigned gles_desktop_integers(struct gles_state *state, GLenum pname, GLint *values);
@@ -247,10 +248,23 @@ gles_state(
 
 	/* Float targets, and buffer textures with and without their RGB32 formats. */
 	state->color_buffer_float = gles_color_buffer_float(state);
+	state->float_16 = gles_float_abilities(state, VK_FORMAT_R16G16B16A16_SFLOAT);
+	state->float_32 = gles_float_abilities(state, VK_FORMAT_R32G32B32A32_SFLOAT);
 	state->texel_buffers = gles_texel_buffers(state->display, 0);
 	state->texel_rgb32 = 0;
 	if (state->texel_buffers)
 		state->texel_rgb32 = gles_texel_buffers(state->display, 1);
+
+	/* Anisotropic filtering, when libEGL found it and enabled it. */
+	state->anisotropy = (int)state->display->features.samplerAnisotropy;
+
+	/* glGetString's list of what was just decided. */
+	state->extensions = gles_extensions_join(state);
+	if (state->extensions == NULL) {
+		free(state);
+		gles_error(context, GL_OUT_OF_MEMORY);
+		return NULL;
+	}
 
 	/* Every array four floats, disabled and on its own binding point, every current value the floats (0, 0, 0, 1). */
 	for (index = 0U; index < GLES_ATTRIBS; index++) {
@@ -2299,6 +2313,7 @@ gles_release(
 	free(state->objects.objects);
 	free(state->buffers.objects);
 	free(state->textures.objects);
+	free(state->extensions);
 	free(state);
 	context->gles.state = NULL;
 }
@@ -3091,6 +3106,45 @@ gles_color_buffer_float(
 	return 0;
 }
 
+/* Returns what a context's device does with a float format (GLES_FLOAT_*). */
+static unsigned
+gles_float_abilities(
+	struct gles_state *state,
+	VkFormat format)
+{
+	uint32_t features;
+	unsigned abilities;
+
+	/* The device's features of the format. */
+	features = gles_image_features(state, format);
+	abilities = 0U;
+	if ((features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0U)
+		abilities |= GLES_FLOAT_SAMPLED;
+	if ((features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0U)
+		abilities |= GLES_FLOAT_LINEAR;
+	if ((features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0U)
+		abilities |= GLES_FLOAT_DRAWN;
+	if ((features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) != 0U)
+		abilities |= GLES_FLOAT_BLENDED;
+
+	/* Succeeded: what it does. */
+	return abilities;
+}
+
+/* Tells whether a float format's abilities have all of those wanted. */
+static int
+gles_float_able(
+	unsigned abilities,
+	unsigned wanted)
+{
+	/* Each one wanted. */
+	if ((abilities & wanted) != wanted)
+		return 0;
+
+	/* Succeeded: it has them. */
+	return 1;
+}
+
 /* Returns how many of gles_extension_names a context's device has. */
 static unsigned
 gles_extension_count(
@@ -3118,6 +3172,8 @@ gles_extension_offered(
 	const struct gles_state *state,
 	unsigned index)
 {
+	int able;
+
 	/* A web page's shaders, OpenGL ES's alone. */
 	if (index == GLES_EXTENSION_WEB)
 		return gles_fixed == NULL;
@@ -3126,9 +3182,37 @@ gles_extension_offered(
 	if (index == GLES_EXTENSION_FLOAT)
 		return state->color_buffer_float;
 
+	/* Anisotropic filtering's. */
+	if (index == GLES_EXTENSION_ANISOTROPY)
+		return state->anisotropy;
+
 	/* Shared memory's. */
 	if (index >= GLES_EXTENSION_MEMORY)
 		return state->display->external;
+
+	/* The float textures' and targets', by what the device does with RGBA32F and RGBA16F. */
+	switch (index) {
+	case GLES_EXTENSION_TEXTURE_FLOAT:
+		able = gles_float_able(state->float_32, GLES_FLOAT_SAMPLED);
+		return able;
+	case GLES_EXTENSION_TEXTURE_FLOAT_LINEAR:
+		able = gles_float_able(state->float_32, GLES_FLOAT_SAMPLED | GLES_FLOAT_LINEAR);
+		return able;
+	case GLES_EXTENSION_HALF_FLOAT:
+		able = gles_float_able(state->float_16, GLES_FLOAT_SAMPLED);
+		return able;
+	case GLES_EXTENSION_HALF_FLOAT_LINEAR:
+		able = gles_float_able(state->float_16, GLES_FLOAT_SAMPLED | GLES_FLOAT_LINEAR);
+		return able;
+	case GLES_EXTENSION_COLOR_HALF_FLOAT:
+		able = gles_float_able(state->float_16, GLES_FLOAT_SAMPLED | GLES_FLOAT_DRAWN | GLES_FLOAT_BLENDED);
+		return able;
+	case GLES_EXTENSION_FLOAT_BLEND:
+		able = gles_float_able(state->float_32, GLES_FLOAT_BLENDED);
+		return able;
+	default:
+		break;
+	}
 
 	/* Succeeded: every device's. */
 	return 1;
@@ -3139,27 +3223,63 @@ static const char *
 gles_extension_string(
 	const struct gles_state *state)
 {
-	int colors;
-	int memory;
-	int web;
+	/* The list made with the context's state. */
+	if (state != NULL)
+		return state->extensions;
 
-	/* A web page's shaders are OpenGL ES's (not libGL's). */
-	web = 0;
+	/* Without a state, every device's names, with a web page's shaders unless libGL runs. */
 	if (gles_fixed == NULL)
-		web = 1;
+		return GLES_EXTENSIONS_EVERY GLES_EXTENSIONS_WEB;
 
-	/* Float targets and shared memory, as the device has them. */
-	colors = 0;
-	memory = 0;
-	if (state != NULL) {
-		if (state->color_buffer_float)
-			colors = 1;
-		if (state->display->external)
-			memory = 1;
+	/* Succeeded: every device's. */
+	return GLES_EXTENSIONS_EVERY;
+}
+
+/* Returns a new string of the names a context's device offers, joined with spaces; NULL without memory. */
+static char *
+gles_extensions_join(
+	const struct gles_state *state)
+{
+	char *joined;
+	size_t length;
+	size_t name;
+	size_t used;
+	unsigned index;
+	int offered;
+
+	/* Every name offered takes its length and the space or the end after it. */
+	length = 1U;
+	for (index = 0U; index < sizeof(gles_extension_names) / sizeof(gles_extension_names[0]); index++) {
+		offered = gles_extension_offered(state, index);
+		if (offered)
+			length += strlen(gles_extension_names[index]) + 1U;
 	}
 
+	/* The one allocation the whole list is written into. */
+	joined = malloc(length);
+	if (joined == NULL)
+		return NULL;
+
+	/* The names in the table's order, a space between each two. */
+	used = 0U;
+	for (index = 0U; index < sizeof(gles_extension_names) / sizeof(gles_extension_names[0]); index++) {
+		offered = gles_extension_offered(state, index);
+		if (!offered)
+			continue;
+		if (used != 0U) {
+			joined[used] = ' ';
+			used++;
+		}
+
+		/* The name after what is there. */
+		name = strlen(gles_extension_names[index]);
+		memcpy(joined + used, gles_extension_names[index], name);
+		used += name;
+	}
+	joined[used] = '\0';
+
 	/* Succeeded: the list. */
-	return gles_extension_strings[colors][memory][web];
+	return joined;
 }
 
 /*
@@ -3949,6 +4069,12 @@ gles_floats(
 		values[0] = 1.0f;
 		values[1] = state->limits.pointSizeRange[1];
 		return 2U;
+	case GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT:
+		/* GL_EXT_texture_filter_anisotropic's, on a device that filters so. */
+		if (!state->anisotropy)
+			return 0U;
+		values[0] = state->limits.maxSamplerAnisotropy;
+		return 1U;
 	default:
 		break;
 	}

@@ -326,6 +326,15 @@
 #define GLES_SPARE_FRAMES	8U
 #define GLES_ON_DEVICE_MIN	(64UL * 1024UL)
 
+/* The most Vulkan samplers a context keeps (fewer when the device allows fewer); the one used longest ago makes room. */
+#define GLES_SAMPLERS		256U
+
+/* Which float formats a context's device samples, filters, draws into and blends; asked once with the context. */
+#define GLES_FLOAT_SAMPLED	0x1U
+#define GLES_FLOAT_LINEAR	0x2U
+#define GLES_FLOAT_DRAWN	0x4U
+#define GLES_FLOAT_BLENDED	0x8U
+
 /* The faces of a cube map (a 2D texture uses the first). */
 #define GLES_FACES		6U
 
@@ -459,6 +468,23 @@ struct gles_image_unit {
 	GLenum format;
 };
 
+/* How many ranges of a buffer of indices have their largest index kept. */
+#define GLES_INDEX_RANGES	8
+
+/*
+ * A range of a buffer's indices as a draw read it, with the largest of
+ * them, until the buffer's bytes change.
+ */
+struct gles_index_range {
+	GLenum type;
+	int restarts;		/* primitive restart was on, with the index below */
+	uint32_t restart;
+	GLsizei count;
+	size_t offset;
+	uint32_t largest;
+	int restarted;		/* one of them is the restart index */
+};
+
 /*
  * A buffer object: its bytes on the CPU, and the device buffer draws read.
  */
@@ -501,6 +527,11 @@ struct gles_buffer {
 	GLbitfield map_access;
 	size_t map_offset;
 	size_t map_length;
+
+	/* The index ranges read last, for draws that take the device copy as it is (the oldest gives way). */
+	struct gles_index_range ranges[GLES_INDEX_RANGES];
+	unsigned range_count;
+	unsigned range_next;
 };
 
 /*
@@ -586,6 +617,9 @@ struct gles_sampling {
 	/* The depth comparison: GL_NONE or GL_COMPARE_REF_TO_TEXTURE, and its function. */
 	GLenum compare_mode;
 	GLenum compare_func;
+
+	/* The most samples along a footprint's long axis (1: isotropic), as given; a sampler takes no more than the device's. */
+	float max_anisotropy;
 };
 
 /*
@@ -1652,6 +1686,9 @@ struct gles_garbage {
 	VkDeviceMemory memory;
 	VkBufferView buffer_view;
 
+	/* A sampler the cache gave up. */
+	VkSampler sampler;
+
 	/* A pipeline, or what a program's link made. */
 	VkPipeline pipeline;
 	VkPipelineLayout layout;
@@ -1824,12 +1861,13 @@ struct gles_set_cache {
 };
 
 /*
- * A Vulkan sampler made for one set of sampling state and level count.
+ * A Vulkan sampler made for one description, kept while the cache has room
+ * for it, and the last frame a draw took it in.
  */
 struct gles_sampler {
-	struct gles_sampling sampling;
-	uint32_t levels;
+	VkSamplerCreateInfo create;
 	VkSampler sampler;
+	uint64_t frame;
 	struct gles_sampler *next;
 };
 
@@ -1840,6 +1878,25 @@ struct gles_sampler {
 struct gles_names {
 	void **objects;
 	GLuint capacity;
+};
+
+/*
+ * The dynamic state the draws of a context recorded last, and the recording
+ * it went into: a value that is there already is not recorded again.
+ */
+struct gles_dynamic {
+	struct zegl_surface *surface;
+	VkCommandBuffer command;
+	uint64_t submits;
+	VkViewport viewport;
+	VkRect2D scissor;
+	float bias_units;
+	float bias_factor;
+	int fragments;		/* the values below are recorded too */
+	float blend[4];
+	GLuint compare[2];
+	GLuint write[2];
+	GLint reference[2];
 };
 
 /*
@@ -1898,6 +1955,16 @@ struct gles_state {
 	int color_buffer_float;
 	int texel_buffers;
 	int texel_rgb32;
+
+	/* What the device does with RGBA16F and RGBA32F (GLES_FLOAT_*), which decide the float texture extensions. */
+	unsigned float_16;
+	unsigned float_32;
+
+	/* Whether the device filters anisotropically (GL_EXT_texture_filter_anisotropic). */
+	int anisotropy;
+
+	/* glGetString's list of the extensions the context offers, made with the state and freed with it. */
+	char *extensions;
 
 	/*
 	 * OpenGL ES 3.1's compute (ws101-p009): whether the context offers it
@@ -2168,9 +2235,17 @@ struct gles_state {
 	/* The last draw's descriptor set. */
 	struct gles_set_cache set_cache;
 
-	/* The pipelines and samplers made so far. */
+	/* The pipelines made so far. */
 	struct gles_pipeline *pipelines;
+
+	/*
+	 * The samplers kept, the most recently used first: sampler_count of
+	 * them in the list, and sampler_waiting more given up that wait in the
+	 * garbage for the frames that used them.
+	 */
 	struct gles_sampler *samplers;
+	uint32_t sampler_count;
+	uint32_t sampler_waiting;
 
 	/* The draw framebuffer and the read framebuffer (0: the surfaces'), the renderbuffer bound, and their namespaces. */
 	GLuint framebuffer;
@@ -2229,6 +2304,9 @@ struct gles_state {
 	 * first use and freed with the context.
 	 */
 	struct gles_program *clear_programs[GLES_CLEAR_KINDS][GLES_COLOR_ATTACHMENTS];
+
+	/* What the draws recorded of the dynamic state last (draw.c). */
+	struct gles_dynamic dynamic;
 };
 
 /*
@@ -2297,6 +2375,7 @@ int gles_buffer_sync(struct gles_state *state, struct gles_buffer *buffer);
 struct gles_buffer *gles_buffer_named(struct zegl_context *context, struct gles_state *state, GLuint name);
 void gles_buffer_free(struct gles_state *state, struct gles_buffer *buffer);
 int gles_buffer_writable(struct gles_state *state, struct gles_buffer *buffer);
+void gles_buffer_ranges_forget(struct gles_buffer *buffer);
 void gles_spares_release(struct gles_state *state);
 void gles_vertex_arrays_release(struct gles_state *state);
 int gles_upload_begin(struct gles_state *state);
@@ -2315,6 +2394,7 @@ int gles_texture_complete(struct gles_texture *texture, const struct gles_sampli
 int gles_texture_reads_stencil(const struct gles_texture *texture);
 VkImageView gles_texture_stencil_view(struct gles_state *state, struct gles_texture *texture);
 VkSampler gles_sampler_get(struct gles_state *state, struct gles_texture *texture, const struct gles_sampling *sampling);
+int gles_samplers_room(struct zegl_context *context, struct gles_state *state);
 struct gles_texture *gles_texture_black(struct gles_state *state, unsigned shape, unsigned kind);
 VkBufferView gles_texture_buffer_view(struct gles_state *state, struct gles_texture *texture, unsigned kind);
 int gles_texel_buffers(const struct zegl_display *display, int rgb32);
@@ -2334,6 +2414,10 @@ void gles_memory_objects_release(struct gles_state *state);
 
 /* format.c: texture formats and texel conversions. */
 const struct gles_format *gles_format_find(struct gles_state *state, GLenum internal, GLenum type);
+int gles_format_unsized_float(GLenum internal, GLenum type);
+const struct gles_format *gles_format_find_float(struct gles_state *state, GLenum internal, GLenum type);
+int gles_format_is_unsized_float(const struct gles_format *format);
+int gles_format_filterable(struct gles_state *state, const struct gles_format *format);
 const struct gles_format *gles_format_rgba8(void);
 uint32_t gles_image_features(struct gles_state *state, VkFormat format);
 int gles_image_supported(struct gles_state *state, const VkImageCreateInfo *create);
@@ -2358,6 +2442,9 @@ void gles_compressed_decode(const struct gles_format *format, const unsigned cha
 /* pixels.c: the pixel store and the pixel buffers of the application's pixels. */
 GLenum gles_unpack(struct gles_state *state, GLenum format, GLenum type, GLsizei width, GLsizei height, GLsizei depth, const void *pixels, const void **packed, unsigned char **owned);
 GLenum gles_pack_target(struct gles_state *state, GLenum format, GLenum type, GLsizei width, GLsizei height, void *pixels, unsigned char **base, size_t *stride);
+
+/* draw.c: what was recorded of the dynamic state no longer holds (another pass, or other commands set it). */
+void gles_dynamic_forget(void);
 
 /* framebuffer.c: framebuffer objects, renderbuffers, and the target of a draw. */
 int gles_target_open(struct zegl_context *context, struct gles_state *state, const VkClearValue *clear, struct gles_target *target);

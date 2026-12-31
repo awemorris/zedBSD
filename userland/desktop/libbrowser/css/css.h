@@ -2222,6 +2222,14 @@ struct css_timeline_uses {
  */
 struct css_timeline_state {
 	struct css_timeline_use use;
+	/*
+	 * The number of what the clock runs along, new each time it is made again or finds another scroller or subject;
+	 * what it is (0 none or no name, 1 scroll(), 2 view()), its axis and its view timeline's subject (NULL: not found).
+	 */
+	uint32_t number;
+	int named;
+	int axis;
+	struct dom_element *subject;
 	/* The scroller (NULL: none; cleared when it leaves the tree), or the document's. */
 	struct dom_element *source;
 	int document;
@@ -2249,6 +2257,8 @@ struct css_timeline_state {
 	int sampled;
 	int active;
 	double percent;
+	/* Of a view timeline: whether the scroller stands at its start or end, where it scrolls no further. */
+	int limit;
 	/* The attachment range in percent, and whether the clock's start follows it. */
 	double range_start;
 	double range_end;
@@ -3731,7 +3741,13 @@ int css_engine_parse_media(struct css_engine *engine, const uint16_t *units, siz
 
 /* Computes a view timeline's inset given as text with a subject's style, and tells whether a text is one (0, EINVAL or ENOMEM). */
 int css_engine_timeline_inset(struct css_engine *engine, const uint16_t *units, size_t length, const struct css_style *style, struct css_length *inset);
+/*
+ * Computes an edge of animation-range (end nonzero: animation-range-end) a
+ * script wrote as text, on an element's style: EINVAL for another text.
+ */
+int css_engine_timeline_edge(struct css_engine *engine, const uint16_t *units, size_t length, const struct css_style *style, int end, struct css_range_edge *edge);
 int css_timeline_inset_valid(struct vm_heap *heap, const uint16_t *units, size_t length);
+int css_timeline_range_text(struct vm_heap *heap, const uint16_t *units, size_t length, int *name, size_t *from, size_t *to);
 /* Tells whether a media list (with its parents; NULL for none) holds in the engine's environment now. */
 int css_engine_media_holds(const struct css_engine *engine, const struct css_media *media);
 /* The pixels an em is worth where no element has one (the initial font size), as in a media query. */
@@ -4208,16 +4224,50 @@ struct css_motion_listed {
 	int paused;
 	int finished;
 	int pending;
+	double iterations;
+	/* Whether a time was written as the duration of a CSS animation (0: auto). */
+	int written;
+	/* Whether its progress timeline stands at a boundary. */
+	int boundary;
+	/*
+	 * Of a CSS animation on a progress timeline (timeline 0: on the document's), whose times are in percent: the
+	 * number of its timeline state, what that is (css_timeline_state named), its axis, its scroller (or the
+	 * document's), a view timeline's subject, its sample, and the pixels of a view timeline's ends (NaN without).
+	 * resolved is 0 while such a clock has no time (no sample or no range, and none held).
+	 */
+	uint32_t timeline;
+	int resolved;
+	int timeline_kind;
+	int timeline_axis;
+	const struct dom_element *source;
+	int source_document;
+	const struct dom_element *subject;
+	double percent;
+	double edge_start;
+	double edge_end;
+	/* animation-range's edges, and the layout pixels of each CSS pixel of their lengths. */
+	struct css_range_edge range[2];
+	double range_zoom;
 };
 /*
  * The scroll timelines: the clocks that run along one (css_motions_timelines),
  * whose owner hears each change of that count; the timeline an animation asks
  * for, after css_motions_animation_names; and the sample of them (phase 0
- * before the frame's callbacks, 1 after a layout, which sets *relayout when
- * one more layout is wanted).
+ * before the frame's callbacks, 1 after an update's layout, 2 after one a
+ * script forced; 1 and 2 set *relayout when one more layout is wanted).
  */
 unsigned css_motions_timelines(const struct css_motions *motions);
+/* A change of the phase (1 before, 2 active, 3 after) or iteration of a clock on a progress timeline, for its events. */
+struct css_timeline_change {
+	struct dom_element *element;
+	uint32_t serial;
+	int phase;
+	double iteration;
+};
+int css_motions_timelines_changes(struct css_motions *motions, struct wb_vector *out);
+int css_motions_clock_progress(const struct css_motions *motions, const struct dom_element *element, int pseudo, int index);
 void css_motions_watch_timelines(struct css_motions *motions, void (*changed)(void *context, unsigned count), void *context);
+int css_motions_animation_range(struct css_motions *motions, uint32_t serial, int end, const struct css_range_edge *edge);
 void css_motions_animation_timeline(struct css_motions *motions, struct dom_element *element, int pseudo, int index, const struct css_timeline_use *use, const struct css_range_edge *start, const struct css_range_edge *end);
 void css_motions_timelines_sample(struct css_motions *motions, int phase, css_timeline_measure_fn measure, void *context, uint32_t layout_serial, int *relayout);
 /* Lists the CSS transitions and animations the table runs under root (or all when root is NULL), in composite order, appending to out. */
@@ -4252,6 +4302,8 @@ void css_motions_animation_unfollowed(struct css_motions *motions, const struct 
 struct css_sheet;
 /* Sets an element's script animation of a number: its keyframes (a sheet whose first @keyframes rule they are, which the table owns from then on, also on a failure), its timing (no name, no timing function: the keyframes' own easing), the easing of its whole iteration, the time it is at (seconds), the playback rate the time runs at (negative backwards) and whether it runs. */
 int css_motions_scripted_set(struct css_motions *motions, struct dom_element *element, uint32_t id, struct css_sheet *sheet, const struct css_animation *timing, const char *easing, double current, double rate, int running);
+/* Holds an element's script animation of a number at another time (seconds), at its progress timeline's boundary or not; gives whether it shows another value. */
+int css_motions_scripted_time(struct css_motions *motions, struct dom_element *element, uint32_t id, double current, int edge);
 /* Ends an element's script animation of a number; gives whether it had one left. */
 int css_motions_scripted_remove(struct css_motions *motions, struct dom_element *element, uint32_t id);
 /* How many script animations an element has. */

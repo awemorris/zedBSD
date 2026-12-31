@@ -11,7 +11,8 @@
  * the host's Vulkan (lavapipe).  Pictures are uploaded, drawn over a quad
  * whose pixels stand one for one for the texels, and read back with
  * glReadPixels; what each pixel should hold is worked out here from the rules
- * of WebGL 1 and of OpenGL ES's formats.  A Vulkan instance of its own
+ * of WebGL 1 and of OpenGL ES's formats, and of the extensions of float and
+ * half float textures.  A Vulkan instance of its own
  * stands for the page's renderer, to make the maker of shared images.  Built
  * and run by webgl-texture-host-test.sh.
  */
@@ -23,6 +24,7 @@
 #include "userland/tests/browser-threads/threads-posix.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -69,6 +71,13 @@ static const struct combination combinations[] = {
 	{ "RGBA 5551", GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, 2 }
 };
 
+/* The half floats of the values the float cases use. */
+#define HALF_0_25	0x3400U
+#define HALF_0_5	0x3800U
+#define HALF_0_75	0x3A00U
+#define HALF_1		0x3C00U
+#define HALF_2		0x4000U
+
 /* The checks that failed. */
 static unsigned failures;
 
@@ -81,6 +90,13 @@ static const char *const quad_vertex =
 	"attribute vec2 position;\n"
 	"varying vec2 place;\n"
 	"void main() { place = position * 0.5 + 0.5; gl_Position = vec4(position, 0.0, 1.0); }\n";
+/* The same, the texture's values scaled, so that those past 1 show. */
+static const char *const scaled_fragment =
+	"precision highp float;\n"
+	"varying vec2 place;\n"
+	"uniform sampler2D picture;\n"
+	"uniform float scale;\n"
+	"void main() { gl_FragColor = texture2D(picture, place) * scale; }\n";
 static const char *const quad_fragment =
 	"precision mediump float;\n"
 	"varying vec2 place;\n"
@@ -111,6 +127,7 @@ static void picture_expect(const struct combination *combination, int flip, int 
 static unsigned scaled(unsigned colour, unsigned alpha, unsigned largest);
 static void test_kinds(struct gpu_share *share);
 static void test_parameters(struct gpu_share *share);
+static void test_anisotropy(struct gpu_share *share);
 static void test_checks_image(struct gpu_share *share);
 static void test_checks_sub(struct gpu_share *share);
 static void test_contents(struct gpu_share *share);
@@ -119,6 +136,12 @@ static void test_sub(struct gpu_share *share);
 static void test_mipmap(struct gpu_share *share);
 static void test_bytes(struct gpu_share *share);
 static void test_present(struct gpu_share *share);
+static struct webgl_object *scaled_make(struct webgl_context *context, float scale);
+static void float_draw(struct webgl_context *context, GLsizei height, unsigned char *got);
+static void test_float_checks(struct gpu_share *share);
+static void test_float_values(struct gpu_share *share);
+static void test_float_unpack(struct gpu_share *share);
+static void test_float_linear(struct gpu_share *share);
 static void test_lost(struct gpu_share *share);
 
 /* Runs the checks and prints the count of those that failed. */
@@ -173,6 +196,7 @@ main(
 	/* The cases. */
 	test_kinds(share);
 	test_parameters(share);
+	test_anisotropy(share);
 	test_checks_image(share);
 	test_checks_sub(share);
 	test_contents(share);
@@ -181,6 +205,10 @@ main(
 	test_mipmap(share);
 	test_bytes(share);
 	test_present(share);
+	test_float_checks(share);
+	test_float_values(share);
+	test_float_unpack(share);
+	test_float_linear(share);
 	test_lost(share);
 
 	/* The end. */
@@ -863,6 +891,68 @@ test_parameters(
 	expect(context, GL_INVALID_ENUM, "a face is no target of a parameter");
 	webgl_get_tex_parameter(context, 0x0DE0U, GL_TEXTURE_WRAP_S, &value);
 	expect(context, GL_INVALID_ENUM, "nor is a 1D target");
+
+	page_close(&page);
+}
+
+/* EXT_texture_filter_anisotropic's parameter: no name before the extension, a float kept by OpenGL ES after. */
+static void
+test_anisotropy(
+	struct gpu_share *share)
+{
+	struct page page;
+	struct webgl_context *context;
+	GLfloat number;
+	GLfloat kept;
+	int offered;
+	int answered;
+	int error;
+
+	error = page_open(share, &page);
+	if (error != 0)
+		return;
+	context = page.context;
+
+	/* Lavapipe filters anisotropically, so WebGL 1 has the extension. */
+	offered = webgl_extension_offered(context, WEBGL_EXT_ANISOTROPIC);
+	check(offered == 1, "the context has EXT_texture_filter_anisotropic");
+
+	/* Before the page asks for it the name is no parameter. */
+	texture_make(context, GL_TEXTURE_2D);
+	webgl_tex_parameter_anisotropy(context, GL_TEXTURE_2D, 1.0f);
+	expect(context, GL_INVALID_ENUM, "the anisotropy is not set before the extension");
+	number = -1.0f;
+	answered = webgl_get_tex_parameter_anisotropy(context, GL_TEXTURE_2D, &number);
+	check(!answered, "nor asked");
+	expect(context, GL_INVALID_ENUM, "and the question is refused");
+
+	/* After it: 1 at first, a fraction kept, more than the device's most kept as given. */
+	webgl_extension_enable(context, WEBGL_EXT_ANISOTROPIC);
+	number = 0.0f;
+	answered = webgl_get_tex_parameter_anisotropy(context, GL_TEXTURE_2D, &number);
+	check(answered && number == 1.0f, "a new texture's anisotropy is 1");
+	webgl_tex_parameter_anisotropy(context, GL_TEXTURE_2D, 1.5f);
+	answered = webgl_get_tex_parameter_anisotropy(context, GL_TEXTURE_2D, &number);
+	check(answered && number == 1.5f, "1.5 comes back as 1.5");
+	webgl_tex_parameter_anisotropy(context, GL_TEXTURE_2D, 64.0f);
+	kept = 0.0f;
+	glGetTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, &kept);
+	check(kept == 64.0f, "64 reaches OpenGL ES as given");
+	expect(context, GL_NO_ERROR, "the good values record nothing");
+
+	/* Less than one, and not a number, is refused and changes nothing. */
+	webgl_tex_parameter_anisotropy(context, GL_TEXTURE_2D, 0.5f);
+	expect(context, GL_INVALID_VALUE, "an anisotropy below 1 is refused");
+	webgl_tex_parameter_anisotropy(context, GL_TEXTURE_2D, NAN);
+	expect(context, GL_INVALID_VALUE, "so is a NaN");
+	answered = webgl_get_tex_parameter_anisotropy(context, GL_TEXTURE_2D, &number);
+	check(answered && number == 64.0f, "the value is the one before");
+
+	/* The targets and the texture are checked as for any parameter. */
+	webgl_tex_parameter_anisotropy(context, GL_TEXTURE_CUBE_MAP, 2.0f);
+	expect(context, GL_INVALID_OPERATION, "no texture is bound to the cube map");
+	webgl_tex_parameter_anisotropy(context, GL_TEXTURE_CUBE_MAP_POSITIVE_X, 2.0f);
+	expect(context, GL_INVALID_ENUM, "a face is no target of the anisotropy");
 
 	page_close(&page);
 }
@@ -1566,6 +1656,409 @@ test_lost(
 	lost = webgl_get_error(context);
 	check(lost == WEBGL_CONTEXT_LOST_WEBGL, "the loss is told");
 	expect(context, GL_NO_ERROR, "and nothing else");
+
+	page_close(&page);
+}
+
+/* The program that shows a texture's values times a scale, in use with the triangle. */
+static struct webgl_object *
+scaled_make(
+	struct webgl_context *context,
+	float scale)
+{
+	struct webgl_object *vertex;
+	struct webgl_object *fragment;
+	struct webgl_object *program;
+	struct webgl_object *buffer;
+	struct webgl_uniform_location *location;
+	struct webgl_value value;
+
+	/* The shaders and the program. */
+	vertex = keep(webgl_create_shader(context, GL_VERTEX_SHADER));
+	webgl_shader_source(context, vertex, quad_vertex, strlen(quad_vertex));
+	webgl_compile_shader(context, vertex);
+	fragment = keep(webgl_create_shader(context, GL_FRAGMENT_SHADER));
+	webgl_shader_source(context, fragment, scaled_fragment, strlen(scaled_fragment));
+	webgl_compile_shader(context, fragment);
+	program = keep(webgl_create_program(context));
+	webgl_attach_shader(context, program, vertex);
+	webgl_attach_shader(context, program, fragment);
+	webgl_bind_attrib_location(context, program, 0U, "position");
+	webgl_link_program(context, program);
+	webgl_get_program_parameter(context, program, GL_LINK_STATUS, &value);
+	check(value.as.integers[0] == 1, "the scaled program links");
+	webgl_use_program(context, program);
+	location = webgl_get_uniform_location(context, program, "scale");
+	check(location != NULL, "the scale has a location");
+	webgl_uniform_floats(context, "uniform1f", location, 1U, 1, &scale, 1U);
+	webgl_uniform_location_free(location);
+
+	/* The triangle. */
+	buffer = keep(webgl_create_buffer(context));
+	webgl_bind_buffer(context, GL_ARRAY_BUFFER, buffer);
+	webgl_buffer_data(context, GL_ARRAY_BUFFER, triangle, sizeof(triangle), GL_STATIC_DRAW);
+	webgl_vertex_attrib_pointer(context, 0U, 2, GL_FLOAT, GL_FALSE, 0, 0);
+	webgl_enable_vertex_attrib_array(context, 0U);
+
+	/* Succeeded: the program. */
+	return program;
+}
+
+/* Draws the quad over one column of the canvas, a pixel a texel row, and gives the bottom pixel. */
+static void
+float_draw(
+	struct webgl_context *context,
+	GLsizei height,
+	unsigned char *got)
+{
+	unsigned char column[2U * 4U];
+
+	quad_draw(context, 1, height, column);
+	memcpy(got, column, 4U);
+}
+
+/* What texImage2D and texSubImage2D refuse of floats and half floats, before and after the extensions. */
+static void
+test_float_checks(
+	struct gpu_share *share)
+{
+	static const float floats[16] = { 0.5f, 0.5f, 0.5f, 0.5f };
+	static const uint16_t halves[16] = { HALF_0_5, HALF_0_5, HALF_0_5, HALF_0_5 };
+	static const unsigned char bytes4[16] = { 128U };
+	struct page page;
+	struct webgl_context *context;
+	struct webgl_object *framebuffer;
+	struct webgl_object *texture;
+	struct webgl_bytes float_view;
+	struct webgl_bytes half_view;
+	struct webgl_bytes byte_view;
+	struct webgl_bytes none;
+	unsigned char got[4];
+	unsigned char wanted[4];
+	GLenum status;
+	int offered;
+	int near;
+	int error;
+
+	error = page_open(share, &page);
+	if (error != 0)
+		return;
+	context = page.context;
+	float_view = bytes_of(floats, sizeof(floats), GL_FLOAT);
+	half_view = bytes_of(halves, sizeof(halves), GL_UNSIGNED_SHORT);
+	byte_view = bytes_of(bytes4, sizeof(bytes4), GL_UNSIGNED_BYTE);
+	none = bytes_none();
+
+	/* Lavapipe's OpenGL ES has all four, so WebGL 1 offers them. */
+	offered = webgl_extension_offered(context, WEBGL_EXT_FLOAT) &&
+		webgl_extension_offered(context, WEBGL_EXT_FLOAT_LINEAR) &&
+		webgl_extension_offered(context, WEBGL_EXT_HALF_FLOAT) &&
+		webgl_extension_offered(context, WEBGL_EXT_HALF_FLOAT_LINEAR);
+	check(offered, "the context has the four float texture extensions");
+
+	/* Before the page asks, the types are none. */
+	texture = texture_make(context, GL_TEXTURE_2D);
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGBA, GL_FLOAT, &float_view);
+	expect(context, GL_INVALID_ENUM, "FLOAT before OES_texture_float");
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGBA, GL_HALF_FLOAT_OES, &half_view);
+	expect(context, GL_INVALID_ENUM, "HALF_FLOAT_OES before OES_texture_half_float");
+
+	/* One extension turns on its own type alone. */
+	webgl_extension_enable(context, WEBGL_EXT_FLOAT);
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGBA, GL_HALF_FLOAT_OES, &half_view);
+	expect(context, GL_INVALID_ENUM, "OES_texture_float takes no halves");
+	webgl_extension_enable(context, WEBGL_EXT_HALF_FLOAT);
+
+	/* The view holds the type, and enough of it. */
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGBA, GL_FLOAT, &half_view);
+	expect(context, GL_INVALID_OPERATION, "a Uint16Array for FLOAT");
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGBA, GL_HALF_FLOAT_OES, &float_view);
+	expect(context, GL_INVALID_OPERATION, "a Float32Array for HALF_FLOAT_OES");
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGBA, GL_FLOAT, &byte_view);
+	expect(context, GL_INVALID_OPERATION, "a Uint8Array for FLOAT");
+	float_view.count = 63U;
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGBA, GL_FLOAT, &float_view);
+	expect(context, GL_INVALID_OPERATION, "a float view too short");
+	half_view.count = 31U;
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGBA, GL_HALF_FLOAT_OES, &half_view);
+	expect(context, GL_INVALID_OPERATION, "a half view too short");
+	float_view.count = sizeof(floats);
+	half_view.count = sizeof(halves);
+
+	/* A sub-image of the level's own type alone. */
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGBA, GL_FLOAT, &float_view);
+	expect(context, GL_NO_ERROR, "a float level");
+	webgl_tex_sub_image_2d(context, GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_HALF_FLOAT_OES, &half_view);
+	expect(context, GL_INVALID_OPERATION, "a half sub-image of a float level");
+	webgl_tex_sub_image_2d(context, GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &byte_view);
+	expect(context, GL_INVALID_OPERATION, "a byte sub-image of a float level");
+	webgl_tex_sub_image_2d(context, GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_FLOAT, &float_view);
+	expect(context, GL_NO_ERROR, "a float sub-image of a float level");
+
+	/* The page's null gives zeros; a format without alpha reads 1. */
+	quad_make(context);
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGBA, GL_FLOAT, &none);
+	nearest(context, GL_TEXTURE_2D);
+	float_draw(context, 1, got);
+	solid(wanted, 1U, 0U, 0U, 0U, 0U);
+	near = pixels_near(got, wanted, 1U, 0);
+	check(near, "a float RGBA level of nothing is zeros");
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGB, GL_FLOAT, &none);
+	float_draw(context, 1, got);
+	solid(wanted, 1U, 0U, 0U, 0U, 255U);
+	near = pixels_near(got, wanted, 1U, 0);
+	check(near, "a float RGB level of nothing reads alpha 1");
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_LUMINANCE, GL_HALF_FLOAT_OES, &none);
+	float_draw(context, 1, got);
+	near = pixels_near(got, wanted, 1U, 0);
+	check(near, "a half luminance level of nothing reads alpha 1");
+	expect(context, GL_NO_ERROR, "the levels of nothing record nothing");
+
+	/* A float or half float texture is not drawn into. */
+	framebuffer = keep(webgl_create_framebuffer(context));
+	webgl_bind_framebuffer(context, GL_FRAMEBUFFER, framebuffer);
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGBA, GL_FLOAT, &none);
+	webgl_framebuffer_texture_2d(context, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+	status = webgl_check_framebuffer_status(context, GL_FRAMEBUFFER);
+	check(status == GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT, "a float texture is not drawn into");
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGBA, GL_HALF_FLOAT_OES, &none);
+	status = webgl_check_framebuffer_status(context, GL_FRAMEBUFFER);
+	check(status == GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT, "nor is a half float one");
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, &none);
+	status = webgl_check_framebuffer_status(context, GL_FRAMEBUFFER);
+	check(status == GL_FRAMEBUFFER_COMPLETE, "a byte one is");
+	webgl_bind_framebuffer(context, GL_FRAMEBUFFER, NULL);
+	expect(context, GL_NO_ERROR, "the statuses record nothing");
+
+	page_close(&page);
+}
+
+/* Each format with floats and half floats reads as its channels say, values past 1 kept. */
+static void
+test_float_values(
+	struct gpu_share *share)
+{
+	static const float floats[5][4] = {
+		{ 2.0f, 1.0f, 0.5f, 0.75f },
+		{ 2.0f, 1.0f, 0.5f, 0.0f },
+		{ 2.0f, 0.75f, 0.0f, 0.0f },
+		{ 2.0f, 0.0f, 0.0f, 0.0f },
+		{ 2.0f, 0.0f, 0.0f, 0.0f }
+	};
+	static const uint16_t halves[5][4] = {
+		{ HALF_2, HALF_1, HALF_0_5, HALF_0_75 },
+		{ HALF_2, HALF_1, HALF_0_5, 0U },
+		{ HALF_2, HALF_0_75, 0U, 0U },
+		{ HALF_2, 0U, 0U, 0U },
+		{ HALF_2, 0U, 0U, 0U }
+	};
+	static const GLenum formats[5] = { GL_RGBA, GL_RGB, GL_LUMINANCE_ALPHA, GL_LUMINANCE, GL_ALPHA };
+
+	/* A quarter of each value: 2 is 0.5, the alpha of 1 is 0.25. */
+	static const unsigned char expected[5][4] = {
+		{ 128U, 64U, 32U, 48U },
+		{ 128U, 64U, 32U, 64U },
+		{ 128U, 128U, 128U, 48U },
+		{ 128U, 128U, 128U, 64U },
+		{ 0U, 0U, 0U, 128U }
+	};
+	struct page page;
+	struct webgl_context *context;
+	struct webgl_bytes view;
+	unsigned char got[4];
+	char name[64];
+	unsigned index;
+	int near;
+	int error;
+
+	error = page_open(share, &page);
+	if (error != 0)
+		return;
+	context = page.context;
+	webgl_extension_enable(context, WEBGL_EXT_FLOAT);
+	webgl_extension_enable(context, WEBGL_EXT_HALF_FLOAT);
+	scaled_make(context, 0.25f);
+	texture_make(context, GL_TEXTURE_2D);
+	nearest(context, GL_TEXTURE_2D);
+
+	/* Each format with floats, then with halves. */
+	for (index = 0U; index < 5U; index++) {
+		view = bytes_of(floats[index], sizeof(floats[index]), GL_FLOAT);
+		upload(context, GL_TEXTURE_2D, 0, 1, 1, formats[index], GL_FLOAT, &view);
+		float_draw(context, 1, got);
+		near = pixels_near(got, expected[index], 1U, 1);
+		snprintf(name, sizeof(name), "floats of format 0x%x", formats[index]);
+		check(near, name);
+		view = bytes_of(halves[index], sizeof(halves[index]), GL_UNSIGNED_SHORT);
+		upload(context, GL_TEXTURE_2D, 0, 1, 1, formats[index], GL_HALF_FLOAT_OES, &view);
+		float_draw(context, 1, got);
+		near = pixels_near(got, expected[index], 1U, 1);
+		snprintf(name, sizeof(name), "halves of format 0x%x", formats[index]);
+		check(near, name);
+	}
+	expect(context, GL_NO_ERROR, "the formats record nothing");
+
+	page_close(&page);
+}
+
+/* The unpack parameters on floats and halves, and pictures as floats. */
+static void
+test_float_unpack(
+	struct gpu_share *share)
+{
+	/* Two rows of one texel: (1, 0.5, 0.25, 0.5) below, (0.5, 0.25, 1, 1) above. */
+	static const float floats[8] = { 1.0f, 0.5f, 0.25f, 0.5f, 0.5f, 0.25f, 1.0f, 1.0f };
+	static const uint16_t halves[8] = { HALF_1, HALF_0_5, HALF_0_25, HALF_0_5, HALF_0_5, HALF_0_25, HALF_1, HALF_1 };
+
+	/* A pixel of alpha 128, red 255 and green 64. */
+	static const uint32_t pixel = 0x80FF4000U;
+	static const unsigned char flipped[4] = { 128U, 64U, 255U, 255U };
+	static const unsigned char multiplied[4] = { 128U, 64U, 32U, 128U };
+	static const unsigned char plain[4] = { 255U, 64U, 0U, 128U };
+	static const unsigned char scaled_pixel[4] = { 128U, 32U, 0U, 128U };
+	struct webgl_picture picture;
+	struct page page;
+	struct webgl_context *context;
+	struct webgl_bytes view;
+	unsigned char got[4];
+	int near;
+	int error;
+
+	error = page_open(share, &page);
+	if (error != 0)
+		return;
+	context = page.context;
+	webgl_extension_enable(context, WEBGL_EXT_FLOAT);
+	webgl_extension_enable(context, WEBGL_EXT_HALF_FLOAT);
+	quad_make(context);
+	texture_make(context, GL_TEXTURE_2D);
+	nearest(context, GL_TEXTURE_2D);
+
+	/* Turned over, the upper row is the first read at the bottom. */
+	webgl_pixel_storei(context, WEBGL_UNPACK_FLIP_Y, 1);
+	view = bytes_of(floats, sizeof(floats), GL_FLOAT);
+	upload(context, GL_TEXTURE_2D, 0, 1, 2, GL_RGBA, GL_FLOAT, &view);
+	float_draw(context, 2, got);
+	near = pixels_near(got, flipped, 1U, 1);
+	check(near, "floats turned over");
+	webgl_pixel_storei(context, WEBGL_UNPACK_FLIP_Y, 0);
+
+	/* Multiplied by alpha, floats and halves. */
+	webgl_pixel_storei(context, WEBGL_UNPACK_PREMULTIPLY_ALPHA, 1);
+	upload(context, GL_TEXTURE_2D, 0, 1, 2, GL_RGBA, GL_FLOAT, &view);
+	float_draw(context, 2, got);
+	near = pixels_near(got, multiplied, 1U, 1);
+	check(near, "floats multiplied by alpha");
+	view = bytes_of(halves, sizeof(halves), GL_UNSIGNED_SHORT);
+	upload(context, GL_TEXTURE_2D, 0, 1, 2, GL_RGBA, GL_HALF_FLOAT_OES, &view);
+	float_draw(context, 2, got);
+	near = pixels_near(got, multiplied, 1U, 1);
+	check(near, "halves multiplied by alpha");
+	webgl_pixel_storei(context, WEBGL_UNPACK_PREMULTIPLY_ALPHA, 0);
+
+	/* A picture as floats, then as halves multiplied by its alpha, and a sub-image of it. */
+	memset(&picture, 0, sizeof(picture));
+	picture.pixels = &pixel;
+	picture.width = 1;
+	picture.height = 1;
+	webgl_tex_image_picture(context, GL_TEXTURE_2D, 0, GL_RGBA, GL_RGBA, GL_FLOAT, &picture);
+	float_draw(context, 1, got);
+	near = pixels_near(got, plain, 1U, 1);
+	check(near, "a picture as floats");
+	webgl_pixel_storei(context, WEBGL_UNPACK_PREMULTIPLY_ALPHA, 1);
+	webgl_tex_image_picture(context, GL_TEXTURE_2D, 0, GL_RGBA, GL_RGBA, GL_HALF_FLOAT_OES, &picture);
+	float_draw(context, 1, got);
+	near = pixels_near(got, scaled_pixel, 1U, 1);
+	check(near, "a picture as halves multiplied");
+	webgl_tex_sub_image_picture(context, GL_TEXTURE_2D, 0, 0, 0, GL_RGBA, GL_HALF_FLOAT_OES, &picture);
+	float_draw(context, 1, got);
+	near = pixels_near(got, scaled_pixel, 1U, 1);
+	check(near, "a sub-image of a picture as halves");
+	webgl_tex_image_picture(context, GL_TEXTURE_2D, 0, GL_LUMINANCE_ALPHA, GL_LUMINANCE_ALPHA, GL_FLOAT, &picture);
+	float_draw(context, 1, got);
+	near = got[0] >= 127U && got[0] <= 129U && got[1] == got[0] && got[2] == got[0] && got[3] >= 127U && got[3] <= 129U;
+	check(near, "a picture as float luminance and alpha");
+	expect(context, GL_NO_ERROR, "the unpacking records nothing");
+
+	page_close(&page);
+}
+
+/* Linear filters and mipmaps of floats and halves only with their extensions. */
+static void
+test_float_linear(
+	struct gpu_share *share)
+{
+	/* Two texels of 0 and 1: their mean is a half. */
+	static const float floats[8] = { 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+	static const uint16_t halves[8] = { 0U, 0U, 0U, HALF_1, HALF_1, HALF_1, HALF_1, HALF_1 };
+	static const unsigned char black[4] = { 0U, 0U, 0U, 255U };
+	static const unsigned char white[4] = { 255U, 255U, 255U, 255U };
+	static const unsigned char mean[4] = { 128U, 128U, 128U, 255U };
+	struct page page;
+	struct webgl_context *context;
+	struct webgl_bytes view;
+	unsigned char got[4];
+	unsigned type;
+	GLenum gl_type;
+	int near;
+	int error;
+
+	error = page_open(share, &page);
+	if (error != 0)
+		return;
+	context = page.context;
+	webgl_extension_enable(context, WEBGL_EXT_FLOAT);
+	webgl_extension_enable(context, WEBGL_EXT_HALF_FLOAT);
+	quad_make(context);
+	texture_make(context, GL_TEXTURE_2D);
+	webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+	/* Floats, then halves, a 2x1 texture drawn onto one pixel whose centre is between the two. */
+	for (type = 0U; type < 2U; type++) {
+		gl_type = GL_FLOAT;
+		view = bytes_of(floats, sizeof(floats), GL_FLOAT);
+		if (type != 0U) {
+			gl_type = GL_HALF_FLOAT_OES;
+			view = bytes_of(halves, sizeof(halves), GL_UNSIGNED_SHORT);
+		}
+		upload(context, GL_TEXTURE_2D, 0, 2, 1, GL_RGBA, gl_type, &view);
+		webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		float_draw(context, 1, got);
+		near = pixels_near(got, black, 1U, 0);
+		check(near, type != 0U ? "a linear half texture without its extension is black" : "a linear float texture without its extension is black");
+		webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+		webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		view = bytes_of(floats + 4, sizeof(floats) / 2U, GL_FLOAT);
+		if (type != 0U)
+			view = bytes_of(halves + 4, sizeof(halves) / 2U, GL_UNSIGNED_SHORT);
+		upload(context, GL_TEXTURE_2D, 1, 1, 1, GL_RGBA, gl_type, &view);
+		float_draw(context, 1, got);
+		near = pixels_near(got, white, 1U, 0);
+		check(near, "nearest mipmaps are no linear filter");
+
+		/* Mipmaps only with the extension; then the filter and the chain work. */
+		webgl_generate_mipmap(context, GL_TEXTURE_2D);
+		expect(context, GL_INVALID_OPERATION, "no mipmaps without the linear extension");
+		if (type == 0U)
+			webgl_extension_enable(context, WEBGL_EXT_FLOAT_LINEAR);
+		else
+			webgl_extension_enable(context, WEBGL_EXT_HALF_FLOAT_LINEAR);
+		webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		float_draw(context, 1, got);
+		near = pixels_near(got, mean, 1U, 2);
+		check(near, type != 0U ? "linear halves with the extension" : "linear floats with the extension");
+		webgl_generate_mipmap(context, GL_TEXTURE_2D);
+		expect(context, GL_NO_ERROR, "mipmaps with the extension");
+		webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+		webgl_tex_parameter(context, "texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		float_draw(context, 1, got);
+		near = pixels_near(got, mean, 1U, 2);
+		check(near, "the last level is the mean");
+	}
+	expect(context, GL_NO_ERROR, "the filters record nothing");
 
 	page_close(&page);
 }

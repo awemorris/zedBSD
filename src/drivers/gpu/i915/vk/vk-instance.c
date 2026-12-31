@@ -23,6 +23,7 @@
 #include "vk-object.h"
 #include "vk-state.h"
 #include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/pmem.h>
 
 #include "../i915.h"
 #include "../memory.h"
@@ -106,6 +107,7 @@ static void i915_instance_core11(struct i915_vkc_core11 *core11);
 static void i915_instance_core12(struct i915_vkc_core12 *core12);
 static int i915_instance_identity_reply(struct i915_render_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int i915_instance_memory_properties(struct i915_render_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
+static VkDeviceSize i915_instance_heap_bytes(void);
 static int i915_instance_queue_families(struct i915_render_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static void i915_instance_format_features(uint32_t format, int video, VkFormatProperties *properties);
 static uint32_t i915_instance_storage_features(uint32_t format);
@@ -481,6 +483,9 @@ i915_instance_core11(
 	/* The descriptors of one set and the largest allocation (one session object). */
 	core11->maintenance3.maxPerSetDescriptors = I915_GFX_MAX_SET_DESCRIPTORS;
 	core11->maintenance3.maxMemoryAllocationSize = I915_MAX_RESOURCE_BYTES;
+
+	/* The viewport's sides do not clip a point: only the near and far planes and the shader's clip distances do. */
+	core11->point_clipping.pointClippingBehavior = VK_POINT_CLIPPING_BEHAVIOR_USER_CLIP_PLANES_ONLY;
 }
 
 /* Fills the device's Vulkan 1.2 answers: those every executor starts from, under its name. */
@@ -910,7 +915,7 @@ i915_instance_memory_properties(
 
 	/* Describes one heap of the budget the GPU's share of the system's memory is given. */
 	memory->memoryHeapCount = 1U;
-	memory->memoryHeaps[0].size = I915_VK_HEAP_BYTES;
+	memory->memoryHeaps[0].size = i915_instance_heap_bytes();
 	memory->memoryHeaps[0].flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
 
 	/* Replies the present word and the record. */
@@ -919,6 +924,23 @@ i915_instance_memory_properties(
 
 	/* Succeeded: the memory properties are reported. */
 	return 0;
+}
+
+/* The bytes of the memory heap: half of the system's memory, never less than I915_VK_HEAP_BYTES. */
+static VkDeviceSize
+i915_instance_heap_bytes(void)
+{
+	struct kern_memstat memory;
+	VkDeviceSize bytes;
+
+	/* Half of the memory of the machine, which the GPU shares with the CPU. */
+	kern_memstat(&memory);
+	bytes = (VkDeviceSize)(memory.physical_total / 2U);
+	if (bytes < I915_VK_HEAP_BYTES)
+		bytes = I915_VK_HEAP_BYTES;
+
+	/* The budget. */
+	return bytes;
 }
 
 /*
@@ -1070,10 +1092,15 @@ i915_instance_format_features(
 	case VK_FORMAT_R8G8B8A8_SNORM:
 	case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
 	case VK_FORMAT_R32G32_SFLOAT:
+	case VK_FORMAT_R32G32B32A32_SFLOAT:
 		/*
-		 * The 16-bit, signed normalized and packed colours: targets that
-		 * blend, sampled images read nearest or linear, copied bit for bit
-		 * and blitted.
+		 * The 16-bit, 32-bit float, signed normalized and packed colours:
+		 * targets that blend, sampled images read nearest or linear, copied
+		 * bit for bit and blitted.
+		 *
+		 * Values referenced: Mesa 25.0.7 src/intel/isl/isl_format.c
+		 * (format_info: R32G32B32A32_FLOAT and R32G32_FLOAT filter from
+		 * the fifth generation on).
 		 */
 		properties->optimalTilingFeatures = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
 			VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
@@ -1117,21 +1144,6 @@ i915_instance_format_features(
 			VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
 			VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
 			VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-		properties->linearTilingFeatures = properties->optimalTilingFeatures;
-		break;
-	case VK_FORMAT_R32G32B32A32_SFLOAT:
-		/*
-		 * A float colour target that blends, and a sampled image read
-		 * nearest (as OpenGL ES reads it: not filterable), copied and
-		 * blitted nearest.
-		 */
-		properties->optimalTilingFeatures = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
-			VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
-			VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
-			VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
-			VK_FORMAT_FEATURE_TRANSFER_DST_BIT |
-			VK_FORMAT_FEATURE_BLIT_SRC_BIT |
-			VK_FORMAT_FEATURE_BLIT_DST_BIT;
 		properties->linearTilingFeatures = properties->optimalTilingFeatures;
 		break;
 	case VK_FORMAT_D32_SFLOAT_S8_UINT:

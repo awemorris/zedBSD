@@ -1029,10 +1029,10 @@ test_small_readers(void)
 		const char *text;
 		unsigned wait;
 	} waits[] = {
-		{ "a=1\n", 1U }, { "menu.wait=0\n", 0U }, { "menu.wait=30\n", 30U }, { "menu.wait=31\n", 1U },
-		{ "menu.wait=5\n", 5U }, { "menu.wait=05\n", 5U }, { "menu.wait=100\n", 1U }, { "menu.wait=x\n", 1U },
-		{ "menu.wait=1x\n", 1U }, { "menu.wait=\n", 1U }, { "menu.wait=-1\n", 1U }, { "menu.wait=7\r\n", 7U },
-		{ "menu.wait=3\nmenu.wait=9\n", 3U }, { "menu.wait=99\n", 1U }, { "xmenu.wait=9\n", 1U },
+		{ "a=1\n", 5U }, { "menu.wait=0\n", 0U }, { "menu.wait=30\n", 30U }, { "menu.wait=31\n", 5U },
+		{ "menu.wait=1\n", 1U }, { "menu.wait=05\n", 5U }, { "menu.wait=100\n", 5U }, { "menu.wait=x\n", 5U },
+		{ "menu.wait=1x\n", 5U }, { "menu.wait=\n", 5U }, { "menu.wait=-1\n", 5U }, { "menu.wait=7\r\n", 7U },
+		{ "menu.wait=3\nmenu.wait=9\n", 3U }, { "menu.wait=99\n", 5U }, { "xmenu.wait=9\n", 5U },
 	};
 	struct zbl_config config;
 	const char *source;

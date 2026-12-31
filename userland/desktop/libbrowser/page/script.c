@@ -21,6 +21,7 @@
 #include "base/encoding.h"
 #include "bind/internal.h"
 #include "bind/webgl.h"
+#include "bind/webgpu.h"
 #include "canvas/canvas.h"
 #include "base/os-file.h"
 #include "base/os-time.h"
@@ -2128,6 +2129,7 @@ page_start_scripts(
 	host.pseudo_box = page_pseudo_box;
 	host.frame_capture = page_frame_capture;
 	host.frame_view_transition = page_frame_view_transition;
+	host.transition_reveal = page_transition_reveal;
 	host.frame_removed = page_frame_removed;
 	host.object_url_leaves = page_object_url_leaves;
 	host.node_rects = page_node_rects;
@@ -2251,8 +2253,10 @@ page_start_scripts(
 	host.css_animations = page_css_animations;
 	host.css_animation_sync = page_css_animation_sync;
 	host.css_animation_control = page_css_animation_control;
+	host.css_animation_range = page_css_animation_range;
 	host.css_transition_endpoints = page_css_transition_endpoints;
 	host.script_animation = page_script_animation;
+	host.script_animation_time = page_script_animation_time;
 	host.transition_change = page_transition_change;
 	host.import_module = page_import_module;
 	host.textarea_wrapped_value = page_textarea_wrapped_value;
@@ -8926,32 +8930,60 @@ page_fire_load_resume(
  * the navigation: pageswap at its window, of session history type 0 push,
  * 1 replace, 2 reload or 3 traverse, telling where it goes only when shared
  * (the same origin, with no other one on the way).  A page without a window
- * hears nothing.  Returns 0, ENOMEM or VM_TERMINATED.
+ * hears nothing.  With transition the event gives a view transition of the
+ * types of the page's rule, and *live tells whether it is still to be made.
+ * Returns 0, ENOMEM or VM_TERMINATED.
  */
 int
 page_page_swap(
 	struct page *page,
 	struct page *next,
 	int type,
-	int shared)
+	int shared,
+	int transition,
+	int *live)
 {
+	struct vm_string *types[BIND_TRANSITION_TYPES];
 	struct bind_window *window;
+	size_t count;
 	int error;
 
 	/* No window, no listener. */
+	*live = 0;
 	if (page->window == NULL)
 		return 0;
+	count = 0;
+	if (transition) {
+		transition = page_navigation_transition(page, types, BIND_TRANSITION_TYPES, &count);
+		if (count > BIND_TRANSITION_TYPES)
+			count = BIND_TRANSITION_TYPES;
+	}
 	window = NULL;
 	if (next != NULL)
 		window = next->window;
 
 	/* The event. */
-	error = bind_fire_page_swap(page->window, window, type, shared);
+	error = bind_fire_page_swap(page->window, window, type, shared, types, count, transition, page->vt_active, live);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the page was told. */
 	return 0;
+}
+
+/* Settles the view transition pageswap gave the page (bind_page_swap_done).  Returns 0, ENOMEM or VM_TERMINATED. */
+int
+page_page_swap_done(
+	struct page *page,
+	int failed)
+{
+	int error;
+
+	/* No window gave none. */
+	if (page->window == NULL)
+		return 0;
+	error = bind_page_swap_done(page->window, failed);
+	return error;
 }
 
 /*
@@ -9595,6 +9627,8 @@ script_settle_rounds(
 		page_media_process(page);
 		bind_web_audio_process(page);
 		bind_webgl_process(page->heap);
+		bind_wasm_process(page);
+		bind_webgpu_process(page->heap);
 
 		/*
 		 * A document changed since its layout, whose styles may start an animation or a transition, is laid out in
@@ -9636,10 +9670,11 @@ script_settle_rounds(
 		requests = page->loader != NULL && script_requests_waiting(page);
 
 		/*
-		 * A media's engine opening its file on its own thread, an audio context computing and a WebGL picture running
-		 * on the device are waited for within the bound too: the clock's leaps would pass by what takes real time.
+		 * A media's engine opening its file on its own thread, an audio context computing, a WebGL picture running
+		 * on the device, a promise of WebGPU and a WebAssembly module compiling are waited for within the bound too: the
+		 * clock's leaps would pass by what takes real time.
 		 */
-		opening = (page_media_opening(page) || bind_web_audio_busy(page) || bind_webgl_busy(page)) && page->now < budget && network_waited < SCRIPT_SETTLE_NETWORK_MS;
+		opening = (page_media_opening(page) || bind_web_audio_busy(page) || bind_webgl_busy(page) || bind_webgpu_busy(page) || bind_wasm_busy(page)) && page->now < budget && network_waited < SCRIPT_SETTLE_NETWORK_MS;
 
 		/* The frames the document's end started load after the timers due now, in a round of their own with no wait. */
 		if (page->frames_held && page->frame_loads.count != 0) {

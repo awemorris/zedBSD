@@ -413,6 +413,11 @@ are as a rule, so the framework takes a name from the list of its folder.
   the handle with the connection.  Closing the server frees the files still
   open.
 - Space is that of the share: its size, and what this account may still use.
+- A sign-in names the session of the connection this process closed last (the
+  client's `previous_session`), so the server ends that session first and drops
+  what was still on its way from a connection that was cut.  A connection that
+  is still open is never named.  A sign-in that fails keeps the number for the
+  next one.
 
 **The list of a host's shares** (`smb-browse.c`, the backend's `browse`, for a
 registration that names no share) connects the share `IPC$`, opens the pipe
@@ -948,6 +953,10 @@ SFTP and SMB have no locks over a change, so:
 13. While a change is not sent, a file removed or replaced on the server is
     still shown in this mount with the bytes here: another's new contents are
     not seen, and a removed name is not in the folder's list.
+14. With SFTP, a write or a resize left on a connection that was cut may still
+    be carried out after the new connection is up, and mix with what is sent
+    there.  With SMB the new sign-in ends the old session first, so it does not
+    happen; only a daemon started again no longer knows the old session.
 
 Also: a server that stops answering in the middle of a send, for longer than
 the sender waits twice, while nothing else asks it, may leave the version of

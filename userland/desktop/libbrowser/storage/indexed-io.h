@@ -97,6 +97,9 @@ struct wb_idb_io_calls {
 	void (*note)(void *context, int what, const struct wb_buffer *site, const struct wb_units *name);	/* one line for the console */
 };
 
+/* What a note of the console says (wb_idb_io_calls.note). */
+#define WB_IDB_NOTE_SET_ASIDE	1	/* a database of a storage key was set aside */
+
 struct wb_idb_io;
 struct wb_idb_batch;
 
@@ -195,6 +198,15 @@ int wb_idb_io_placed(struct wb_idb_io *io, const char *name, int had, uint64_t c
 
 /* The monotonic clock of the layer's source, in ms. */
 uint64_t wb_idb_io_now_ms(const struct wb_idb_io *io);
+
+/* The wall clock of the layer's source, in ms since 1970. */
+uint64_t wb_idb_io_wall_ms(const struct wb_idb_io *io);
+
+/* The hash of the layer's source of a run of bytes. */
+uint64_t wb_idb_io_hash(const struct wb_idb_io *io, const void *bytes, size_t length);
+
+/* Gives the layer's source one line to tell of a database of a storage key. */
+void wb_idb_io_note(const struct wb_idb_io *io, int what, const struct wb_buffer *site, const struct wb_units *name);
 
 /* Fills bytes with random numbers of the layer's source.  Returns 0 or errno. */
 int wb_idb_io_random(struct wb_idb_io *io, void *bytes, size_t length);

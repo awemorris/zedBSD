@@ -70,6 +70,7 @@ struct webgpu_device {
 	struct webgpu_limits limits;
 	struct wb_vector scopes;	/* struct webgpu_error_scope: the innermost last */
 	struct wb_vector forms;		/* struct webgpu_form *: the shapes of its pipelines' descriptors (set-form.c) */
+	struct webgpu_object *resources;	/* its buffers, textures and query sets that are not freed (object.c) */
 	uint8_t lost;
 };
 

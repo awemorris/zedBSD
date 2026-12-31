@@ -129,10 +129,19 @@ struct klog_class_name {
 #define KLOG_CLASSES_GPU (KLOG_CLASS_BIT(KERN_LOG_CLASS_I915) | \
 			  KLOG_CLASS_BIT(KERN_LOG_CLASS_XE) | \
 			  KLOG_CLASS_BIT(KERN_LOG_CLASS_NVRTX) | \
-			  KLOG_CLASS_BIT(KERN_LOG_CLASS_AMDRDNA))
+			  KLOG_CLASS_BIT(KERN_LOG_CLASS_AMDRDNA) | \
+			  KLOG_CLASS_BIT(KERN_LOG_CLASS_VIDEOCORE) | \
+			  KLOG_CLASS_BIT(KERN_LOG_CLASS_POWERVR) | \
+			  KLOG_CLASS_BIT(KERN_LOG_CLASS_MALI) | \
+			  KLOG_CLASS_BIT(KERN_LOG_CLASS_GHCI) | \
+			  KLOG_CLASS_BIT(KERN_LOG_CLASS_VENUS))
 #define KLOG_CLASSES_ALL (KLOG_CLASSES_GPU | KLOG_CLASS_BIT(KERN_LOG_CLASS_BOOT) | \
 			  KLOG_CLASS_BIT(KERN_LOG_CLASS_HAL) | \
-			  KLOG_CLASS_BIT(KERN_LOG_CLASS_UCSI))
+			  KLOG_CLASS_BIT(KERN_LOG_CLASS_UCSI) | \
+			  KLOG_CLASS_BIT(KERN_LOG_CLASS_PLATFORM) | \
+			  KLOG_CLASS_BIT(KERN_LOG_CLASS_STORAGE) | \
+			  KLOG_CLASS_BIT(KERN_LOG_CLASS_USB) | \
+			  KLOG_CLASS_BIT(KERN_LOG_CLASS_NET))
 
 /*
  * The names kmsg.debug= knows.  Adding a class adds a row to
@@ -648,7 +657,9 @@ kern_log_console_report(
 	    "kmsg: %s: console drew %u records, %llu bytes in %llu us; "
 	    "waited %llu us; debug port %llu us; "
 	    "kept off the console %u records, %llu bytes "
-	    "(i915 %u, xe %u, nvrtx %u, amdrdna %u, boot %u, hal %u, ucsi %u); "
+	    "(i915 %u, xe %u, nvrtx %u, amdrdna %u, videocore %u, powervr %u, "
+	    "mali %u, ghci %u, venus %u, boot %u, hal %u, ucsi %u, "
+	    "platform %u, storage %u, usb %u, net %u); "
 	    "%u records not timed\n",
 	    step,
 	    cost.drawn_records,
@@ -662,9 +673,18 @@ kern_log_console_report(
 	    cost.hidden_records[KERN_LOG_CLASS_XE],
 	    cost.hidden_records[KERN_LOG_CLASS_NVRTX],
 	    cost.hidden_records[KERN_LOG_CLASS_AMDRDNA],
+	    cost.hidden_records[KERN_LOG_CLASS_VIDEOCORE],
+	    cost.hidden_records[KERN_LOG_CLASS_POWERVR],
+	    cost.hidden_records[KERN_LOG_CLASS_MALI],
+	    cost.hidden_records[KERN_LOG_CLASS_GHCI],
+	    cost.hidden_records[KERN_LOG_CLASS_VENUS],
 	    cost.hidden_records[KERN_LOG_CLASS_BOOT],
 	    cost.hidden_records[KERN_LOG_CLASS_HAL],
 	    cost.hidden_records[KERN_LOG_CLASS_UCSI],
+	    cost.hidden_records[KERN_LOG_CLASS_PLATFORM],
+	    cost.hidden_records[KERN_LOG_CLASS_STORAGE],
+	    cost.hidden_records[KERN_LOG_CLASS_USB],
+	    cost.hidden_records[KERN_LOG_CLASS_NET],
 	    untimed);
 #else
 	/* The cost without times, which this platform does not count. */
@@ -672,7 +692,9 @@ kern_log_console_report(
 	kern_logf_debug(KERN_LOG_CLASS_BOOT,
 	    "kmsg: %s: console drew %u records, %llu bytes; "
 	    "kept off the console %u records, %llu bytes "
-	    "(i915 %u, xe %u, nvrtx %u, amdrdna %u, boot %u, hal %u, ucsi %u)\n",
+	    "(i915 %u, xe %u, nvrtx %u, amdrdna %u, videocore %u, powervr %u, "
+	    "mali %u, ghci %u, venus %u, boot %u, hal %u, ucsi %u, "
+	    "platform %u, storage %u, usb %u, net %u)\n",
 	    step,
 	    cost.drawn_records,
 	    (unsigned long long)cost.drawn_bytes,
@@ -682,9 +704,18 @@ kern_log_console_report(
 	    cost.hidden_records[KERN_LOG_CLASS_XE],
 	    cost.hidden_records[KERN_LOG_CLASS_NVRTX],
 	    cost.hidden_records[KERN_LOG_CLASS_AMDRDNA],
+	    cost.hidden_records[KERN_LOG_CLASS_VIDEOCORE],
+	    cost.hidden_records[KERN_LOG_CLASS_POWERVR],
+	    cost.hidden_records[KERN_LOG_CLASS_MALI],
+	    cost.hidden_records[KERN_LOG_CLASS_GHCI],
+	    cost.hidden_records[KERN_LOG_CLASS_VENUS],
 	    cost.hidden_records[KERN_LOG_CLASS_BOOT],
 	    cost.hidden_records[KERN_LOG_CLASS_HAL],
-	    cost.hidden_records[KERN_LOG_CLASS_UCSI]);
+	    cost.hidden_records[KERN_LOG_CLASS_UCSI],
+	    cost.hidden_records[KERN_LOG_CLASS_PLATFORM],
+	    cost.hidden_records[KERN_LOG_CLASS_STORAGE],
+	    cost.hidden_records[KERN_LOG_CLASS_USB],
+	    cost.hidden_records[KERN_LOG_CLASS_NET]);
 #endif
 }
 
@@ -708,7 +739,7 @@ kern_log_boot_step(
 	milliseconds = kern_ticks_to_ms(ticks);
 
 	/* One line that a reader of dmesg can find among the others. */
-	kern_logf("boot: at %llu ms: %s\n", (unsigned long long)milliseconds, step);
+	kern_logf_debug(KERN_LOG_CLASS_BOOT, "boot: at %llu ms: %s\n", (unsigned long long)milliseconds, step);
 }
 
 /*

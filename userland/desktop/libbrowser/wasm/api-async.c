@@ -10,20 +10,25 @@
  * instantiateStreaming (wasm/api.h): the forms that answer with a promise.
  * None throws; what is wrong rejects the promise.
  *
- * The bytes a script gives are copied, read and checked while it calls, so a
- * change of its buffer afterwards changes nothing.  The instance is made and
- * its start function runs in a microtask, never on the stack of the script
- * that asked.  The imports of a Module are read while the script calls; those
- * of a module given as bytes are read in the microtask.  What waits for the
- * microtask is kept by a body of its own, which the function the microtask
- * calls holds.
+ * The bytes a script gives are copied while it calls, so a change of its
+ * buffer afterwards changes nothing.  Fewer than WASM_API_LATER_BYTES, and all
+ * of them where the host takes no compiling (realm->compile_wasm_later), are
+ * read and checked then too; the instance is made and its start function runs
+ * in a microtask, never on the stack of the script that asked.  More are read
+ * and checked on a parse thread, and the host ends them in a task of its own
+ * (wasm_api_compiled): the Module, or the instance, is made there, with what
+ * the microtask would do.
+ *
+ * The imports of a Module are read while the script calls; those of a module
+ * given as bytes are read when the instance is made.  What waits is kept by a
+ * body of its own, which the function the microtask calls, or the host, holds.
  *
  * The two streaming forms take a Response or a promise of one, which the
  * host's function reads (the realm's intrinsic VM_INTRINSIC_WASM_SOURCE); they
  * are there only in a realm that has that function.  The policy is asked when
  * they are called.  The function calls back with the bytes once the whole body
  * has come, or with why it did not; the module is compiled then, from those
- * bytes, and for instantiateStreaming instantiated in the same microtask.
+ * bytes, as above, and for instantiateStreaming instantiated with it.
  */
 
 #include "vm/internal.h"
@@ -40,15 +45,15 @@ static const char instantiate_who[] = "WebAssembly.instantiate()";
 static const char compile_streaming_who[] = "WebAssembly.compileStreaming()";
 static const char instantiate_streaming_who[] = "WebAssembly.instantiateStreaming()";
 
-/* What an instantiation that was asked for waits with, until its microtask runs: a shared body. */
+/* What an instantiation or a compiling that was asked for waits with, until its microtask or its task runs. */
 struct async_request {
 	struct vm_native native;
 	vm_value promise;
 	vm_value module;		/* the Module object */
 	vm_value imports;		/* the object a script gave (undefined for none), or the body of the imports already read */
 	int from_bytes;			/* the module was given as bytes */
-	const char *who;		/* what heads the messages of a streaming form (a static string) */
-	int makes_instance;		/* the streaming form is instantiateStreaming */
+	const char *who;		/* what heads the messages of a compiling (a static string) */
+	int makes_instance;		/* what waits answers with an instance, not only with the Module */
 };
 
 static void request_visit(struct vm_visitor *visitor, struct vm_cell *cell);
@@ -56,6 +61,8 @@ static int async_compile(struct vm_realm *realm, vm_value this_value, const vm_v
 static int async_instantiate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int async_start(struct vm_realm *realm, const vm_value *promise, const vm_value *args, unsigned count);
 static int async_module(struct vm_realm *realm, const char *who, vm_value source, vm_value *module);
+static int async_later(struct vm_realm *realm, const char *who, vm_value source, int makes_instance, const vm_value *imports, const vm_value *promise, int *taken);
+static int async_answer(struct vm_realm *realm, struct wasm_compiling *compiling, const char *who, vm_value *module);
 static int async_request_new(struct vm_realm *realm, const vm_value *promise, const vm_value *module, const vm_value *imports, vm_value *body);
 static int async_queue(struct vm_realm *realm, const vm_value *promise, const vm_value *module, const vm_value *imports, int from_bytes);
 static int async_run(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -169,6 +176,7 @@ async_compile(
 	vm_value promise;
 	vm_value module;
 	vm_value source;
+	int taken;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -182,15 +190,19 @@ async_compile(
 	if (status != 0)
 		return status;
 
-	/* The module of the argument's bytes, read and checked now, when the policy lets bytes be compiled. */
+	/* The module of the argument's bytes, when the policy lets bytes be compiled: away from here, or read and checked now. */
+	taken = 0;
 	status = wasm_api_allowed(realm, compile_who);
 	if (status == 0) {
 		source = js_argument(args, count, 0);
-		status = async_module(realm, compile_who, source, &module);
+		status = async_later(realm, compile_who, source, 0, &vm_undefined_slot, &promise, &taken);
 	}
+	if (status == 0 && !taken)
+		status = async_module(realm, compile_who, source, &module);
 
-	/* The Module or what refused it settles the promise. */
-	status = async_settle(realm, &promise, status, &module);
+	/* The Module or what refused it settles the promise, unless the host settles it later. */
+	if (!taken)
+		status = async_settle(realm, &promise, status, &module);
 	if (status != 0)
 		return status;
 
@@ -255,6 +267,7 @@ async_start(
 	int from_bytes;
 	int buffers;
 	int is_object;
+	int taken;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
@@ -286,10 +299,13 @@ async_start(
 	if (count > 1U)
 		object = &args[1];
 
-	/* Bytes are read and checked now, when the policy lets them be compiled, their imports later. */
+	/* Bytes are compiled, when the policy lets them be, away from here or now; their imports are read later. */
 	if (from_bytes) {
 		status = wasm_api_allowed(realm, instantiate_who);
 		if (status != 0)
+			return status;
+		status = async_later(realm, instantiate_who, args[0], 1, object, promise, &taken);
+		if (status != 0 || taken)
 			return status;
 		status = async_module(realm, instantiate_who, args[0], &module);
 		if (status != 0)
@@ -301,7 +317,7 @@ async_start(
 
 	/* A Module's imports are read now; a use of its own while scripts run. */
 	module = args[0];
-	portable_atomic_fetch_add(&shared->uses, 1, PORTABLE_RELAXED);
+	wasm_shared_module_keep(shared);
 	status = wasm_api_read_imports(realm, instantiate_who, shared, object, &imports);
 	wasm_shared_module_release(shared);
 	if (status != 0)
@@ -341,6 +357,175 @@ async_module(
 
 	/* Succeeded: the caller has the Module. */
 	return 0;
+}
+
+/*
+ * Gives the bytes of source to the host to compile away from the realm's
+ * thread, when it takes such and they are WASM_API_LATER_BYTES or more;
+ * *taken tells whether it did, and the promise then waits for
+ * wasm_api_compiled.  imports and promise are slots the collector knows.
+ * Nothing here allocates in the heap or runs a script between the finding of
+ * the bytes and their copy.  A source that is not such bytes is left to the
+ * reading at once, which refuses what is wrong.  Returns 0, VM_THROWN with a
+ * RangeError when too many bytes wait, or an errno value.
+ */
+static int
+async_later(
+	struct vm_realm *realm,
+	const char *who,
+	vm_value source,
+	int makes_instance,
+	const vm_value *imports,
+	const vm_value *promise,
+	int *taken)
+{
+	struct async_request *request;
+	struct wasm_compiling *compiling;
+	unsigned char *bytes;
+	size_t length;
+	vm_value body;
+	size_t mark;
+	int buffers;
+	int error;
+	int status;
+
+	/* A host that takes none, or bytes that are no work for it. */
+	*taken = 0;
+	if (realm->compile_wasm_later == NULL)
+		return 0;
+	buffers = js_typed_bytes(source, &bytes, &length);
+	if (!buffers || length < WASM_API_LATER_BYTES || length > WASM_API_MAX_BYTES)
+		return 0;
+
+	/* The copy of the bytes, unless too many wait already. */
+	error = wasm_compiling_new(bytes, length, &compiling);
+	if (error == E2BIG) {
+		status = wasm_api_throw(realm, VM_ERROR_RANGE, who, "too many modules are being compiled");
+		return status;
+	}
+	if (error != 0)
+		return error;
+
+	/* Keeps the body in a slot until the host holds it. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &body);
+	status = async_request_new(realm, promise, &vm_undefined_slot, imports, &body);
+	if (status != 0) {
+		wasm_compiling_drop(compiling);
+		return vm_pin_return(realm->heap, mark, status);
+	}
+	request = (struct async_request *)(void *)vm_value_as_cell(body);
+	request->from_bytes = 1;
+	request->who = who;
+	request->makes_instance = makes_instance;
+
+	/* The host has both from here. */
+	error = realm->compile_wasm_later(realm, compiling, &body);
+	if (error != 0) {
+		wasm_compiling_drop(compiling);
+		return vm_pin_return(realm->heap, mark, error);
+	}
+	*taken = 1;
+
+	/* Succeeded: the promise waits for the host. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
+ * Makes into module, a pinned slot, the Module of what a done compiling came
+ * to.  who heads the messages.  Returns 0, VM_THROWN with a CompileError or a
+ * RangeError, or an errno value.
+ */
+static int
+async_answer(
+	struct vm_realm *realm,
+	struct wasm_compiling *compiling,
+	const char *who,
+	vm_value *module)
+{
+	struct wasm_shared_module *shared;
+	struct wasm_error error;
+	int status;
+
+	/* The module, with its use, or what was wrong with it. */
+	shared = NULL;
+	status = wasm_compiling_take(compiling, &shared, &error);
+	if (status == EINVAL) {
+		status = wasm_api_compile_error(realm, who, &error);
+		return status;
+	}
+
+	/* The object, which takes the use. */
+	if (status == 0) {
+		status = wasm_api_module_new(realm, shared, realm->intrinsics[VM_INTRINSIC_WASM_MODULE_PROTOTYPE], module);
+		if (status != 0)
+			wasm_shared_module_release(shared);
+	}
+
+	/* No call of a script's waits to be told of a lack of memory: the promise is. */
+	if (status == ENOMEM)
+		status = wasm_api_throw(realm, VM_ERROR_RANGE, who, "Out of memory");
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller has the Module. */
+	return 0;
+}
+
+/*
+ * Ends what a compiling the host took was for, once it is done: makes the
+ * Module, and the instance for instantiate, and settles the promise.  request
+ * is the body the host was given, a slot.  The host drops compiling after.  It
+ * never leaves an exception, which would be told as an uncaught error.
+ */
+int
+wasm_api_compiled(
+	struct vm_realm *realm,
+	struct wasm_compiling *compiling,
+	const vm_value *request)
+{
+	const struct async_request *kept;
+	struct wasm_shared_module *shared;
+	const char *who;
+	vm_value promise;
+	vm_value module;
+	vm_value imports;
+	vm_value answer;
+	size_t mark;
+	int makes_instance;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &promise);
+	vm_pin_local(realm->heap, &module);
+	vm_pin_local(realm->heap, &imports);
+	vm_pin_local(realm->heap, &answer);
+
+	/* What the request kept, read before anything is called. */
+	kept = (const struct async_request *)(const void *)vm_value_as_cell(*request);
+	promise = vm_cell_newest(kept->promise);
+	imports = vm_cell_newest(kept->imports);
+	who = kept->who;
+	makes_instance = kept->makes_instance;
+
+	/* The answer is the Module, or the module and the instance of it. */
+	status = async_answer(realm, compiling, who, &module);
+	if (status == 0 && !makes_instance)
+		answer = module;
+	if (status == 0 && makes_instance) {
+		/* A use of its own while scripts run. */
+		shared = wasm_api_module_of(module);
+		wasm_shared_module_keep(shared);
+		status = async_make(realm, shared, &module, &imports, 1, &answer);
+		wasm_shared_module_release(shared);
+	}
+
+	/* The answer or what stopped it settles the promise. */
+	status = async_settle(realm, &promise, status, &answer);
+
+	/* Reports the settling. */
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /*
@@ -462,7 +647,7 @@ async_run(
 
 	/* The instance, with a use of the module of its own while scripts run. */
 	shared = wasm_api_module_of(module);
-	portable_atomic_fetch_add(&shared->uses, 1, PORTABLE_RELAXED);
+	wasm_shared_module_keep(shared);
 	status = async_make(realm, shared, &module, &imports, request->from_bytes, &answer);
 	wasm_shared_module_release(shared);
 	status = async_settle(realm, &promise, status, &answer);
@@ -806,6 +991,7 @@ stream_done(
 	vm_value source;
 	int makes_instance;
 	int buffers;
+	int taken;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -829,13 +1015,18 @@ stream_done(
 	makes_instance = request->makes_instance;
 
 	/* No bytes are no module; a length is all that is looked at here, the module reading takes the bytes again. */
+	taken = 0;
 	source = js_argument(args, count, 0);
 	buffers = js_typed_bytes(source, &bytes, &length);
 	if (!buffers || length == 0U) {
 		status = wasm_api_throw(realm, VM_ERROR_WASM_COMPILE, "Failed to execute 'compile' on 'WebAssembly'",
 		    "Empty WebAssembly module");
 	} else {
-		status = async_module(realm, who, args[0], &module);
+		status = async_later(realm, who, args[0], makes_instance, &imports, &promise, &taken);
+		if (status == 0 && taken)
+			return 0;
+		if (status == 0)
+			status = async_module(realm, who, args[0], &module);
 	}
 
 	/* The answer is the Module, or the module and the instance of it. */
@@ -844,7 +1035,7 @@ stream_done(
 	if (status == 0 && makes_instance) {
 		/* A use of its own while scripts run. */
 		shared = wasm_api_module_of(module);
-		portable_atomic_fetch_add(&shared->uses, 1, PORTABLE_RELAXED);
+		wasm_shared_module_keep(shared);
 		status = async_make(realm, shared, &module, &imports, 1, &answer);
 		wasm_shared_module_release(shared);
 	}

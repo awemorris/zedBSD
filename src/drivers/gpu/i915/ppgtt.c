@@ -521,9 +521,17 @@ drv_i915_ppgtt_destroy(
 	struct i915_ppgtt *vm)
 {
 	struct i915_ppgtt_page *page;
+	struct i915_ppgtt_range *range;
 	unsigned level;
 
-	/* Releases the tables inserts allocated first; their entries are not walked. */
+	/* Releases the records of the ranges given back. */
+	while (vm->free_ranges != NULL) {
+		range = vm->free_ranges;
+		vm->free_ranges = range->next;
+		kern_free(range);
+	}
+
+	/* Releases the tables inserts allocated; their entries are not walked. */
 	while (vm->pages != NULL) {
 		page = vm->pages;
 		vm->pages = page->next;
@@ -554,9 +562,9 @@ drv_i915_ppgtt_destroy(
  * Reserves an aligned range of a session address space.
  *
  * Every range starts on a 2 MiB boundary so later huge-page use stays
- * possible; ranges are never reused within the space.  Returns 0, EINVAL
- * for an empty request, EIO for a held space, or ENOSPC when the space is
- * exhausted.
+ * possible.  A range given back (drv_i915_ppgtt_va_free()) is handed out
+ * again for a request of its size.  Returns 0, EINVAL for an empty request,
+ * EIO for a held space, or ENOSPC when the space is exhausted.
  */
 int
 drv_i915_ppgtt_va_alloc(
@@ -564,6 +572,8 @@ drv_i915_ppgtt_va_alloc(
 	uint64_t bytes,
 	uint64_t *va)
 {
+	struct i915_ppgtt_range **link;
+	struct i915_ppgtt_range *range;
 	uint64_t rounded;
 	uint64_t limit;
 
@@ -576,8 +586,22 @@ drv_i915_ppgtt_va_alloc(
 	if (vm->held != 0U)
 		return EIO;
 
-	/* Refuses a range that does not fit below the top of the space. */
+	/* Looks for a range of the size among those given back. */
 	rounded = (bytes + I915_PPGTT_VA_ALIGN - 1ULL) & ~(I915_PPGTT_VA_ALIGN - 1ULL);
+	link = &vm->free_ranges;
+	while (*link != NULL && (*link)->bytes != rounded)
+		link = &(*link)->next;
+
+	/* Hands it out again, with the tables it has. */
+	range = *link;
+	if (range != NULL) {
+		*va = range->va;
+		*link = range->next;
+		kern_free(range);
+		return 0;
+	}
+
+	/* Refuses a range that does not fit below the top of the space. */
 	limit = 1ULL << I915_PPGTT_ADDRESS_BITS;
 	if (rounded > limit - vm->next_va)
 		return ENOSPC;
@@ -586,8 +610,35 @@ drv_i915_ppgtt_va_alloc(
 	*va = vm->next_va;
 	vm->next_va += rounded;
 
-	/* Succeeded: the range belongs to the caller for the life of the space. */
+	/* Succeeded: the range belongs to the caller until it gives it back. */
 	return 0;
+}
+
+/*
+ * Gives back a range that drv_i915_ppgtt_va_alloc() reserved for bytes.
+ *
+ * Precondition: drv_i915_ppgtt_clear() returned 0 for what was mapped
+ * there, so no engine reads it by its old translation.  Without memory for
+ * its record the range is not handed out again.
+ */
+void
+drv_i915_ppgtt_va_free(
+	struct i915_ppgtt *vm,
+	uint64_t va,
+	uint64_t bytes)
+{
+	struct i915_ppgtt_range *range;
+
+	/* The record of the range, as large as it was reserved. */
+	range = kern_calloc(1U, sizeof(*range));
+	if (range == NULL)
+		return;
+	range->va = va;
+	range->bytes = (bytes + I915_PPGTT_VA_ALIGN - 1ULL) & ~(I915_PPGTT_VA_ALIGN - 1ULL);
+
+	/* The next request of its size takes it. */
+	range->next = vm->free_ranges;
+	vm->free_ranges = range;
 }
 
 /*

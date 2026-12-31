@@ -1,0 +1,23 @@
+<!DOCTYPE html><meta charset="utf-8"><title>The caret brought into view in vertical text</title>
+<style>@font-face { font-family: W; src: url(web.ttf); } body { margin: 0; font: 20px/24px W; } div { position: absolute; left: 20px; width: 96px; height: 120px; overflow: auto; outline: 0; }</style>
+<div id="a" contenteditable style="writing-mode: vertical-rl; top: 20px">abcde abcde abcde abcde abcde abcde abcde abcde abcde</div>
+<div id="b" contenteditable style="writing-mode: vertical-lr; top: 150px">abcde abcde abcde abcde abcde abcde abcde abcde abcde</div>
+<script>
+// Whether the caret is wholly inside the box that scrolls it.
+function show(id) {
+	var e = document.getElementById(id), box = e.getBoundingClientRect(), r = getSelection().getRangeAt(0).getBoundingClientRect();
+	return r.left >= box.left - 1 && r.right <= box.right + 1;
+}
+addEventListener('keyup', function (e) { if (e.key === 'x') setTimeout(function () { console.log('TT ' + document.activeElement.id + ' inside ' + show(document.activeElement.id)); }, 0); });
+addEventListener('keydown', function (e) {
+	var id = e.key === '1' ? 'a' : e.key === '2' ? 'b' : null, el, t;
+	if (!id) return;
+	e.preventDefault();
+	el = document.getElementById(id);
+	el.focus();
+	t = el.firstChild;
+	el.scrollLeft = 0;
+	getSelection().collapse(t, t.length);
+});
+document.fonts.load('20px W').then(function () { console.log('TT ready'); });
+</script>

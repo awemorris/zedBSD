@@ -42,6 +42,17 @@ raw numbers the first time it is called. `vm/raw.c` runs those units on the same
 frames as JavaScript's. Reading and checking know nothing of the heap, a realm
 or JavaScript.
 
+`compile`, `instantiate` of bytes and the streaming forms read and check a
+module of 16 KiB or more on a parse thread (`base/job.h`), from a copy of the
+bytes taken while the script calls; `wasm/compile-job.c` is the job, and touches
+no heap and no realm. Its end only wakes the page's thread, which settles the
+promises in the order the jobs ended, each with its microtasks, from the loops
+that move the page (`bind/wasm-compile.c`). A realm or a page that goes drops
+its compilings without waiting for them. `new Module`, `validate`, smaller
+modules and a program without threads compile on the page's thread. At most
+256 MiB of copies (64 MiB with 32-bit addresses) wait at once; past that the
+promise is refused with a `RangeError`.
+
 | File | Role |
 | --- | --- |
 | `wasm/reader.c`, `wasm/module.c` | the module format |
@@ -51,6 +62,7 @@ or JavaScript.
 | `vm/raw.c`, `vm/raw.h`, `vm/raw-ops.inc`, `vm/raw-float.h` | code units, frames, the loop and the float operations |
 | `wasm/instance.c`, `wasm/host.c`, `wasm/errors.c` | instances, what the loop asks of them, errors |
 | `wasm/memory.c`, `wasm/table.c`, `wasm/types.c` | memories, tables, globals and the numbers of function types |
+| `wasm/compile-job.c`, `bind/wasm-compile.c` | a module read and checked on a parse thread, and the promises that wait for it |
 
 ## Registers and references
 
@@ -90,9 +102,14 @@ worker and the script tool. It has `CompileError`, `LinkError` and
 `RuntimeError`, and a message begins with the name of the function that was
 called (`WebAssembly.compile(): ...`). `new Module`, `compile` and `instantiate`
 read and copy the bytes while the script calls, so a later change of the
-script's buffer changes nothing. The objects of WebAssembly cannot be copied by the structured clone
-(`postMessage` and the like): they hold what a copy cannot carry and are refused
-with a `DataCloneError`.
+script's buffer changes nothing.
+
+A `Module` goes in a structured clone (`structuredClone`, `postMessage` to a
+Worker, a port or a frame): the receiver's `Module` is of its own realm and
+shares the compiled module, and one read in another origin is not given. The
+session history (`pushState`, `replaceState` and the Navigation API) refuses
+it, and the other objects of WebAssembly cannot be copied, each with a
+`DataCloneError`.
 
 ## Streaming
 
@@ -147,8 +164,9 @@ when they are called and not again when the body has arrived.
 
 ## Limits
 
-- A module from a script is at most 64 MiB (`RangeError` otherwise), because its
-  reading and checking stop the page for that long.
+- A module from a script is at most 64 MiB (`RangeError` otherwise). The reading
+  and checking of `new Module` and `validate` stop the page for as long as they
+  take.
 - A memory holds at most 32768 pages (2 GiB). A machine with 32-bit addresses
   reserves 4096 pages unless the memory starts larger, and cannot grow past what
   it reserved.
@@ -156,6 +174,11 @@ when they are called and not again when the body has arrived.
   100 tables (`wasm/module.h` has the other counts).
 
 ## Where this browser differs from Chromium
+
+- A `Module` posted to a `data:` URL Worker, whose origin is opaque, is not
+  given (the Worker hears `messageerror`); Chromium gives it. A window of
+  another origin hears nothing where Chromium fires `messageerror`, and a
+  `BroadcastChannel` gives the `Module` where Chromium gives `null`.
 
 - When the reading of a streamed body fails (an abort, a network error, a stream
   that errors), the promise rejects with the reason `arrayBuffer()` would give.
@@ -171,6 +194,8 @@ The host tests in `tests/`:
   `browser-wasm-compile-host-test.sh`, `browser-wasm-raw-host-test.sh`,
   `browser-wasm-raw-float-host-test.sh`, `browser-wasm-store-host-test.sh` and
   `browser-wasm-instance-host-test.sh`: each layer alone.
+- `browser-wasm-compile-job-host-test.sh`: the compiling on a parse thread,
+  under ASan and TSan.
 - `browser-wasm-spec-host-test.sh`: the specification's tests (needs
   `WASM_SPEC`).
 - `browser-wasm-api-host-test.sh`: the JavaScript API (`WPT_JSAPI` adds the

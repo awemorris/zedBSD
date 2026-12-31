@@ -39,6 +39,7 @@
 
 #include "hal/riscv64/bootinfo.h"
 #include "hal/riscv64/bsp.h"
+#include "hal/riscv64/cons.h"
 #include "hal/riscv64/fdt.h"
 #include "mp1-common/fdt-walk.h"
 #include "mp1-bootloader/fdt-fill.h"
@@ -1149,5 +1150,12 @@ riscv64_board_handoff(
 	const char *name)
 {
 	(void)name;
+	return NULL;
+}
+
+const struct drv_early_text *
+riscv64_cons_early_text(
+	void)
+{
 	return NULL;
 }

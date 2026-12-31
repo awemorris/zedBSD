@@ -602,7 +602,7 @@ compile_add_references(
 	for (index = 1U; *token != '\0'; index++) {
 		token++;
 		if (*token == 'I' || *token == 'J' || *token == 'G' || *token == 'H' ||
-		    *token == 'F' || *token == 'T' || *token == 'L' || *token == 'D') {
+		    *token == 'F' || *token == 'T' || *token == 'L' || *token == 'D' || *token == 'X') {
 			token++;
 			continue;
 		}

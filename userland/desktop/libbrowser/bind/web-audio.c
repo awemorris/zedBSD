@@ -593,6 +593,35 @@ bind_web_audio_sounding(
 }
 
 /*
+ * Holds the AudioContexts of a page put away for the history (away nonzero),
+ * or lets those that ran go on as the page is shown again.
+ *
+ * Only the lives are held: what the entries say was asked of them stays, so
+ * the scripts see no change of state, and a context's time goes on from
+ * where it stood.  An offline rendering is not heard and goes on.
+ */
+void
+bind_web_audio_put_away(
+	void *host,
+	int away)
+{
+	struct web_audio_rendering *rendering;
+	int error;
+
+	/* Looks at each of the page's that was asked to play; one its scripts suspended stays held. */
+	error = wb_static_mutex_lock(&web_audio_lock);
+	if (error != 0)
+		return;
+	for (rendering = web_audio_renderings; rendering != NULL; rendering = rendering->next) {
+		if (rendering->host != host || rendering->live == NULL)
+			continue;
+		if (rendering->running)
+			webaudio_live_run(rendering->live, away == 0);
+	}
+	wb_static_mutex_unlock(&web_audio_lock);
+}
+
+/*
  * Ends every audio context of a page that goes, without a wait.
  */
 void
@@ -1377,7 +1406,8 @@ web_audio_node_new(
 
 /*
  * Gives a new node of a context's graph its handle, numbered before anything
- * else can read its tag.  The handle holds the node from here.
+ * else can read its tag; a node numbered when it was made keeps its number,
+ * which another thread may be reading.  The handle holds the node from here.
  */
 static int
 web_audio_node_give(
@@ -1391,7 +1421,8 @@ web_audio_node_give(
 	int status;
 
 	/* Its number. */
-	node->tag = portable_atomic_add_fetch(&web_audio_tags, 1, PORTABLE_RELAXED);
+	if (node->tag == 0)
+		node->tag = portable_atomic_add_fetch(&web_audio_tags, 1, PORTABLE_RELAXED);
 
 	/* The handle holds the context once more, and the node. */
 	context = webaudio_context_keep(handle->holds.context);
@@ -4285,6 +4316,7 @@ web_audio_activated(
 {
 	struct bind_window *window;
 	int activated;
+	int touched;
 
 	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
@@ -4294,7 +4326,8 @@ web_audio_activated(
 	wb_once_run(&web_audio_autoplay_once, web_audio_autoplay_read, NULL);
 	window = bind_window_of(realm);
 	activated = web_audio_autoplay;
-	if (window != NULL && window->activated)
+	touched = bind_window_activated(window);
+	if (touched)
 		activated = 1;
 
 	/* Succeeded: the answer. */

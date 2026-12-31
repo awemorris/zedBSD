@@ -75,11 +75,22 @@
 /* The message of the SecurityError for touching a window of another origin. */
 #define REMOTE_BLOCKED		"Blocked a frame from accessing a cross-origin frame."
 
+/* What the sender's console says of a message a window of another view had no room for. */
+#define REMOTE_DROPPED		"A message to another window was dropped: too many are waiting there."
+
+/* What the console says of a window a script asks to close but may not. */
+#define REMOTE_UNCLOSABLE	"Scripts may close only the windows that were opened by them."
+
 static int remote_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_target_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_info(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int remote_opener(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int remote_opener_call(struct bind_window *window, struct bind_window *sender, int op, uint64_t number, struct wb_buffer *text, uint64_t *answer);
+static int remote_opener_flag(struct bind_window *window, struct bind_window *sender, int op, uint64_t number, int absent, vm_value *result);
+static int remote_opener_act(struct vm_realm *realm, struct bind_window *window, struct bind_window *sender, int op, uint64_t number);
+static int remote_opener_url(struct vm_realm *realm, struct bind_window *window, struct bind_window *sender, uint64_t number, vm_value part_value, vm_value *result);
 static int remote_frame_at(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_self(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_parent(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -94,7 +105,8 @@ static int remote_write(struct vm_realm *caller, struct bind_window *window, con
 static int remote_make(struct bind_window *window, int kind, uint64_t frame, vm_value owner, vm_value *result);
 static void remote_blocks_release(struct wb_vector *blocks);
 static int remote_tape_array(struct vm_realm *realm, const struct bind_tape *tape, struct bind_tape *taken, vm_value *array);
-static int remote_tape_picture(struct vm_realm *realm, vm_value value, struct bind_tape_item *item);
+static int remote_tape_held(struct vm_realm *realm, vm_value value, struct bind_tape_item *item);
+static void remote_item_release(struct bind_tape_item *item);
 static int remote_tape_object(struct vm_realm *realm, const struct bind_tape_item *item, vm_value *value);
 static int remote_origin(struct bind_window *window, struct wb_buffer *origin);
 static int remote_utf8(struct vm_realm *realm, vm_value value, struct wb_buffer *out);
@@ -160,7 +172,11 @@ static const char remote_source_head[] =
 	"  'use strict';\n"
 	"  var blocked = native.blocked, push = B.ArrayPush, indexOf = B.ArrayIndexOf;\n"
 	"  function fail(what) { return new B.DOMException(what + ' could not be cloned.', 'DataCloneError'); }\n"
-	"  var CHILD = 0, PARENT = 1, TOP = 2, WINDOW = 3, known = {__proto__: null};\n"
+	"  var CHILD = 0, PARENT = 1, TOP = 2, WINDOW = 3, OPENER = 5, known = {__proto__: null};\n"
+	"  // The windows of other views, whose numbers count apart from those of frames.\n"
+	"  var openers = {__proto__: null};\n"
+	"  // The names of a location that read one part of the address, by their BIND_LOCATION_ numbers.\n"
+	"  var PLACES = {__proto__: null, href: 0, origin: 1, protocol: 2, host: 3, hostname: 4, port: 5, pathname: 6, search: 7, hash: 8};\n"
 	"  var brand = native.brand, NONE = 0, ARRAY = 1, DATE = 2, REGEXP = 3, BOOLEAN = 4, NUMBER = 5,\n"
 	"    STRING = 6, BIGINT = 7, ERROR = 8, BUFFER = 9, TYPED = 10, DATA_VIEW = 11, MAP = 12, SET = 13, PLATFORM = 14, WEBASSEMBLY = 24;\n"
 	"  var KEPT = {__proto__: null, ImageBitmap: true, OffscreenCanvas: true, CryptoKey: true,\n"
@@ -177,7 +193,8 @@ static const char remote_source_head[] =
 	"    if (kind === 5) throw new B.DOMException(pre + 'ImageBitmap at index ' + i + ' is not origin-clean and cannot be transferred.', 'DataCloneError');\n"
 	"  }\n"
 	"  // keep: the message may also go as it is, between windows of one heap; null says that it does, and nothing was taken.\n"
-	"  function write(value, transfer, source, what, keep) {\n"
+	"  // apart: the message goes to the window of another view, which takes no message port.\n"
+	"  function write(value, transfer, source, what, keep, apart) {\n"
 	"    if (keep) held.length = 0;\n"
 	"    var tape = [], seen = new B.Map(), next = 0, list = [], ports = [], kept = false, moving = false, placed = [], i, t, kind, name;\n"
 	"    var pre = \"Failed to execute 'postMessage' on '\" + (what || 'Window') + \"': \";\n"
@@ -194,6 +211,7 @@ static const char remote_source_head[] =
 	"      t = list[i];\n"
 	"      kind = native.portKind(t);\n"
 	"      if (kind !== 0) {\n"
+	"        if (apart) throw new B.DOMException(pre + 'Message port at index ' + i + ' cannot be sent to this window.', 'DataCloneError');\n"
 	"        if (t === source) throw new B.DOMException(pre + 'Port at index ' + i + ' contains the source port.', 'DataCloneError');\n"
 	"        if (indexOf(list, t) !== i) throw new B.DOMException(pre + 'Message port at index ' + i + ' is a duplicate of an earlier port.', 'DataCloneError');\n"
 	"        if (kind === 2) throw new B.DOMException(pre + 'Port at index ' + i + ' is already neutered.', 'DataCloneError');\n"
@@ -202,7 +220,10 @@ static const char remote_source_head[] =
 	"      }\n"
 	"      name = native.platform(t);\n"
 	"      if (name === 'ImageBitmap') moving = true;\n"
-	"      if (name === 'OffscreenCanvas' && native.canvasPlaced(t) !== 0) { moving = true; push(placed, t); }\n"
+	"      if (name === 'OffscreenCanvas' && native.canvasPlaced(t) !== 0) {\n"
+	"        if (apart) throw new B.DOMException(pre + 'Value at index ' + i + ' cannot be sent to this window.', 'DataCloneError');\n"
+	"        moving = true; push(placed, t);\n"
+	"      }\n"
 	"      if (keep && KEPT[name] && name !== 'ImageBitmap' && indexOf(placed, t) < 0) {\n"
 	"        if (indexOf(list, t) !== i) throw new B.DOMException(pre + 'Value at index ' + i + ' is a duplicate of an earlier value.', 'DataCloneError');\n"
 	"        kept = true;\n"
@@ -368,8 +389,13 @@ static const char remote_source_head[] =
 	"        }\n"
 	"        throw fail(name ? name + ' object' : '#<Object>');\n"
 	"      }\n"
-	"      // An object of WebAssembly's holds what a copy cannot carry, and is refused rather than copied empty.\n"
-	"      if (is === WEBASSEMBLY) throw fail('#<' + native.platform(x) + '>');\n"
+	"      // A WebAssembly.Module goes as it is, and its module is shared; any other object of WebAssembly's holds what a\n"
+	"      // copy cannot carry, and is refused rather than copied empty.\n"
+	"      if (is === WEBASSEMBLY) {\n"
+	"        name = native.platform(x);\n"
+	"        if (name !== 'Module') throw fail('#<' + name + '>');\n"
+	"        B.mapSet(seen, x, next++); push(tape, 'K', x); return;\n"
+	"      }\n"
 	"      if (is !== NONE) throw fail('#<Object>');\n"
 	"      B.mapSet(seen, x, next++);\n"
 	"      keys = B.ObjectKeys(x);\n"
@@ -456,7 +482,7 @@ static const char remote_source_tail[] =
 	"        if (n < B.taLength(u)) throw fail('A message');\n"
 	"        b = new B.ArrayBuffer(B.taLength(u), { __proto__: null, maxByteLength: n }); B.taSet(new B.Uint8Array(b), u);\n"
 	"        push(refs, b); return b;\n"
-	"      // A picture the tape's array already holds as this heap's object.\n"
+	"      // A picture or a module the tape's array already holds as this heap's object.\n"
 	"      case 'K':\n"
 	"        r = tape[at++]; if (typeof r !== 'object' || r === null) throw fail('A message');\n"
 	"        push(refs, r); return r;\n"
@@ -545,10 +571,21 @@ static const char remote_source_tail[] =
 	"  function index(k) { var n; if (typeof k !== 'string') return -1; n = +k >>> 0; return '' + n === k ? n : -1; }\n"
 	"  // The proxy of the window of another agent a number names: made once, from the proxy its relation goes through.\n"
 	"  function windowOf(n, from) { var p = known[n]; if (p === undefined) { p = make(WINDOW, n, from); known[n] = p; } return p; }\n"
-	"  function lookup(n, via) { return windowOf(n, via === TOP ? g.top : native.parent()); }\n"
+	"  function lookup(n, via) {\n"
+	"    var p;\n"
+	"    if (via === OPENER) {\n"
+	"      p = openers[n];\n"
+	"      if (p === undefined) { p = make(OPENER, n, null); openers[n] = p; }\n"
+	"      return p;\n"
+	"    }\n"
+	"    return windowOf(n, via === TOP ? g.top : native.parent());\n"
+	"  }\n"
 	"  function make(kind, frame, owner) {\n"
 	"    var proxy, location, post, replace, noop;\n"
-	"    function closed() { return native.info(kind, frame, 0) !== 0; }\n"
+	"    function closed() {\n"
+	"      if (kind === OPENER) return native.opener(0, frame);\n"
+	"      return native.info(kind, frame, 0) !== 0;\n"
+	"    }\n"
 	"    function nth(i) {\n"
 	"      var r;\n"
 	"      if (kind !== PARENT && kind !== TOP) return undefined;\n"
@@ -560,6 +597,13 @@ static const char remote_source_tail[] =
 	"    }\n"
 	"    function go(url, replacing, what) {\n"
 	"      if (kind === WINDOW) throw blocked();\n"
+	"      // The window of another view: the registry judges who may move it.\n"
+	"      if (kind === OPENER) {\n"
+	"        var there = B.String(url);\n"
+	"        if (native.navigate(kind, frame, there, replacing) === false)\n"
+	"          throw new B.DOMException(what + \": The current window does not have permission to navigate the target frame to '\" + there + \"'.\", 'SecurityError');\n"
+	"        return;\n"
+	"      }\n"
 	"      // One string, read once: the refusal judges the place the navigation goes to.\n"
 	"      var place = B.String(url), refusal = native.navigationRefusal(kind, place);\n"
 	"      if (refusal) {\n"
@@ -570,6 +614,7 @@ static const char remote_source_tail[] =
 	"      native.navigate(kind, frame, place, replacing);\n"
 	"    }\n"
 	"    function relative(k) {\n"
+	"      if (kind === OPENER) return proxy;\n"
 	"      if (kind === CHILD) return k === 'top' ? owner.top : owner;\n"
 	"      if (kind === WINDOW) return k === 'top' ? g.top : owner;\n"
 	"      return g.top;\n"
@@ -590,11 +635,33 @@ static const char remote_source_tail[] =
 	"    replace = native.navigationEntry(function (url) { go(url, true, \"Failed to execute 'replace' on 'Location'\"); });\n"
 	"    B.ObjectDefineProperty(replace, 'name', { __proto__: null, value: 'replace', configurable: true });\n"
 	"    noop = { focus() {} }.focus;\n"
+	"    // The other names of the location of a window of another view, made the first time one is read.\n"
+	"    var members, close;\n"
+	"    if (kind === OPENER) close = { close() { native.opener(4, frame); } }.close;\n"
+	"    function placeOf(k) {\n"
+	"      var assign, reload;\n"
+	"      if (typeof k !== 'string') throw blocked();\n"
+	"      if (B.hasOwn(PLACES, k)) return native.opener(5, frame, PLACES[k]);\n"
+	"      if (k !== 'toString' && k !== 'valueOf' && k !== 'assign' && k !== 'reload') throw blocked();\n"
+	"      // A window of another origin is told nothing here either.\n"
+	"      native.opener(5, frame, 0);\n"
+	"      if (members === undefined) {\n"
+	"        assign = native.navigationEntry(function (url) { go(url, false, \"Failed to execute 'assign' on 'Location'\"); });\n"
+	"        reload = native.navigationEntry(function () { go(native.opener(5, frame, 0), 2, \"Failed to execute 'reload' on 'Location'\"); });\n"
+	"        B.ObjectDefineProperty(assign, 'name', { __proto__: null, value: 'assign', configurable: true });\n"
+	"        B.ObjectDefineProperty(reload, 'name', { __proto__: null, value: 'reload', configurable: true });\n"
+	"        members = { __proto__: null,\n"
+	"          toString: { toString() { return native.opener(5, frame, 0); } }.toString,\n"
+	"          valueOf: { valueOf() { return location; } }.valueOf, assign: assign, reload: reload };\n"
+	"      }\n"
+	"      return members[k];\n"
+	"    }\n"
 	"    location = new B.Proxy(B.ObjectCreate(null), {\n"
 	"      get: function (t, k) {\n"
 	"        if (k === 'replace') return replace;\n"
 	"        if (k === 'then' || k === B.symbolToPrimitive) return undefined;\n"
 	"        if (k === B.symbolToStringTag) return 'Location';\n"
+	"        if (kind === OPENER) return placeOf(k);\n"
 	"        throw blocked();\n"
 	"      },\n"
 	"      set: native.navigationEntry(function (t, k, v) { if (k === 'href') { go(v, false, \"Failed to set the 'href' property on 'Location'\"); return true; } throw blocked(); }),\n"
@@ -614,10 +681,11 @@ static const char remote_source_tail[] =
 	"        if (k === 'window' || k === 'self' || k === 'frames') return proxy;\n"
 	"        if (k === 'postMessage') return post;\n"
 	"        if (k === 'closed') return closed();\n"
-	"        if (k === 'length') return native.info(kind, frame, 1);\n"
+	"        if (k === 'length') return kind === OPENER ? 0 : native.info(kind, frame, 1);\n"
 	"        if (k === 'location') return location;\n"
 	"        if (k === 'parent' || k === 'top') return relative(k);\n"
-	"        if (k === 'opener') return null;\n"
+	"        if (k === 'opener') return kind === OPENER && native.opener(1, frame) ? g.top : null;\n"
+	"        if (k === 'close' && kind === OPENER) return close;\n"
 	"        if (k === 'focus' || k === 'blur' || k === 'close') return noop;\n"
 	"        if (k === 'then' || k === B.symbolToPrimitive) return undefined;\n"
 	"        if (k === B.symbolToStringTag) return 'Window';\n"
@@ -625,7 +693,11 @@ static const char remote_source_tail[] =
 	"        if (i >= 0) { r = nth(i); if (r !== undefined) return r; }\n"
 	"        throw blocked();\n"
 	"      },\n"
-	"      set: native.navigationEntry(function (t, k, v) { if (k === 'location') { go(v, false, \"Failed to set the 'location' property on 'Window'\"); return true; } throw blocked(); }),\n"
+	"      set: native.navigationEntry(function (t, k, v) {\n"
+	"        if (k === 'location') { go(v, false, \"Failed to set the 'location' property on 'Window'\"); return true; }\n"
+	"        if (kind === OPENER && k === 'opener' && v === null) { native.opener(3, frame); return true; }\n"
+	"        throw blocked();\n"
+	"      }),\n"
 	"      has: function (t, k) { return k === 'postMessage' || k === 'closed' || k === 'length' || k === 'location' || k === 'window' ||\n"
 	"        k === 'self' || k === 'frames' || k === 'parent' || k === 'top' || k === 'opener' || k === 'focus' || k === 'blur' || k === 'close' ||\n"
 	"        (index(k) >= 0 && (kind === PARENT || kind === TOP) && index(k) < native.info(kind, frame, 1)); },\n"
@@ -652,7 +724,7 @@ bind_tape_init(
 	wb_vector_init(&tape->items, sizeof(struct bind_tape_item));
 }
 
-/* Lets go of a tape's items and their strings, pictures and bytes. */
+/* Lets go of a tape's items and their strings, pictures, modules and bytes. */
 void
 bind_tape_release(
 	struct bind_tape *tape)
@@ -660,17 +732,32 @@ bind_tape_release(
 	struct bind_tape_item *item;
 	size_t index;
 
-	/* Each string, block and picture, then the list. */
+	/* Each string, block, picture and module, then the list. */
 	for (index = 0; index < tape->items.count; index++) {
 		item = wb_vector_at(&tape->items, index);
-		free(item->units);
 		free(item->bytes);
-		if (item->bitmap != NULL) {
-			img_bitmap_release(item->bitmap);
-			free(item->bitmap);
-		}
+		remote_item_release(item);
 	}
 	wb_vector_release(&tape->items);
+}
+
+/* Tells whether a tape may be stored: 0 for one that holds a WebAssembly.Module. */
+int
+bind_tape_stored(
+	const struct bind_tape *tape)
+{
+	const struct bind_tape_item *item;
+	size_t index;
+
+	/* A module's item anywhere keeps the tape out of storage. */
+	for (index = 0; index < tape->items.count; index++) {
+		item = wb_vector_at(&tape->items, index);
+		if (item->type == BIND_TAPE_MODULE)
+			return 0;
+	}
+
+	/* Succeeded: it holds only what storage may. */
+	return 1;
 }
 
 /* Lists the ids of the message ports a tape's head carries (up to max); reports how many it counts. */
@@ -1012,6 +1099,33 @@ bind_remote_lookup(
 }
 
 /*
+ * Gives the object by which a top-level window sees the top-level window of
+ * another view a number of the registry names: the same one each time, made by
+ * the window's prelude (null for the number 0).  Reports 0, or a fatal error.
+ */
+int
+bind_opener_proxy(
+	struct bind_window *window,
+	uint64_t number,
+	vm_value *value)
+{
+	int status;
+
+	/* No window has the number 0. */
+	*value = VM_VALUE_NULL;
+	if (number == 0U)
+		return 0;
+
+	/* The prelude keeps the one it made of each number. */
+	status = bind_remote_lookup(window, number, BIND_REMOTE_OPENER, value);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the window as this one sees it. */
+	return 0;
+}
+
+/*
  * Delivers a message from a window of another agent to a window (a task
  * of the window's thread): unless the window's origin is not the one the
  * message may go to, its value is read from the tape into the window's
@@ -1019,7 +1133,7 @@ bind_remote_lookup(
  * the source and the message ports it carries is dispatched at the window.  The source is the proxy of
  * the sender as the window sees it (struct bind_remote_source): its parent's
  * or its top's, the frame an iframe element of its agent shows, a window of
- * another agent its number names, or null.  Reports 0 (a message that may not go there, or whose
+ * another agent its number names, a window of another view, or null.  Reports 0 (a message that may not go there, or whose
  * value could not be read, is dropped), or a fatal error.
  */
 int
@@ -1109,6 +1223,10 @@ bind_remote_deliver(
 		break;
 	case BIND_REMOTE_NOBODY:
 		status = 0;
+		break;
+	case BIND_REMOTE_OPENER:
+		/* The sender's proxy whether or not it is still there, so that an answer sent before it closed names it. */
+		status = bind_opener_proxy(window, from->number, &source);
 		break;
 	default:
 		status = bind_remote_relative(window, from->kind, &source);
@@ -1608,6 +1726,41 @@ bind_clone_brand(
 	return 0;
 }
 
+/* copyModule(value): a new Module object sharing a Module's module, or null for any other value. */
+int
+bind_clone_module(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+#if VM_HEAP_NEW
+	struct wasm_shared_module *shared;
+#endif
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The module of the value, when it is a Module; the older heap has none. */
+	*result = VM_VALUE_NULL;
+	status = 0;
+#if VM_HEAP_NEW
+	shared = wasm_api_module_of(js_argument(args, count, 0));
+
+	/* The copy, of this realm's class; the value holds the module meanwhile. */
+	if (shared != NULL)
+		status = wasm_api_module_copy(realm, shared, result);
+#else
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+#endif
+
+	/* Succeeded, or the error of the making. */
+	return status;
+}
+
 /*
  * platform(value): reports the WebIDL interface name of a platform object from
  * its internal native state or brand atom without reading page-writable
@@ -1887,6 +2040,7 @@ bind_remote_ready(
 		{ "navigationEntry", 1, bind_navigation_entry },
 		{ "navigationRefusal", 2, bind_navigation_refusal },
 		{ "info", 3, remote_info },
+		{ "opener", 3, remote_opener },
 		{ "frameAt", 3, remote_frame_at },
 		{ "self", 1, remote_self },
 		{ "parent", 0, remote_parent },
@@ -2034,7 +2188,8 @@ remote_set(
 /*
  * post(kind, frame, message, transfer, targetOrigin): a message given to the embedder.  The sender is the window whose
  * script posts (HTML's incumbent), which may be another window than the proxy's of the same agent: the message is
- * written by its prelude, in its realm, and its origin is the message's.
+ * written by its prelude, in its realm, and its origin is the message's.  A message to the window of another view
+ * carries no port, and one the embedder has no room for (ENOBUFS) is dropped with a line in the sender's console.
  */
 static int
 remote_post(
@@ -2047,7 +2202,9 @@ remote_post(
 	struct bind_window *window;
 	struct bind_window *sender;
 	struct bind_tape tape;
-	vm_value pass[2];
+	vm_value pass[6];
+	unsigned passed;
+	unsigned slot;
 	struct wb_buffer target;
 	struct wb_buffer origin;
 	double kind;
@@ -2069,15 +2226,23 @@ remote_post(
 		return status;
 
 	/* Keeps in slots what is read after a call that may collect. */
-	pass[0] = VM_VALUE_UNDEFINED;
-	pass[1] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(realm->heap, pass, 2U);
+	for (slot = 0; slot < 6U; slot++)
+		pass[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, pass, 6U);
 
 	/* The message and its transfer list written by the sender's prelude (its transfer list let go even when nothing is sent). */
 	pass[0] = js_argument(args, count, 2);
 	pass[1] = js_argument(args, count, 3);
+	passed = 2;
+
+	/* For the window of another view the writer is told to carry no port (its sixth argument). */
+	if ((int)kind == BIND_REMOTE_OPENER) {
+		pass[5] = VM_VALUE_TRUE;
+		passed = 6;
+	}
+
 	bind_tape_init(&tape);
-	status = bind_remote_write(realm, sender, pass, 2, &tape);
+	status = bind_remote_write(realm, sender, pass, passed, &tape);
 	if (status != 0)
 		return status;
 	if (window->host.remote == NULL || window->detached) {
@@ -2101,6 +2266,12 @@ remote_post(
 	}
 	wb_buffer_release(&target);
 	wb_buffer_release(&origin);
+
+	/* A window of another view with no room for it drops this one message, which its sender's console says. */
+	if (status == ENOBUFS && (int)kind == BIND_REMOTE_OPENER) {
+		bind_console(sender, BIND_CONSOLE_ERROR, REMOTE_DROPPED);
+		status = 0;
+	}
 
 	/* A window gone takes no message: nothing happens. */
 	if (status == ENOENT)
@@ -2148,7 +2319,8 @@ remote_target_origin(
 /*
  * navigate(kind, frame, url, replace): the window pointed at a URL, resolved against the caller's document.  The caller is
  * the window whose script navigates (HTML's incumbent), which may be another window than the proxy's of the same origin:
- * its document's base URL is the base, and its origin is the navigation's initiator's.
+ * its document's base URL is the base, and its origin is the navigation's initiator's.  replace is a boolean, or 2 to
+ * ask for the same address again (a reload).  Gives false when the caller may not move that window.
  */
 static int
 remote_navigate(
@@ -2167,6 +2339,7 @@ remote_navigate(
 	struct net_url url;
 	double kind;
 	double frame;
+	double how;
 	int replace;
 	int status;
 
@@ -2181,9 +2354,15 @@ remote_navigate(
 	status = vm_to_number(realm, js_argument(args, count, 0), &kind);
 	if (status == 0)
 		status = vm_to_number(realm, js_argument(args, count, 1), &frame);
+	if (status == 0)
+		status = vm_to_number(realm, js_argument(args, count, 3), &how);
 	if (status != 0)
 		return status;
+
+	/* Replacing the entry, or asking for it again. */
 	replace = js_argument(args, count, 3) == VM_VALUE_TRUE;
+	if (how == (double)BIND_NAVIGATION_REVALIDATE)
+		replace = BIND_NAVIGATION_REVALIDATE;
 
 	/* The URL against the caller's document's base URL (its first HTML <base href>, or its URL). */
 	wb_buffer_init(&text);
@@ -2213,6 +2392,18 @@ remote_navigate(
 		status = window->host.remote->navigate(window->host.remote_context, caller, (int)kind, (uint64_t)frame, wb_buffer_string(&href), replace);
 	if (status == ENOENT)
 		status = 0;
+
+	/* A window the caller may not move, which the script throws for. */
+	if (status == EACCES) {
+		*result = VM_VALUE_FALSE;
+		status = 0;
+	}
+
+	/* A window of another view with no room for the navigation, which the sender's console says. */
+	if (status == ENOBUFS && (int)kind == BIND_REMOTE_OPENER) {
+		bind_console(caller, BIND_CONSOLE_ERROR, REMOTE_DROPPED);
+		status = 0;
+	}
 
 done:
 	net_url_release(&url);
@@ -2254,6 +2445,212 @@ remote_info(
 		return 0;
 	*result = vm_value_int32(window->host.remote->info(window->host.remote_context, (int)kind, (uint64_t)frame, (int)what));
 	return 0;
+}
+
+/*
+ * opener(op, number, part): what the window asks of the top-level window of another view a number names (op, a
+ * BIND_OPENER_).  CLOSED and MINE give a boolean; DISOWN throws a SecurityError when the tie cannot be ended;
+ * CLOSE tells a refusal to the console; URL gives one part (a BIND_LOCATION_) of the address of that window's
+ * document, the empty string for a window gone, and a SecurityError for one of another origin.
+ */
+static int
+remote_opener(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_window *sender;
+	double op;
+	double number;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The window the script asks through (HTML's incumbent), else the proxy's own. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	sender = bind_window_incumbent(realm);
+	if (sender->detached || sender->document == NULL)
+		sender = window;
+	status = vm_to_number(realm, js_argument(args, count, 0), &op);
+	if (status == 0)
+		status = vm_to_number(realm, js_argument(args, count, 1), &number);
+	if (status != 0)
+		return status;
+
+	/* The answer's kind follows what is asked. */
+	switch ((int)op) {
+	case BIND_OPENER_CLOSED:
+		status = remote_opener_flag(window, sender, (int)op, (uint64_t)number, 1, result);
+		return status;
+	case BIND_OPENER_MINE:
+		status = remote_opener_flag(window, sender, (int)op, (uint64_t)number, 0, result);
+		return status;
+	case BIND_OPENER_DISOWN:
+	case BIND_OPENER_CLOSE:
+		status = remote_opener_act(realm, window, sender, (int)op, (uint64_t)number);
+		return status;
+	case BIND_OPENER_URL:
+		status = remote_opener_url(realm, window, sender, (uint64_t)number, js_argument(args, count, 2), result);
+		return status;
+	default:
+		break;
+	}
+
+	/* Succeeded: nothing to tell. */
+	return 0;
+}
+
+/* Asks the embedder op of the window a number names; ENOENT when the window reaches none. */
+static int
+remote_opener_call(
+	struct bind_window *window,
+	struct bind_window *sender,
+	int op,
+	uint64_t number,
+	struct wb_buffer *text,
+	uint64_t *answer)
+{
+	int status;
+
+	/* A window that reaches no other view has no such window. */
+	if (window->host.remote == NULL || window->host.remote->opener == NULL || window->detached)
+		return ENOENT;
+
+	/* The embedder's answer. */
+	status = window->host.remote->opener(window->host.remote_context, sender, op, number, text, answer);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: asked. */
+	return 0;
+}
+
+/* Gives a yes-or-no question's answer; absent is what a window there is none of is answered with. */
+static int
+remote_opener_flag(
+	struct bind_window *window,
+	struct bind_window *sender,
+	int op,
+	uint64_t number,
+	int absent,
+	vm_value *result)
+{
+	uint64_t answer;
+	int status;
+
+	/* The answer, or what none is taken for. */
+	answer = 0U;
+	status = remote_opener_call(window, sender, op, number, NULL, &answer);
+	if (status == ENOENT) {
+		answer = (uint64_t)absent;
+		status = 0;
+	}
+	if (status != 0)
+		return status;
+	*result = VM_VALUE_FALSE;
+	if (answer != 0U)
+		*result = VM_VALUE_TRUE;
+
+	/* Succeeded: answered. */
+	return 0;
+}
+
+/* Ends an opener tie, or asks that a window close, telling the script or the console what was refused. */
+static int
+remote_opener_act(
+	struct vm_realm *realm,
+	struct bind_window *window,
+	struct bind_window *sender,
+	int op,
+	uint64_t number)
+{
+	uint64_t answer;
+	int status;
+
+	/* A window there is none of has nothing to end. */
+	answer = 0U;
+	status = remote_opener_call(window, sender, op, number, NULL, &answer);
+	if (status == ENOENT)
+		return 0;
+
+	/* A tie that stays throws; a window that stays is told to the console. */
+	if (status == EACCES && op == BIND_OPENER_DISOWN) {
+		status = bind_throw_dom(realm, "SecurityError", REMOTE_BLOCKED);
+		return status;
+	}
+	if (status == EACCES) {
+		bind_console(sender, BIND_CONSOLE_WARN, REMOTE_UNCLOSABLE);
+		return 0;
+	}
+	if (status != 0)
+		return status;
+
+	/* Succeeded: done. */
+	return 0;
+}
+
+/* Gives one part of the address of the document of the window a number names, of the asking script's origin. */
+static int
+remote_opener_url(
+	struct vm_realm *realm,
+	struct bind_window *window,
+	struct bind_window *sender,
+	uint64_t number,
+	vm_value part_value,
+	vm_value *result)
+{
+	struct wb_buffer address;
+	struct wb_buffer part_text;
+	struct vm_string *made;
+	uint64_t answer;
+	double part;
+	int status;
+
+	/* Only a part there is. */
+	status = vm_to_number(realm, part_value, &part);
+	if (status != 0)
+		return status;
+	if (!(part >= (double)BIND_LOCATION_HREF && part <= (double)BIND_LOCATION_HASH)) {
+		status = bind_throw_dom(realm, "SecurityError", REMOTE_BLOCKED);
+		return status;
+	}
+
+	/* The whole address, read once; a window gone has none, one of another origin none to read. */
+	wb_buffer_init(&address);
+	wb_buffer_init(&part_text);
+	answer = 0U;
+	status = remote_opener_call(window, sender, BIND_OPENER_URL, number, &address, &answer);
+	if (status == EACCES) {
+		status = bind_throw_dom(realm, "SecurityError", REMOTE_BLOCKED);
+		goto done;
+	}
+	if (status == ENOENT) {
+		status = 0;
+		wb_buffer_clear(&address);
+	}
+	if (status != 0)
+		goto done;
+
+	/* The part asked for, cut from it. */
+	if (address.length != 0U)
+		status = bind_location_text(wb_buffer_string(&address), (int)part, &part_text);
+	if (status != 0)
+		goto done;
+	made = vm_string_from_utf8(realm->heap, wb_buffer_string(&part_text), part_text.length);
+	if (made == NULL) {
+		status = ENOMEM;
+		goto done;
+	}
+	*result = vm_value_cell(made);
+
+done:
+	wb_buffer_release(&part_text);
+	wb_buffer_release(&address);
+	return status;
 }
 
 /*
@@ -2663,17 +3060,16 @@ bind_remote_tape_write(
 			for (at = 0; at < item.length; at++)
 				item.units[at] = vm_string_at(string, at);
 		} else {
-			status = remote_tape_picture(realm, value, &item);
+			status = remote_tape_held(realm, value, &item);
 			if (status != 0)
 				return vm_pin_return(realm->heap, mark, status);
 		}
 		status = wb_vector_push(&tape->items, &item);
 		if (status != 0) {
-			free(item.units);
-			if (item.bitmap != NULL) {
-				img_bitmap_release(item.bitmap);
-				free(item.bitmap);
-			}
+			/* A block's bytes stay the list's; the rest of the item goes here. */
+			if (block == NULL)
+				free(item.bytes);
+			remote_item_release(&item);
 			return vm_pin_return(realm->heap, mark, status);
 		}
 
@@ -2958,6 +3354,7 @@ remote_tape_array(
 			break;
 		case BIND_TAPE_BITMAP:
 		case BIND_TAPE_OFFSCREEN:
+		case BIND_TAPE_MODULE:
 			status = remote_tape_object(realm, item, &value);
 			if (status != 0)
 				return vm_pin_return(realm->heap, mark, status);
@@ -2976,19 +3373,38 @@ remote_tape_array(
 }
 
 /*
- * Makes a tape's item of the picture the writer put in its array: an
- * ImageBitmap's picture, held once more, or an OffscreenCanvas's size.
- * Returns 0, EINVAL for any other value, or ENOMEM.
+ * Makes a tape's item of the object the writer put in its array: an
+ * ImageBitmap's picture or a WebAssembly.Module's module, held once more, or
+ * an OffscreenCanvas's size.  Returns 0, EINVAL for any other value, or
+ * ENOMEM.
  */
 static int
-remote_tape_picture(
+remote_tape_held(
 	struct vm_realm *realm,
 	vm_value value,
 	struct bind_tape_item *item)
 {
 	struct bind_image_bitmap *image;
 	struct canvas_offscreen *offscreen;
+#if VM_HEAP_NEW
+	struct wasm_shared_module *shared;
+#endif
 	int status;
+
+#if VM_HEAP_NEW
+	/* A WebAssembly.Module: its module, in the item's own hold, and the origin of the window it is written in. */
+	shared = wasm_api_module_of(value);
+	if (shared != NULL) {
+		item->type = BIND_TAPE_MODULE;
+		item->origin = malloc(sizeof(*item->origin));
+		if (item->origin == NULL)
+			return ENOMEM;
+		*item->origin = *bind_window_origin(bind_window_of(realm));
+		wasm_shared_module_keep(shared);
+		item->module = shared;
+		return 0;
+	}
+#endif
 
 	/* An ImageBitmap: its picture, in the item's own hold. */
 	image = bind_image_bitmap_of(value);
@@ -3018,7 +3434,24 @@ remote_tape_picture(
 	return 0;
 }
 
-/* Makes the object a tape's picture item stands for in a window's heap. */
+/* Lets go of an item's string, picture and module; its bytes are its owner's to free. */
+static void
+remote_item_release(
+	struct bind_tape_item *item)
+{
+	/* The string, the picture, the module's use and its origin. */
+	free(item->units);
+	if (item->bitmap != NULL) {
+		img_bitmap_release(item->bitmap);
+		free(item->bitmap);
+	}
+#if VM_HEAP_NEW
+	wasm_shared_module_release(item->module);
+#endif
+	free(item->origin);
+}
+
+/* Makes the object a tape's picture or module item stands for in a window's heap: 0, EINVAL for a module of another origin, or why not. */
 static int
 remote_tape_object(
 	struct vm_realm *realm,
@@ -3028,7 +3461,27 @@ remote_tape_object(
 	struct bind_image_bitmap held;
 	struct bind_image_bitmap *made;
 	struct img_bitmap copy;
+#if VM_HEAP_NEW
+	const struct bind_origin *reader;
+	int same;
+#endif
 	int status;
+
+#if VM_HEAP_NEW
+	/* A module is read only in the origin it was written in; the item goes on holding it. */
+	if (item->type == BIND_TAPE_MODULE) {
+		reader = bind_window_origin(bind_window_of(realm));
+		same = bind_origin_same(item->origin, reader);
+		if (!same)
+			return EINVAL;
+		status = wasm_api_module_copy(realm, item->module, value);
+		return status;
+	}
+#else
+	/* The older heap writes no module. */
+	if (item->type == BIND_TAPE_MODULE)
+		return EINVAL;
+#endif
 
 	/* An OffscreenCanvas of the size. */
 	if (item->type == BIND_TAPE_OFFSCREEN)

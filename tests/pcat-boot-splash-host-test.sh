@@ -20,6 +20,9 @@ if ! cc -std=gnu11 -O1 -g -Wall -Wextra -DKERN_CONSOLE_OUTPUT_TEST \
     "$ROOT/tests/pcat-boot-splash-host-test.c" \
     "$ROOT/src/drivers/platform/pcat/graphics/splash.c" \
     "$ROOT/src/hal/x86_64/bsp-pcat/early-log.c" \
+    "$ROOT/src/hal/x86_64/bsp-pcat/handoff-validation.c" \
+    "$ROOT/src/drivers/generic/text-draw.c" \
+    "$ROOT/bootloader/common/gallant-font.c" \
     -o "$WORK/test"; then
 	echo "pcat-boot-splash: FAIL (did not build)"
 	exit 1

@@ -116,7 +116,6 @@ click_element(
 	const struct click_place *place)
 {
 	struct vm_heap *heap;
-	struct bind_window *view;
 	struct bind_event *event;
 	struct vm_cell *roots[2];
 	vm_value value;
@@ -169,13 +168,6 @@ click_element(
 	if (place != NULL) {
 		event->trusted = place->trusted;
 		event->detail = vm_value_int32(place->mouse.detail);
-	}
-
-	/* Its view is the window of the element's document, and none when that document has no window (a template's contents). */
-	view = element->node.document->view;
-	if (view != NULL) {
-		event->view = vm_value_cell(view->realm->global);
-		vm_heap_barrier(heap, &event->cell, view->realm->global);
 	}
 
 	/* The guard covers click, cancellation and the activation's listeners. */

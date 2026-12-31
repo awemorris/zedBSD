@@ -197,11 +197,14 @@ static int raw_trap(struct interpreter *run, const struct vm_raw_instance *insta
 static PORTABLE_NOINLINE int raw_ready(struct interpreter *run, struct vm_raw_instance *instance, uint32_t index, uint64_t shape, vm_value *callee);
 static int raw_return(struct interpreter *run, const uint64_t *numbers, const uint64_t *references);
 static int raw_check_shape(const struct vm_code *code);
+static int raw_check_handlers(const struct vm_code *code, const uint8_t *starts, uint32_t *bad_offset);
+static int raw_check_handler(const struct vm_code *code, const struct vm_handler *handler, const uint8_t *starts);
 static int raw_check_operands(const struct vm_code *code, const struct vm_raw_instance *instance, uint32_t offset, const uint8_t *starts);
 static int raw_check_register(const struct vm_code *code, char kind, uint32_t number);
 static int raw_check_target(const struct vm_code *code, uint32_t offset, const uint8_t *starts, uint32_t difference);
 static int raw_check_range(uint32_t first, uint32_t count, uint32_t low, uint32_t high);
 static int raw_check_special(const struct vm_code *code, const struct vm_raw_instance *instance, uint32_t offset, const uint8_t *starts);
+static int raw_check_values(const struct vm_code *code, uint32_t first, uint32_t counts, uint32_t reference_first);
 static int raw_check_call(const struct vm_code *code, uint32_t first, uint32_t numbers, uint32_t references, uint32_t reference_first);
 static int raw_check_table_call(const struct vm_code *code, const struct vm_raw_instance *instance, uint32_t index_register, uint32_t table);
 
@@ -318,9 +321,11 @@ vm_raw_function_fill(
  * Checks a unit of WebAssembly's against the instance that will run it: the
  * frame's two kinds of registers and the shape agree, every operation is known
  * and whole, every register read or written is of the kind the operation says,
- * every branch, function, global, table and segment number is in range, and
- * the code cannot run off its end.  Returns 0, or EINVAL with the word offset
- * of the fault (the number of words for running off), or ENOMEM.
+ * every branch, function, global, table, segment and tag number is in range,
+ * each handler covers whole instructions and goes to one with a reference
+ * register, and the code cannot run off its end.  Returns 0, or EINVAL with
+ * the word offset of the fault (the number of words for running off; a
+ * handler's start, or the number of words when that is past them), or ENOMEM.
  */
 int
 vm_raw_check(
@@ -345,8 +350,8 @@ vm_raw_check(
 	if (error != 0)
 		return error;
 
-	/* The kinds of a JavaScript function do not apply, and the loop has no handlers yet. */
-	if ((code->flags & ~(VM_CODE_WASM | VM_CODE_RAW)) != 0U || code->handler_count != 0U)
+	/* The kinds of a JavaScript function do not apply. */
+	if ((code->flags & ~(VM_CODE_WASM | VM_CODE_RAW)) != 0U)
 		return EINVAL;
 
 	/* A function of WebAssembly's takes its arguments by its shape alone. */
@@ -383,11 +388,16 @@ vm_raw_check(
 		}
 	}
 
+	/* Checks each handler against the marks too. */
+	if (error == 0)
+		error = raw_check_handlers(code, starts, &offset);
+
 	/* The code must not run off its end. */
 	if (error == 0) {
 		operation = code->words[last] & 0xFFFFU;
 		if (operation != VM_RAW_JUMP && operation != VM_RAW_BR_TABLE &&
-		    operation != VM_RAW_RETURN && operation != VM_RAW_UNREACHABLE) {
+		    operation != VM_RAW_RETURN && operation != VM_RAW_UNREACHABLE &&
+		    operation != VM_RAW_THROW && operation != VM_RAW_THROW_REF) {
 			offset = code->word_count;
 			error = EINVAL;
 		}
@@ -1008,6 +1018,10 @@ raw_loop(
 				if (status != 0)
 					return status;
 
+				/* A throw that comes back has thrown nothing, and may be the unit's last instruction. */
+				if (operation == VM_RAW_THROW || operation == VM_RAW_THROW_REF)
+					return EINVAL;
+
 				/* The host may have moved or grown the memory. */
 				memory = instance->memory->bytes;
 				memory_bytes = instance->memory->size;
@@ -1063,14 +1077,14 @@ vm_raw_push(
 	code = vm_function_fixed_part(callee)->code;
 	size = FRAME_HEADER + code->register_count;
 	if (size > realm->stack_capacity - realm->stack_top) {
-		status = vm_throw_range_error(realm, "Maximum call stack size exceeded");
+		status = vm_throw_stack_overflow(realm);
 		return status;
 	}
 
 	/* Its slots are committed before they are written; a system that commits no more is an overflow too. */
 	if (size > realm->stack_committed - realm->stack_top &&
 	    vm_realm_stack_commit(realm, realm->stack_top + size) != 0) {
-		status = vm_throw_range_error(realm, "Maximum call stack size exceeded");
+		status = vm_throw_stack_overflow(realm);
 		return status;
 	}
 
@@ -1834,6 +1848,71 @@ raw_check_shape(
 	return 0;
 }
 
+/*
+ * Checks the handlers against the marks of the instructions: each as
+ * raw_check_handler has it.  EINVAL with the first bad handler's start in
+ * *bad_offset, or the number of words when the start is past them.
+ */
+static int
+raw_check_handlers(
+	const struct vm_code *code,
+	const uint8_t *starts,
+	uint32_t *bad_offset)
+{
+	const struct vm_handler *handler;
+	uint32_t index;
+	int error;
+
+	/* Each handler in turn. */
+	for (index = 0; index < code->handler_count; index++) {
+		handler = &code->handlers[index];
+		error = raw_check_handler(code, handler, starts);
+		if (error == 0)
+			continue;
+
+		/* The fault is reported at the range's start, kept inside the code's words. */
+		*bad_offset = handler->start;
+		if (handler->start > code->word_count)
+			*bad_offset = code->word_count;
+		return error;
+	}
+
+	/* Succeeded: every handler is sound. */
+	return 0;
+}
+
+/*
+ * Checks one handler: a range of whole instructions that is not empty, a
+ * place that is an instruction, a register that holds a reference.
+ */
+static int
+raw_check_handler(
+	const struct vm_code *code,
+	const struct vm_handler *handler,
+	const uint8_t *starts)
+{
+	/* The range is not empty and is inside the code. */
+	if (handler->start >= handler->end || handler->end > code->word_count)
+		return EINVAL;
+
+	/* It begins and ends at instructions; its end may be the code's. */
+	if (starts[handler->start] == 0)
+		return EINVAL;
+	if (handler->end != code->word_count && starts[handler->end] == 0)
+		return EINVAL;
+
+	/* The place is an instruction. */
+	if (handler->handler >= code->word_count || starts[handler->handler] == 0)
+		return EINVAL;
+
+	/* The register is one the collector reads. */
+	if (handler->exception_register < code->raw_numbers || handler->exception_register >= code->register_count)
+		return EINVAL;
+
+	/* Succeeded: the handler is sound. */
+	return 0;
+}
+
 /* Checks the operands of the instruction at offset. */
 static int
 raw_check_operands(
@@ -1907,6 +1986,11 @@ raw_check_operands(
 			break;
 		case 'D':
 			if (word >= instance->data_count)
+				error = EINVAL;
+			token++;
+			break;
+		case 'X':
+			if (word >= instance->tag_count)
 				error = EINVAL;
 			token++;
 			break;
@@ -2093,6 +2177,23 @@ raw_check_special(
 		if (parameters > code->register_count - code->raw_numbers || results > code->register_count - code->raw_numbers)
 			return EINVAL;
 		break;
+	case VM_RAW_THROW:
+		/* The numbers and the references the exception takes, then the tag's number. */
+		second = code->words[offset + 1U];
+		error = raw_check_values(code, first, second, code->words[offset + 2U]);
+		if (error == 0 && code->words[offset + 3U] >= instance->tag_count)
+			error = EINVAL;
+		break;
+	case VM_RAW_TAG_TAKE:
+		/* The same, with the references' first register and the exception's in the third word. */
+		second = code->words[offset + 2U];
+		error = raw_check_values(code, first, code->words[offset + 1U], second & 0xFFFFU);
+		if (error != 0)
+			return error;
+		error = raw_check_register(code, 's', second >> 16);
+		if (error == 0 && code->words[offset + 3U] >= instance->tag_count)
+			error = EINVAL;
+		break;
 	default:
 		return EINVAL;
 	}
@@ -2100,6 +2201,40 @@ raw_check_special(
 		return error;
 
 	/* Succeeded: the operands are in range. */
+	return 0;
+}
+
+/*
+ * Checks the two runs of an exception's values: counts' low half numbers from
+ * first, its high half references from reference_first, each at most as many
+ * as a function has.
+ */
+static int
+raw_check_values(
+	const struct vm_code *code,
+	uint32_t first,
+	uint32_t counts,
+	uint32_t reference_first)
+{
+	uint32_t numbers;
+	uint32_t references;
+	int error;
+
+	/* The two counts. */
+	numbers = counts & 0xFFFFU;
+	references = counts >> 16;
+	if (numbers > VM_RAW_VALUES_MAX || references > VM_RAW_VALUES_MAX)
+		return EINVAL;
+
+	/* Each run is of registers of its kind. */
+	error = raw_check_range(first, numbers, 0, code->raw_numbers);
+	if (error != 0)
+		return error;
+	error = raw_check_range(reference_first, references, code->raw_numbers, code->register_count);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the runs are whole. */
 	return 0;
 }
 

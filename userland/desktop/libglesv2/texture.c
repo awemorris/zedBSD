@@ -25,9 +25,10 @@
  * let go on the CPU: a later change of one is converted straight into the
  * memory its copy reads, and a path that needs the texels reads them back.
  * The application's texels are found by the pixel store and the pixel unpack
- * buffer (pixels.c).  Samplers are made once per set of sampling state
- * and level count; a sampler object bound to a unit replaces its
- * textures' own sampling state.
+ * buffer (pixels.c).  A Vulkan sampler is made once for each description
+ * the sampling state and level count come to, and a context keeps the
+ * most recently used of them up to a limit; a sampler object bound to a
+ * unit replaces its textures' own sampling state.
  *
  * Desktop GL (libGL, WS068 p031) adds rectangle textures (a 2D texture of
  * one level under its own target) and buffer textures: a buffer object's
@@ -158,6 +159,10 @@ static void texture_legacy_rows(GLenum format, GLenum type, GLsizei width, GLsiz
 static unsigned char *texture_texels(struct zegl_context *context, const struct gles_format *storage, GLenum format, GLenum type, GLsizei width, GLsizei height, GLsizei depth, const void *pixels);
 static unsigned char *texture_from_framebuffer(struct zegl_context *context, const struct gles_format *storage, GLint x, GLint y, GLsizei width, GLsizei height);
 static void texture_legacy_channels(GLenum base, unsigned char *pixels, size_t texels);
+static unsigned char *texture_from_float_framebuffer(struct zegl_context *context, const struct gles_format *storage, GLint x, GLint y, GLsizei width, GLsizei height);
+static unsigned texture_base_channels(GLenum base, unsigned *channels);
+static const struct gles_format *texture_copy_storage(struct gles_state *state, GLenum internal);
+static int texture_sub_type(struct zegl_context *context, struct gles_state *state, const struct gles_format *level, GLenum format, GLenum *type);
 static void texture_rows_place(struct gles_level *destination, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth, const unsigned char *rows);
 static void texture_split_stencil(unsigned char *out, const unsigned char *kept, size_t texels);
 static int texture_volume_size(struct gles_state *state, const struct gles_texture *texture, GLsizei width, GLsizei height, GLsizei depth);
@@ -167,13 +172,17 @@ static int texture_get(const struct gles_state *state, struct gles_texture *text
 static int texture_level_get(struct zegl_context *context, GLenum target, GLint level, GLenum pname, GLint *value);
 static void texture_level_bits(const struct gles_format *format, GLint *bits, GLenum *types);
 static void texture_compressed_bits(GLenum internal, GLint *bits, GLenum *types);
-static int texture_sampling_get(const struct gles_sampling *sampling, GLenum pname, GLfloat *value);
+static int texture_sampling_get(const struct gles_state *state, const struct gles_sampling *sampling, GLenum pname, GLfloat *value);
 static struct gles_sampler_object *texture_sampler_object(struct zegl_context *context, GLuint name);
 static int texture_mipmapped(GLenum filter);
 static int texture_nearest(const struct gles_sampling *sampling);
 static uint32_t texture_levels(struct gles_texture *texture);
 static VkFilter texture_filter(GLenum filter);
 static VkSamplerAddressMode texture_wrap(GLenum wrap);
+static void texture_sampler_describe(const struct gles_state *state, const struct gles_texture *texture, const struct gles_sampling *sampling, VkSamplerCreateInfo *create);
+static float texture_anisotropy_step(float asked);
+static uint32_t texture_sampler_limit(const struct gles_state *state);
+static void texture_sampler_evict(struct gles_state *state);
 static VkComponentSwizzle texture_swizzle(GLenum source, VkComponentSwizzle identity);
 static VkImageView texture_image_view(struct gles_state *state, const struct gles_texture *texture, VkImage image, const struct gles_format *format);
 
@@ -946,6 +955,10 @@ texture_copy_device(
 	int resize;
 	int in_place;
 	int status;
+
+	/* A rectangle of no pixels has nothing for the device, which makes no image of no size. */
+	if (width == 0 || height == 0)
+		return 0;
 
 	/* A framebuffer object is read (the surface's rows run the other way) into a colour texture of one sample, not another's. */
 	state = gles_state(context);
@@ -1915,9 +1928,11 @@ gles_texture_complete(
 	const struct gles_level *level;
 	const struct gles_level *first;
 	const struct gles_format *format;
+	struct gles_state *state;
 	unsigned faces;
 	unsigned face;
 	int nearest;
+	int filterable;
 
 	/* A texture, bound to a target at least once, whose base level is not above its most. */
 	if (texture == NULL || texture->target == 0U)
@@ -1951,8 +1966,12 @@ gles_texture_complete(
 	nearest = texture_nearest(sampling);
 	if (!nearest && (format->kind == GLES_TEXEL_INT || format->kind == GLES_TEXEL_UINT))
 		return 0;
-	if (!nearest && format->kind != GLES_TEXEL_DEPTH && !format->filterable)
-		return 0;
+	if (!nearest && format->kind != GLES_TEXEL_DEPTH && !format->filterable) {
+		state = gles_state(gles_context());
+		filterable = gles_format_filterable(state, format);
+		if (!filterable)
+			return 0;
+	}
 	if (!nearest && format->kind == GLES_TEXEL_DEPTH && sampling->compare_mode == GL_NONE)
 		return 0;
 
@@ -2041,7 +2060,9 @@ gles_texture_stencil_view(
 /*
  * Returns the sampler for a sampling state (NULL: the texture's own) and
  * the texture's level count, making it the first time; VK_NULL_HANDLE
- * when it cannot be made.
+ * when it cannot be made.  Samplers are shared by what the device is asked
+ * to make, so states that make the same one share it.  A full cache gives
+ * up the one used longest ago.
  */
 VkSampler
 gles_sampler_get(
@@ -2051,58 +2072,39 @@ gles_sampler_get(
 {
 	VkSamplerCreateInfo create;
 	struct gles_sampler *sampler;
+	struct gles_sampler **link;
 	VkResult result;
-	float levels;
-	int mipmapped;
+	uint32_t limit;
 	int differs;
 
 	/* Its own sampling unless a sampler object's is given. */
 	if (sampling == NULL)
 		sampling = &texture->sampling;
 
-	/* One already made for the same state and levels. */
-	for (sampler = state->samplers; sampler != NULL; sampler = sampler->next) {
-		differs = memcmp(&sampler->sampling, sampling, sizeof(*sampling));
-		if (differs == 0 && sampler->levels == texture->level_count)
+	/* What the device would be asked to make. */
+	texture_sampler_describe(state, texture, sampling, &create);
+
+	/* One already made to the same description moves to the front, as the most recently used. */
+	link = &state->samplers;
+	while (*link != NULL) {
+		sampler = *link;
+		differs = memcmp(&sampler->create, &create, sizeof(create));
+		if (differs == 0) {
+			*link = sampler->next;
+			sampler->next = state->samplers;
+			state->samplers = sampler;
+			sampler->frame = state->frame;
 			return sampler->sampler;
+		}
+
+		/* The next one. */
+		link = &sampler->next;
 	}
 
-	/* A new one: the filters, the mipmap mode and the wraps. */
-	memset(&create, 0, sizeof(create));
-	create.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-	create.magFilter = texture_filter(sampling->mag_filter);
-	create.minFilter = texture_filter(sampling->min_filter);
-	create.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-	if (sampling->min_filter == GL_NEAREST_MIPMAP_LINEAR || sampling->min_filter == GL_LINEAR_MIPMAP_LINEAR)
-		create.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
-	create.addressModeU = texture_wrap(sampling->wrap_s);
-	create.addressModeV = texture_wrap(sampling->wrap_t);
-	create.addressModeW = texture_wrap(sampling->wrap_r);
-	create.maxAnisotropy = 1.0f;
-
-	/* The depth comparison (GL's compare functions are Vulkan's in the same order). */
-	create.compareOp = VK_COMPARE_OP_NEVER;
-	if (sampling->compare_mode == GL_COMPARE_REF_TO_TEXTURE) {
-		create.compareEnable = VK_TRUE;
-		create.compareOp = (VkCompareOp)(sampling->compare_func - GL_NEVER);
-	}
-
-	/* A filter without mipmaps samples the first level only (the 0.25 keeps the magnification test right). */
-	create.maxLod = 0.25f;
-	mipmapped = texture_mipmapped(sampling->min_filter);
-	if (mipmapped) {
-		levels = (float)texture->level_count;
-		create.minLod = sampling->min_lod;
-		if (create.minLod < 0.0f)
-			create.minLod = 0.0f;
-		if (create.minLod > levels)
-			create.minLod = levels;
-		create.maxLod = sampling->max_lod;
-		if (create.maxLod > levels)
-			create.maxLod = levels;
-		if (create.maxLod < create.minLod)
-			create.maxLod = create.minLod;
-	}
+	/* A full cache gives up the one used longest ago. */
+	limit = texture_sampler_limit(state);
+	if (state->sampler_count >= limit)
+		texture_sampler_evict(state);
 
 	/* Made and kept. */
 	sampler = calloc(1U, sizeof(*sampler));
@@ -2114,12 +2116,65 @@ gles_sampler_get(
 		return VK_NULL_HANDLE;
 	}
 
-	/* Succeeded: the sampler, kept for the next texture like it. */
-	sampler->sampling = *sampling;
-	sampler->levels = texture->level_count;
+	/* Succeeded: the sampler, kept for the next texture like it (its description copied byte for byte, as it is compared). */
+	memcpy(&sampler->create, &create, sizeof(create));
+	sampler->frame = state->frame;
 	sampler->next = state->samplers;
 	state->samplers = sampler;
+	state->sampler_count++;
 	return sampler->sampler;
+}
+
+/*
+ * Makes room for the samplers of a draw or a dispatch about to be
+ * recorded, before anything of it is: when making them could give up a
+ * sampler a frame still uses, the frames are waited for first, so that the
+ * samplers alive never pass the limit.  Returns 0, or -1 with the error
+ * recorded.
+ */
+int
+gles_samplers_room(
+	struct zegl_context *context,
+	struct gles_state *state)
+{
+	const struct gles_sampler *sampler;
+	uint32_t limit;
+	uint32_t kept;
+	uint32_t index;
+	int status;
+
+	/* Room for a sampler of every unit, those still waiting counted too. */
+	limit = texture_sampler_limit(state);
+	if (state->sampler_count + state->sampler_waiting + GLES_UNITS <= limit)
+		return 0;
+
+	/*
+	 * With none waiting it is enough that those the draw may give up, past
+	 * the ones it cannot reach, are of frames done: they then go at once.
+	 */
+	if (state->sampler_waiting == 0U) {
+		kept = 0U;
+		if (limit > GLES_UNITS)
+			kept = limit - GLES_UNITS;
+		index = 0U;
+		for (sampler = state->samplers; sampler != NULL; sampler = sampler->next) {
+			if (index >= kept && sampler->frame > state->done)
+				break;
+			index++;
+		}
+
+		/* Every one it may give up is free already. */
+		if (sampler == NULL)
+			return 0;
+	}
+
+	/* What is recorded is submitted and waited for. */
+	status = gles_frame_wait(context, state, state->frame);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the samplers of the draw have room. */
+	return 0;
 }
 
 /*
@@ -3048,6 +3103,7 @@ glTexImage2D(
 	unsigned face;
 	struct gles_state *state;
 	struct gles_dirty box;
+	int floating;
 	int same;
 	int direct;
 	int status;
@@ -3080,15 +3136,32 @@ glTexImage2D(
 		return;
 	}
 
-	/* The format the level is kept in. */
-	storage = gles_format_find(gles_state(context), (GLenum)internalformat, type);
-	if (storage == NULL) {
-		gles_error(context, GL_INVALID_VALUE);
-		return;
+	/* The format the level is kept in: an unsized float one is the format given, which the device must sample. */
+	state = gles_state(context);
+	floating = gles_format_unsized_float((GLenum)internalformat, type);
+	if (floating) {
+		if (format != (GLenum)internalformat) {
+			gles_error(context, GL_INVALID_OPERATION);
+			return;
+		}
+		storage = gles_format_find_float(state, (GLenum)internalformat, type);
+		if (storage == NULL) {
+			gles_error(context, GL_INVALID_ENUM);
+			return;
+		}
+
+		/* The half floats of the extension are the same bits as OpenGL ES 3's. */
+		if (type == GL_HALF_FLOAT_OES)
+			type = GL_HALF_FLOAT;
+	} else {
+		storage = gles_format_find(state, (GLenum)internalformat, type);
+		if (storage == NULL) {
+			gles_error(context, GL_INVALID_VALUE);
+			return;
+		}
 	}
 
 	/* A level whose texels are on the device alone, given again at its size and format, goes straight into the image. */
-	state = gles_state(context);
 	same = texture_same_level(state, texture, face, level, width, height, 1, storage);
 	direct = 0;
 	if (same)
@@ -3179,8 +3252,13 @@ glTexSubImage2D(
 		return;
 	}
 
-	/* A level whose texels are on the device alone takes the change straight into the image. */
+	/* A format and type an unsized float level, or a byte level given floats, takes. */
 	state = gles_state(context);
+	status = texture_sub_type(context, state, destination->format, format, &type);
+	if (status != 0)
+		return;
+
+	/* A level whose texels are on the device alone takes the change straight into the image. */
 	direct = texture_direct(state, texture, face, level);
 	if (direct) {
 		texture_box(&box, xoffset, yoffset, 0, width, height, 1);
@@ -3283,8 +3361,8 @@ glCopyTexImage2D(
 		return;
 	}
 
-	/* The format the level is kept in (unsized formats: RGBA8). */
-	storage = gles_format_find(gles_state(context), internalformat, GL_UNSIGNED_BYTE);
+	/* The format the level is kept in (unsized formats: RGBA8, or floats read from a float framebuffer). */
+	storage = texture_copy_storage(gles_state(context), internalformat);
 	if (storage == NULL) {
 		gles_error(context, GL_INVALID_VALUE);
 		return;
@@ -4500,6 +4578,7 @@ glGenerateMipmap(
 	unsigned face;
 	unsigned shape;
 	GLint last;
+	int filterable;
 	int complete;
 	int status;
 	int made;
@@ -4516,10 +4595,11 @@ glGenerateMipmap(
 	}
 
 	/* A format of integers or depth, or one that cannot be filtered, has no mipmaps made for it. */
+	filterable = gles_format_filterable(gles_state(context), format);
 	if (format->kind == GLES_TEXEL_INT ||
 	    format->kind == GLES_TEXEL_UINT ||
 	    format->kind == GLES_TEXEL_DEPTH ||
-	    !format->filterable) {
+	    !filterable) {
 		gles_error(context, GL_INVALID_OPERATION);
 		return;
 	}
@@ -4827,6 +4907,7 @@ glGetSamplerParameterfv(
 	GLfloat *params)
 {
 	struct zegl_context *context;
+	struct gles_state *state;
 	struct gles_sampler_object *object;
 	GLfloat value;
 	int status;
@@ -4836,7 +4917,8 @@ glGetSamplerParameterfv(
 	object = texture_sampler_object(context, sampler);
 	if (object == NULL)
 		return;
-	status = texture_sampling_get(&object->sampling, pname, &value);
+	state = gles_state(context);
+	status = texture_sampling_get(state, &object->sampling, pname, &value);
 	if (status != 0) {
 		gles_error(context, GL_INVALID_ENUM);
 		return;
@@ -5170,6 +5252,7 @@ texture_sampling_initial(
 	sampling->max_lod = TEXTURE_LOD_MAX;
 	sampling->compare_mode = GL_NONE;
 	sampling->compare_func = GL_LEQUAL;
+	sampling->max_anisotropy = 1.0f;
 }
 
 /*
@@ -5401,9 +5484,10 @@ texture_texels(
 }
 
 /*
- * Reads a rectangle of the framebuffer (RGBA8) into a level's kept form.
- * Returns the texels, or NULL with the error recorded (an integer or
- * depth format cannot be copied from a colour framebuffer).
+ * Reads a rectangle of the framebuffer into a level's kept form: floats
+ * from a float framebuffer into a float level, else as RGBA8.  Returns the
+ * texels, or NULL with the error recorded (an integer or depth format
+ * cannot be copied from a colour framebuffer).
  */
 static unsigned char *
 texture_from_framebuffer(
@@ -5414,10 +5498,18 @@ texture_from_framebuffer(
 	GLsizei width,
 	GLsizei height)
 {
+	const struct gles_format *read;
 	unsigned char *pixels;
 	unsigned char *converted;
 	GLenum error;
 	int status;
+
+	/* Floats kept as floats, so that nothing is clamped on the way. */
+	read = gles_read_buffer_format(gles_state(context));
+	if (read != NULL && read->kind == GLES_TEXEL_FLOAT && storage->kind == GLES_TEXEL_FLOAT) {
+		converted = texture_from_float_framebuffer(context, storage, x, y, width, height);
+		return converted;
+	}
 
 	/* The framebuffer's pixels as RGBA8. */
 	pixels = malloc((size_t)width * (size_t)height * 4U);
@@ -5433,11 +5525,10 @@ texture_from_framebuffer(
 		return NULL;
 	}
 
-	/* RGBA8 kept texels are the pixels, after a luminance or alpha level's channels are put where it keeps them. */
-	if (storage->vk == VK_FORMAT_R8G8B8A8_UNORM) {
-		texture_legacy_channels(storage->base, pixels, (size_t)width * (size_t)height);
+	/* A luminance or alpha level's channels are put where it keeps them; RGBA8 kept texels are then the pixels. */
+	texture_legacy_channels(storage->base, pixels, (size_t)width * (size_t)height);
+	if (storage->vk == VK_FORMAT_R8G8B8A8_UNORM)
 		return pixels;
-	}
 
 	/* Any other kept form through four channels. */
 	converted = NULL;
@@ -5450,6 +5541,193 @@ texture_from_framebuffer(
 
 	/* Succeeded: the kept texels. */
 	return converted;
+}
+
+/*
+ * Reads a rectangle of a float framebuffer into a float level's kept form,
+ * as the channels its base format has (a luminance level's from the red).
+ * Returns the texels, or NULL with the error recorded.
+ */
+static unsigned char *
+texture_from_float_framebuffer(
+	struct zegl_context *context,
+	const struct gles_format *storage,
+	GLint x,
+	GLint y,
+	GLsizei width,
+	GLsizei height)
+{
+	unsigned channels[4];
+	unsigned char *converted;
+	float *values;
+	size_t texels;
+	size_t index;
+	unsigned count;
+	unsigned channel;
+	GLenum base;
+	GLenum error;
+	int status;
+
+	/* The framebuffer's pixels as four floats. */
+	texels = (size_t)width * (size_t)height;
+	values = malloc(texels * 4U * sizeof(*values));
+	if (values == NULL) {
+		gles_error(context, GL_OUT_OF_MEMORY);
+		return NULL;
+	}
+
+	/* Read as they are. */
+	status = gles_read_pixels(context, x, y, width, height, GL_RGBA, GL_FLOAT, 0, (unsigned char *)values);
+	if (status != 0) {
+		free(values);
+		return NULL;
+	}
+
+	/* The channels the level's format takes, in its order, put together in place. */
+	base = storage->base;
+	count = texture_base_channels(base, channels);
+	for (index = 0U; index < texels; index++) {
+		for (channel = 0U; channel < count; channel++)
+			values[index * count + channel] = values[index * 4U + channels[channel]];
+	}
+
+	/* Into the kept form. */
+	converted = NULL;
+	error = gles_texels_convert(storage, base, GL_FLOAT, width, height, 4, values, &converted);
+	free(values);
+	if (error != GL_NO_ERROR) {
+		gles_error(context, error);
+		return NULL;
+	}
+
+	/* Succeeded: the kept texels. */
+	return converted;
+}
+
+/* Fills the channels of RGBA a base format of a colour is made of, and returns how many. */
+static unsigned
+texture_base_channels(
+	GLenum base,
+	unsigned *channels)
+{
+	unsigned index;
+	unsigned count;
+
+	/* Red, green, blue and alpha in order, unless the base format picks. */
+	for (index = 0U; index < 4U; index++)
+		channels[index] = index;
+	count = 4U;
+
+	/* The formats of fewer channels. */
+	switch (base) {
+	case GL_RED:
+	case GL_LUMINANCE:
+		count = 1U;
+		break;
+	case GL_RG:
+		count = 2U;
+		break;
+	case GL_RGB:
+		count = 3U;
+		break;
+	case GL_ALPHA:
+		channels[0] = 3U;
+		count = 1U;
+		break;
+	case GL_LUMINANCE_ALPHA:
+		channels[1] = 3U;
+		count = 2U;
+		break;
+	default:
+		break;
+	}
+
+	/* Succeeded: how many. */
+	return count;
+}
+
+/*
+ * Returns the format glCopyTexImage2D keeps a level of an internal format
+ * in: an unsized one read from a float framebuffer keeps its precision
+ * where the device samples it, anything else is as it is given with bytes
+ * (NULL when the internal format is not one).
+ */
+static const struct gles_format *
+texture_copy_storage(
+	struct gles_state *state,
+	GLenum internal)
+{
+	const struct gles_format *read;
+	const struct gles_format *storage;
+	GLenum type;
+	int unsized;
+
+	/* An unsized format and a float framebuffer: halves of 16-bit channels (and packed floats), floats of 32-bit ones. */
+	unsized = gles_format_unsized_float(internal, GL_FLOAT);
+	if (unsized) {
+		read = gles_read_buffer_format(state);
+		if (read != NULL && read->kind == GLES_TEXEL_FLOAT) {
+			type = GL_HALF_FLOAT_OES;
+			if (read->bytes / read->components == 4U)
+				type = GL_FLOAT;
+			storage = gles_format_find_float(state, internal, type);
+			if (storage != NULL)
+				return storage;
+		}
+	}
+
+	/* Succeeded: as given with bytes. */
+	storage = gles_format_find(state, internal, GL_UNSIGNED_BYTE);
+	return storage;
+}
+
+/*
+ * Checks a sub-image's format and type against the level it changes: an
+ * unsized float level takes only its own, and a byte level of an unsized
+ * format takes no floats.  Turns GL_HALF_FLOAT_OES into GL_HALF_FLOAT.
+ * Returns 0, or -1 with the error recorded.
+ */
+static int
+texture_sub_type(
+	struct zegl_context *context,
+	struct gles_state *state,
+	const struct gles_format *level,
+	GLenum format,
+	GLenum *type)
+{
+	const struct gles_format *other;
+	GLenum own;
+	int floating;
+
+	/* An unsized float level: the format it was given in and its type. */
+	floating = gles_format_is_unsized_float(level);
+	if (floating) {
+		own = GL_FLOAT;
+		if (level->vk == VK_FORMAT_R16G16B16A16_SFLOAT)
+			own = GL_HALF_FLOAT_OES;
+		if (format != level->internal || *type != own) {
+			gles_error(context, GL_INVALID_OPERATION);
+			return -1;
+		}
+
+		/* The bits are OpenGL ES 3's half floats. */
+		if (*type == GL_HALF_FLOAT_OES)
+			*type = GL_HALF_FLOAT;
+		return 0;
+	}
+
+	/* A byte level given floats: a mismatch on a device with float textures, else the type is refused as ever. */
+	floating = gles_format_unsized_float(level->internal, *type);
+	if (floating && level->legacy) {
+		other = gles_format_find_float(state, level->internal, *type);
+		if (other != NULL) {
+			gles_error(context, GL_INVALID_OPERATION);
+			return -1;
+		}
+	}
+
+	/* Succeeded: the call goes on. */
+	return 0;
 }
 
 /*
@@ -5706,6 +5984,7 @@ texture_sampling_parameter(
 	GLint value,
 	GLfloat number)
 {
+	const struct gles_state *state;
 	GLenum mode;
 	int mipmapped;
 
@@ -5752,6 +6031,19 @@ texture_sampling_parameter(
 		if (mode < GL_NEVER || mode > GL_ALWAYS)
 			break;
 		sampling->compare_func = mode;
+		return 0;
+	case GL_TEXTURE_MAX_ANISOTROPY_EXT:
+		/* A name only on a device that filters anisotropically. */
+		state = gles_state(context);
+		if (state == NULL || !state->anisotropy)
+			return 1;
+
+		/* Less than one sample, or not a number, is no value; more than the device has is kept as given. */
+		if (!(number >= 1.0f)) {
+			gles_error(context, GL_INVALID_VALUE);
+			return -1;
+		}
+		sampling->max_anisotropy = number;
 		return 0;
 	default:
 		return 1;
@@ -6194,7 +6486,7 @@ texture_get(
 	}
 
 	/* The sampling state. */
-	status = texture_sampling_get(&texture->sampling, pname, value);
+	status = texture_sampling_get(state, &texture->sampling, pname, value);
 	if (status != 0)
 		return -1;
 
@@ -6205,6 +6497,7 @@ texture_get(
 /* Reads one parameter of a sampling state as a float; nonzero when the name is not one. */
 static int
 texture_sampling_get(
+	const struct gles_state *state,
 	const struct gles_sampling *sampling,
 	GLenum pname,
 	GLfloat *value)
@@ -6237,6 +6530,12 @@ texture_sampling_get(
 		return 0;
 	case GL_TEXTURE_COMPARE_FUNC:
 		*value = (GLfloat)sampling->compare_func;
+		return 0;
+	case GL_TEXTURE_MAX_ANISOTROPY_EXT:
+		/* A name only on a device that filters anisotropically. */
+		if (state == NULL || !state->anisotropy)
+			break;
+		*value = sampling->max_anisotropy;
 		return 0;
 	default:
 		break;
@@ -6553,6 +6852,142 @@ texture_filter(
 
 	/* The rest are linear. */
 	return VK_FILTER_LINEAR;
+}
+
+/* Fills the description of the sampler a sampling state makes of a texture. */
+static void
+texture_sampler_describe(
+	const struct gles_state *state,
+	const struct gles_texture *texture,
+	const struct gles_sampling *sampling,
+	VkSamplerCreateInfo *create)
+{
+	float levels;
+	float asked;
+	float step;
+	int mipmapped;
+
+	/* The filters, the mipmap mode and the wraps. */
+	memset(create, 0, sizeof(*create));
+	create->sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+	create->magFilter = texture_filter(sampling->mag_filter);
+	create->minFilter = texture_filter(sampling->min_filter);
+	create->mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+	if (sampling->min_filter == GL_NEAREST_MIPMAP_LINEAR || sampling->min_filter == GL_LINEAR_MIPMAP_LINEAR)
+		create->mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+	create->addressModeU = texture_wrap(sampling->wrap_s);
+	create->addressModeV = texture_wrap(sampling->wrap_t);
+	create->addressModeW = texture_wrap(sampling->wrap_r);
+
+	/* Anisotropic filtering past one sample along the footprint: as much as the device has, down to a step of 2, 4, 8 or 16. */
+	create->maxAnisotropy = 1.0f;
+	if (state->anisotropy) {
+		asked = sampling->max_anisotropy;
+		if (asked > state->limits.maxSamplerAnisotropy)
+			asked = state->limits.maxSamplerAnisotropy;
+		step = texture_anisotropy_step(asked);
+		if (step > 1.0f) {
+			create->anisotropyEnable = VK_TRUE;
+			create->maxAnisotropy = step;
+		}
+	}
+
+	/* The depth comparison (GL's compare functions are Vulkan's in the same order). */
+	create->compareOp = VK_COMPARE_OP_NEVER;
+	if (sampling->compare_mode == GL_COMPARE_REF_TO_TEXTURE) {
+		create->compareEnable = VK_TRUE;
+		create->compareOp = (VkCompareOp)(sampling->compare_func - GL_NEVER);
+	}
+
+	/* A filter without mipmaps samples the first level only (the 0.25 keeps the magnification test right). */
+	create->maxLod = 0.25f;
+	mipmapped = texture_mipmapped(sampling->min_filter);
+	if (mipmapped) {
+		levels = (float)texture->level_count;
+		create->minLod = sampling->min_lod;
+		if (create->minLod <= 0.0f)
+			create->minLod = 0.0f;
+		if (create->minLod > levels)
+			create->minLod = levels;
+		create->maxLod = sampling->max_lod;
+		if (create->maxLod > levels)
+			create->maxLod = levels;
+		if (create->maxLod < create->minLod)
+			create->maxLod = create->minLod;
+	}
+}
+
+/* Returns the largest of 16, 8, 4, 2 and 1 samples no larger than those asked for. */
+static float
+texture_anisotropy_step(
+	float asked)
+{
+	float step;
+
+	/* Halved from 16 until it is no more than asked. */
+	for (step = 16.0f; step > 1.0f; step /= 2.0f) {
+		if (asked >= step)
+			break;
+	}
+
+	/* Succeeded: the step. */
+	return step;
+}
+
+/* Returns how many samplers a context keeps: GLES_SAMPLERS, or as many as the device allows when that is fewer. */
+static uint32_t
+texture_sampler_limit(
+	const struct gles_state *state)
+{
+	/* A device that allows fewer. */
+	if (state->limits.maxSamplerAllocationCount < GLES_SAMPLERS)
+		return state->limits.maxSamplerAllocationCount;
+
+	/* Succeeded: the context's own limit. */
+	return GLES_SAMPLERS;
+}
+
+/*
+ * Gives up the sampler used longest ago: destroyed at once when the frames
+ * that used it are done, else when the frame being recorded is.
+ */
+static void
+texture_sampler_evict(
+	struct gles_state *state)
+{
+	struct gles_garbage objects;
+	struct gles_sampler *victim;
+	struct gles_sampler **link;
+	uint32_t index;
+
+	/* The last of the list, which is kept the most recently used first. */
+	link = &state->samplers;
+	while (*link != NULL && (*link)->next != NULL)
+		link = &(*link)->next;
+	victim = *link;
+	if (victim == NULL)
+		return;
+	*link = NULL;
+	state->sampler_count--;
+
+	/* The descriptor set of the draw before is not reused when it names it: a later sampler may get the same handle. */
+	for (index = 0U; index < state->set_cache.count; index++) {
+		if (state->set_cache.images[index].sampler == victim->sampler)
+			state->set_cache.set = VK_NULL_HANDLE;
+	}
+
+	/* One whose frames are done goes now; another waits for the frame being recorded. */
+	if (victim->frame <= state->done) {
+		vkDestroySampler(state->device, victim->sampler, NULL);
+	} else {
+		memset(&objects, 0, sizeof(objects));
+		objects.sampler = victim->sampler;
+		state->sampler_waiting++;
+		gles_garbage_keep(state, &objects);
+	}
+
+	/* The cache's entry itself is not needed any more. */
+	free(victim);
 }
 
 /* Returns Vulkan's address mode for a GL wrap mode. */

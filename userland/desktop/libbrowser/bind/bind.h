@@ -619,7 +619,8 @@ struct bind_window;
 /*
  * A message's value written out of its heap (bind/remote.c), for a window
  * of another agent: a list of plain items (undefined, null, booleans,
- * numbers, strings and pictures), which that window's heap reads back.
+ * numbers, strings, pictures and WebAssembly modules), which that window's
+ * heap reads back.
  */
 enum bind_tape_type {
 	BIND_TAPE_UNDEFINED,
@@ -633,9 +634,13 @@ enum bind_tape_type {
 	/* An OffscreenCanvas without a context: its size. */
 	BIND_TAPE_OFFSCREEN,
 	/* Bytes of an ArrayBuffer or a Blob, in memory of their own (malloc) that the item owns until a reader takes them. */
-	BIND_TAPE_BYTES
+	BIND_TAPE_BYTES,
+	/* A WebAssembly.Module: a use of its shared module, held by the item, and the origin it was written in. */
+	BIND_TAPE_MODULE
 };
 struct img_bitmap;
+struct bind_origin;
+struct wasm_shared_module;
 struct bind_tape_item {
 	int type;
 	double number;
@@ -648,6 +653,9 @@ struct bind_tape_item {
 	int straight;
 	uint64_t width;
 	uint64_t height;
+	/* A module's, and the origin only it may be read in (malloc). */
+	struct wasm_shared_module *module;
+	struct bind_origin *origin;
 };
 struct bind_tape {
 	struct wb_vector items;
@@ -679,6 +687,15 @@ int bind_tape_note_of(const struct bind_tape *tape);
 #define BIND_REMOTE_TOP		2
 #define BIND_REMOTE_WINDOW	3	/* a window of another agent named by its number */
 #define BIND_REMOTE_NOBODY	4	/* a message's source that is no window the receiver can name: null */
+#define BIND_REMOTE_OPENER	5	/* the top-level window of another view, named by its number in the registry */
+
+/* What a top-level window asks of those of other views (bind_remote_calls's opener). */
+#define BIND_OPENER_CLOSED	0	/* whether number is closed (*answer) */
+#define BIND_OPENER_MINE	1	/* whether from is the opener of number (*answer) */
+#define BIND_OPENER_READ	2	/* the number of from's opener, 0 for none (*answer) */
+#define BIND_OPENER_DISOWN	3	/* ends from's tie to its opener (number 0), or that of the window number to from */
+#define BIND_OPENER_CLOSE	4	/* asks that number close (0: from itself) */
+#define BIND_OPENER_URL		5	/* appends to text the address of number's document, of from's own origin */
 
 /* What a window asks of itself (bind_remote_calls's self). */
 #define BIND_REMOTE_SELF_FRAME	0	/* the number of the frame of another agent the window is in (0: the view's agent) */
@@ -687,8 +704,9 @@ int bind_tape_note_of(const struct bind_tape *tape);
 /*
  * What a message's sender is to the window it is delivered to: its parent or its top (kind), the frame an iframe
  * element of the receiver's agent shows (BIND_REMOTE_CHILD, the element), a window of another agent named by its number
- * (BIND_REMOTE_WINDOW, with via, BIND_REMOTE_PARENT or _TOP: whose frames the number is one of), or no window the
- * receiver can name (BIND_REMOTE_NOBODY: null).
+ * (BIND_REMOTE_WINDOW, with via, BIND_REMOTE_PARENT or _TOP: whose frames the number is one of), the window of another
+ * view that number names in the registry (BIND_REMOTE_OPENER), or no window the receiver can name
+ * (BIND_REMOTE_NOBODY: null).
  */
 struct bind_remote_source {
 	int kind;
@@ -702,6 +720,12 @@ struct bind_remote_source {
  * scroller of a ScrollTimeline (source) or the subject of a ViewTimeline
  * (subject, source NULL), the axis (CSS_TIMELINE_BLOCK ...), a view
  * timeline's two insets as text, and whether to lay the document out first.
+ *
+ * With length_text not NULL nothing of the timeline is measured: what is
+ * asked is the length that text (an offset of animation-range) stands for in
+ * the style of the subject, or of the source without one, its percentage of
+ * length_basis CSS pixels.  The caller owns the text, which the host only
+ * reads during the call.
  */
 struct bind_timeline_query {
 	struct dom_element *source;
@@ -710,6 +734,9 @@ struct bind_timeline_query {
 	const uint16_t *inset[2];
 	size_t inset_length[2];
 	int layout;
+	const uint16_t *length_text;
+	size_t length_text_length;
+	double length_basis;
 };
 
 /*
@@ -718,7 +745,11 @@ struct bind_timeline_query {
  * a view timeline, where its subject enters and leaves and is contained; a
  * scroll timeline runs from 0 to edge[3]), in CSS pixels, with the scroller
  * (NULL: the document's), whether the axis is horizontal and its direction
- * (-1: the offset grows below 0).
+ * (-1: the offset grows below 0).  scroll_length is how far a view
+ * timeline's source scrolls in all, in CSS pixels (the range named scroll; 0
+ * for a scroll timeline).  For a query of a length, only length is set: the
+ * pixels of the text.  An inactive answer (an element with no box, as under
+ * display: none, or a text that is not an offset) leaves it unset.
  */
 struct bind_timeline_measure {
 	double scroll;
@@ -726,6 +757,8 @@ struct bind_timeline_measure {
 	struct dom_element *scroller;
 	int horizontal;
 	int direction;
+	double scroll_length;
+	double length;
 };
 
 /* What a frame's window or the page's asks of the other through bind_remote_calls's history: a step recorded, a history.go() (up to the top-level window), a traversal (down to the frame). */
@@ -736,6 +769,11 @@ struct bind_timeline_measure {
 /* What a caller asks of a window of another agent (bind_remote_calls's info). */
 #define BIND_REMOTE_CLOSED	0
 #define BIND_REMOTE_LENGTH	1
+
+/* What a window asks of the view's shared user activation (bind_remote_calls's activation). */
+#define BIND_REMOTE_ACTIVATION_GIVE	0
+#define BIND_REMOTE_ACTIVATION_USE	1
+#define BIND_REMOTE_ACTIVATION_READ	2
 
 /*
  * Web Locks: what a window asks of the registry of its views' locks
@@ -803,7 +841,10 @@ void bind_lock_list_free(struct bind_lock_info *list, size_t count);
  * sees itself, not through a proxy.
  * post takes a message's tape (it is the callee's then, released on either
  * outcome) with the origin it may go to ("*", or one serialized: "null"
- * goes to no window) and the sender's; navigate points the window at a URL (resolved already); name tells
+ * goes to no window) and the sender's, to the window kind says (BIND_REMOTE_OPENER:
+ * the number is a window of another view, which only a top-level window reaches);
+ * navigate points the window at a URL (resolved already; 0, ENOENT, EACCES when
+ * the sender may not move it, ENOBUFS or ENOMEM); name tells
  * the embedder the name the top-level window of a frame of another agent gave itself (window.name), which
  * the frame's next documents keep (NULL: no such window); info
  * tells whether it is closed or how many frames it has.  The calls are
@@ -855,6 +896,18 @@ struct bind_remote_calls {
 	int (*locks)(void *context, const struct bind_lock_calls **calls, void **calls_context);
 	/* Tells the frame of another agent the iframe element shows the state of the full screen (an enum browser_fullscreen). */
 	void (*fullscreen)(void *context, struct dom_element *element, int state);
+	/*
+	 * The user's activation the agents of a view share.  GIVE: the window's user acted at now, which its top-level window
+	 * hears.  READ: *given is when a frame of another agent last gave one, *used when any window of the view last used one
+	 * up (0: never).  USE: takes the activation of the time *given for the whole view at now, and returns 1, or 0 when the
+	 * view used one up at that time or later (of windows that ask at once, one gets it).  GIVE and READ return 0.  NULL: none.
+	 */
+	int (*activation)(void *context, int op, uint64_t now, uint64_t *given, uint64_t *used);
+	/*
+	 * What from, a top-level window, asks (op, a BIND_OPENER_) of the window of another view a number names.  0, ENOENT (no
+	 * such window for it), EACCES or ENOMEM.  NULL: it reaches none.
+	 */
+	int (*opener)(void *context, struct bind_window *from, int op, uint64_t number, struct wb_buffer *text, uint64_t *answer);
 };
 
 /* What an element asks of a pointer's capture (bind_host.pointer_capture). */
@@ -981,6 +1034,8 @@ struct bind_clipboard_calls {
 #define BIND_FOCUS_FRAGMENT	8
 /* Or the element around a text a URL names: only Tab's starting point moves there; the focus stays where it is. */
 #define BIND_FOCUS_START	9
+/* Or the element is about to leave its document: a blur() that tells no end of what an input method composes in it. */
+#define BIND_FOCUS_LEAVE	10
 /* Or-ed into a focus()'s how: the scroll stays (preventScroll); otherwise the element is brought into view. */
 #define BIND_FOCUS_KEEP_SCROLL	0x100
 
@@ -1262,6 +1317,8 @@ struct bind_host {
 	int (*scroll_smooth)(void *context, double x, double y);
 	/* Brings the scroll that moves by itself to where it is at the time now; returns whether it goes on (may be NULL). */
 	int (*scroll_motion)(void *context, double now);
+	/* At the first rendering update: whether a view transition carried to the document is revealed, with its types (may be NULL). */
+	int (*transition_reveal)(void *context, struct vm_string **types, size_t capacity, size_t *count);
 	/* The animation frames of a round of timers ran their callbacks: the rendering update after the last of them happens (may be NULL). */
 	void (*rendering)(void *context);
 	/* Whether a round of timers should end now, its rest left for the next round (an input waits; may be NULL: never). */
@@ -1454,6 +1511,8 @@ struct bind_host {
 	int (*css_animation_sync)(void *context, struct dom_node *root, uint32_t serial, uint32_t *revision, double *motion_time, struct css_motion_listed *out);
 	/* Controls a CSS animation or transition by serial: 0 query elapsed, 1 pause, 2 play, 3 set currentTime (seconds), 4 finish, 5 cancel, 6 hold, 7 start. 0, ENOENT or EINVAL (may be NULL). */
 	int (*css_animation_control)(void *context, struct dom_document *document, uint32_t serial, int operation, double time, double *elapsed);
+	/* Writes an edge of the animation-range of an element's CSS animation as a script gave it (may be NULL): 0, EINVAL or ENOENT. */
+	int (*css_animation_range)(void *context, struct dom_element *element, uint32_t serial, int end, const uint16_t *units, size_t length);
 	/* Populates from and to styles with the start and end values of the active CSS transition identified by serial, and reports its property name. 0 or ENOENT (may be NULL). */
 	int (*css_transition_endpoints)(void *context, struct dom_document *document, uint32_t serial, struct css_style *from, struct css_style *to, const char **property);
 	/*
@@ -1462,6 +1521,11 @@ struct bind_host {
 	 * rate that time runs at (negative backwards), which runs (state 1) or is held (2); state 0 ends it.  0 or ENOMEM (may be NULL).
 	 */
 	int (*script_animation)(void *context, struct dom_element *element, uint32_t id, const uint16_t *keyframes, size_t length, const struct css_animation *timing, const char *easing, double current, double rate, int state);
+	/*
+	 * Holds an element's script animation of a number at another time (seconds) of its progress timeline, which stands at its
+	 * boundary or not; nothing else of it changes.  Gives 1 when it shows another value (may be NULL).
+	 */
+	int (*script_animation_time)(void *context, struct dom_element *element, uint32_t id, double current, int edge);
 	/*
 	 * The last change the page's styles saw of a property the prelude moves (by its CSS name) of an element: 1 with a number that tells
 	 * it, the seconds its transition has run by the page's clock (0 until its first frame) and the value before it (units the page keeps
@@ -1520,7 +1584,8 @@ struct bind_host {
 	 * leaves the element if it has it), or moves it into a dialog or a popover that was just shown (BIND_FOCUS_DIALOG,
 	 * _POPOVER: to the element of it that takes it, which settles the document's autofocus), or into the element's
 	 * document as its window's focus() does (BIND_FOCUS_WINDOW), or to where a fragment navigation went
-	 * (BIND_FOCUS_FRAGMENT), or only moves Tab's starting point (BIND_FOCUS_START).  Nothing happens for an element that cannot be
+	 * (BIND_FOCUS_FRAGMENT), or only moves Tab's starting point (BIND_FOCUS_START), or does what blur() does for an
+	 * element about to leave its document (BIND_FOCUS_LEAVE).  Nothing happens for an element that cannot be
 	 * focused; the events run before focus returns.
 	 */
 	struct dom_element *(*focused)(void *context, struct dom_document *document);
@@ -1637,6 +1702,11 @@ struct bind_mouse {
 	double delta_x;
 	double delta_y;
 	int detail;
+	/* How far the pointer went since the move before, in the units of client_x and client_y; 0 for an event that is no move. */
+	double movement_x;
+	double movement_y;
+	/* A mousedown whose press made the user's activation at its pointerdown already makes none of its own. */
+	int press_activated;
 };
 
 /*
@@ -1680,6 +1750,8 @@ struct bind_window;
 /* Windows of other agents (remote.c). */
 void bind_tape_init(struct bind_tape *tape);
 void bind_tape_release(struct bind_tape *tape);
+/* Tells whether a tape may be stored: 0 for one that holds a WebAssembly.Module, which only a message carries. */
+int bind_tape_stored(const struct bind_tape *tape);
 void bind_window_set_remote(struct bind_window *window, const struct bind_remote_calls *calls, void *context, int framed, int parent_is_top);
 /* Tells a framed window the origins of the documents of other agents that embed it, nearest first, each ended by LF. */
 int bind_window_set_embedder_origins(struct bind_window *window, const char *origins, size_t length);
@@ -1700,6 +1772,8 @@ int bind_worker_script_units(const unsigned char *bytes, size_t length, struct w
 int bind_worker_open(struct bind_window *window);
 int bind_remote_deliver(struct bind_window *window, struct bind_tape *tape, const char *origin, const char *target_origin,
     const struct bind_remote_source *source);
+/* The object by which a top-level window sees the one of another view a number names (the same one each time).  0 or a fatal error. */
+int bind_opener_proxy(struct bind_window *window, uint64_t number, vm_value *value);
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
 struct bind_origin;
 struct bind_post;
@@ -2018,7 +2092,14 @@ void bind_window_reveal_arm(struct bind_window *window);
 /* Nonzero broken: a shown view transition cannot go on and is skipped once the next rendering update is done; 0: it has ended (timer.c). */
 void bind_window_view_transition_break(struct bind_window *window, int broken);
 /* Fires pageswap at a window about to be left for next's document (session.c). */
-int bind_fire_page_swap(struct bind_window *window, struct bind_window *next, int type, int shared);
+/* The most types of a view transition across documents handed to the script side. */
+#define BIND_TRANSITION_TYPES	16U
+int bind_fire_page_swap(struct bind_window *window, struct bind_window *next, int type, int shared, struct vm_string *const *types, size_t type_count,
+    int transition, int running, int *live);
+/* Settles the view transition pageswap gave (failed: the old state could not be taken). */
+int bind_page_swap_done(struct bind_window *window, int failed);
+/* The document has a view transition carried to it: its first rendering update runs, and asks the host (transition_reveal). */
+void bind_window_reveal_transition(struct bind_window *window);
 int bind_fire_frame_page_swap(struct bind_window *window, const char *url, int shared);
 /* Unloads the documents of the frames below the window's document (each before its own frames'), then retires them. */
 int bind_window_unload_frames(struct bind_window *window);
@@ -2139,13 +2220,23 @@ void bind_document_set_last_modified(struct bind_window *window, int64_t seconds
 /* Sets the HTTP status code of the response the document of window came from (0: not from an HTTP response). */
 void bind_window_set_response_status(struct bind_window *window, int status);
 /*
+ * The number reserved for a window a page asked for, with how to give it back.  One holder has it at a time: who passes it
+ * on sets its own number to 0.  drop may be called on any thread.
+ */
+struct bind_open_ticket {
+	uint64_t number;
+	void (*drop)(void *context, uint64_t number);
+	void *context;
+};
+void bind_open_ticket_drop(struct bind_open_ticket *ticket);
+/*
  * A new window a top-level window's script asked for: its location (resolved, absolute), its name ("" for _blank),
  * the location of the document that asked ("" for none, as for an opaque one: no Referer is sent from it) and the location
  * its permission to open local files is judged from (base; about:blank for none), that document's origin (as the program's storage names it),
  * the method ("POST" with a body and its content type, else NULL), the sandboxing flags the window is born in, whether
  * it has no opener, the referrer policy (a NET_REFERRER_*) the request was made under, whether window.open()'s features
- * ask for a popup window, the size of its page they ask for in CSS pixels (0 for none), and whether the person asked
- * for it in a window behind the page.
+ * ask for a popup window, the size of its page they ask for in CSS pixels (0 for none), whether the person asked
+ * for it in a window behind the page, and the number reserved for the window (none: 0).
  */
 struct bind_open_request {
 	char *url;
@@ -2164,6 +2255,7 @@ struct bind_open_request {
 	unsigned width;
 	unsigned height;
 	int background;
+	struct bind_open_ticket ticket;
 };
 int bind_take_open(struct bind_window *window, struct bind_open_request *request);
 /*
@@ -2186,7 +2278,8 @@ int bind_window_fullscreen_frame(struct dom_element *element, unsigned permissio
 /* Tells whether the window's request that waits for the program's answer is one of its frames'. */
 int bind_window_fullscreen_relayed(const struct bind_window *window);
 void bind_open_request_release(struct bind_open_request *request);
-int bind_window_request_open(struct bind_window *window, const struct bind_open_request *request);
+/* Keeps a copy of request on the top-level window; takes the request's ticket when it returns 0 and kept the request. */
+int bind_window_request_open(struct bind_window *window, struct bind_open_request *request);
 /* Fills the fields of request that come from the window asking: its document's locations (source and base), its origin and the sandboxing flags it passes on (the caller frees source, base and opener_origin). */
 int bind_open_request_fill(struct bind_window *requester, struct bind_open_request *request);
 /* Sets (on) or clears whether the window is running the listeners of its beforeunload event, in which it may open no windows. */
@@ -2216,6 +2309,8 @@ struct bind_history_copy;
 void bind_window_set_history(struct bind_window *window, uint32_t before, uint32_t after);
 uint32_t bind_window_history_own(const struct bind_window *window);
 uint32_t bind_window_history_at(const struct bind_window *window);
+/* Tells a top-level window that its page is shown (shown nonzero), from when on it hears the activations of frames of other agents, or put away. */
+void bind_window_activation_hear(struct bind_window *window, int shown);
 /* A user's press or key reached a window's document (or a frame in it): the program's Back and Forward stop at each of its entries. */
 void bind_window_history_touch(struct bind_window *window);
 /* Whether one did. */
@@ -2719,12 +2814,23 @@ int bind_performance_paint(struct bind_window *window, double time);
 /*
  * Web Audio (web-audio.c).  bind_web_audio_process tells the scripts of a page what its audio contexts came to since
  * the last call; bind_web_audio_busy tells whether a context of the page computes something a script waits for,
- * bind_web_audio_sounding whether one is heard, and bind_web_audio_leave ends every context of a page that goes,
- * without a wait.  host is the page's (bind_host.context).
+ * bind_web_audio_sounding whether one is heard, bind_web_audio_put_away holds the contexts of a page kept for the
+ * history (away nonzero) or lets them go on as it is shown again, and bind_web_audio_leave ends every context of a page
+ * that goes, without a wait.  host is the page's (bind_host.context).
  */
 void bind_web_audio_process(void *host);
 int bind_web_audio_busy(void *host);
 int bind_web_audio_sounding(void *host);
+void bind_web_audio_put_away(void *host, int away);
 void bind_web_audio_leave(void *host);
+
+/*
+ * The WebAssembly modules scripts wait for while they are compiled away from the page's thread (wasm-compile.c).
+ * bind_wasm_process ends those done, bind_wasm_busy tells whether a script of the page waits for one, and
+ * bind_wasm_leave lets go of all of a page that goes, without a wait.  host is the page's (bind_host.context).
+ */
+void bind_wasm_process(void *host);
+int bind_wasm_busy(void *host);
+void bind_wasm_leave(void *host);
 
 #endif

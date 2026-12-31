@@ -76,7 +76,7 @@ static int xe_blit_order(int32_t *first, int32_t *second, int mirror);
 static int xe_execute_image_blit(struct xe_vk_session *session, const struct xe_gfx_op *op);
 static int xe_image_blit_plane(struct xe_vk_session *session, const struct xe_gfx_op *op, uint32_t plane, const struct xe_gfx_rect *src_rect, const struct xe_gfx_rect *dst_rect, int linear);
 static int xe_image_blit_depth(struct xe_vk_session *session, const struct xe_gfx_op *op, uint32_t plane, const struct xe_gfx_rect *src_rect, const struct xe_gfx_rect *dst_rect, int linear);
-static int xe_draw_refusal_skipped(const struct xe_vk_session *session, uint64_t sends, int error);
+static int xe_draw_refusal_skipped(int error);
 static int xe_execute_image_resolve(struct xe_vk_session *session, const struct xe_gfx_op *op);
 static int xe_resolve_samples(struct xe_vk_session *session, const struct xe_gfx_image *src, const struct xe_gfx_surface *src_surface, const struct xe_gfx_surface *dst_surface, const struct xe_gfx_rect *src_rect, const struct xe_gfx_rect *dst_rect);
 static int xe_execute_color_resolve(struct xe_vk_session *session, const struct xe_gfx_draw_state *state);
@@ -111,7 +111,6 @@ drv_xe_gfx_command_graphics(
 	struct xe_gfx_draw_state *state,
 	const struct xe_gfx_op *op)
 {
-	uint64_t sends;
 	int error;
 
 	/* Runs the operation by its kind. */
@@ -156,9 +155,8 @@ drv_xe_gfx_command_graphics(
 	case XE_GFX_OP_DRAW_INDEXED:
 	case XE_GFX_OP_DRAW_INDIRECT:
 		/* Draws once for each view; a draw refused on its own is left out. */
-		sends = session->gpu_sends;
 		error = xe_execute_views(session, state, op);
-		error = xe_draw_refusal_skipped(session, sends, error);
+		error = xe_draw_refusal_skipped(error);
 		break;
 	case XE_GFX_OP_QUERY_BEGIN:
 	case XE_GFX_OP_QUERY_RESET:
@@ -1507,22 +1505,21 @@ xe_image_blit_depth(
 }
 
 /*
- * Turns a draw the path refused before any of it ran into a skipped draw:
- * EINVAL or ENOTSUP with no batch sent to the GPU during the draw (the
+ * Turns a draw the path refused into a skipped draw: EINVAL or ENOTSUP (the
  * refused draw was taken back out of the batch, or never went in) leaves
  * the draw out and lets the command buffer go on, so the operations
  * around it run and the session is not lost for one draw it cannot do.
- * The refusal was logged where it was made.  Any other error, or one after
- * a batch went to the GPU during the draw, is returned as it is.
+ * What the batch held may have run to its end during the draw, which
+ * changes nothing: a batch that fails on the GPU never reports these two.
+ * The refusal was logged where it was made.  Any other error is returned
+ * as it is.
  */
 static int
 xe_draw_refusal_skipped(
-	const struct xe_vk_session *session,
-	uint64_t sends,
 	int error)
 {
 	/* A refusal of the draw alone: left out. */
-	if ((error == EINVAL || error == ENOTSUP) && session->gpu_sends == sends) {
+	if (error == EINVAL || error == ENOTSUP) {
 		kern_logf("xe: vk: the refused draw is left out; the command buffer goes on\n");
 		return 0;
 	}

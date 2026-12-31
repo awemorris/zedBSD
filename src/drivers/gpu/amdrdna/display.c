@@ -274,7 +274,7 @@ amdrdna_a6_takeover(
 	int error;
 
 	/* Says the stage starts. */
-	amdrdna_mark("A6 begin");
+	amdrdna_note("A6 begin");
 	display = &device->display;
 
 	/* With amdrdna.disp.own=0 the firmware keeps its display. */
@@ -330,7 +330,7 @@ amdrdna_a6_takeover(
 	 */
 
 	/* Marks the result. */
-	amdrdna_mark("A6 ok refresh=%u.%03uHz %ux%u stride=%u hotplug=%d",
+	amdrdna_note("A6 ok refresh=%u.%03uHz %ux%u stride=%u hotplug=%d",
 	    (unsigned)(display->refresh_millihz / 1000U),
 	    (unsigned)(display->refresh_millihz % 1000U),
 	    (unsigned)display->width,
@@ -443,7 +443,7 @@ display_check_bars(
 	spin_unlock_irqrestore(&display->lock, irq);
 
 	/* Marks the result. */
-	amdrdna_mark("A6 bars ok flip pending=0 latch=%lluus back=%u hold=%ums frames=%llu frame_irq=%llu flip_irq=%llu/2 refresh=%u.%03uHz %ux%u stride=%u underflow=%u/%u hotplug=%d",
+	amdrdna_note("A6 bars ok flip pending=0 latch=%lluus back=%u hold=%ums frames=%llu frame_irq=%llu flip_irq=%llu/2 refresh=%u.%03uHz %ux%u stride=%u underflow=%u/%u hotplug=%d",
 	    (unsigned long long)latch_us,
 	    back == display->console ? 1U : 0U,
 	    hold_ms,
@@ -477,7 +477,7 @@ amdrdna_a7_cursor(
 	bool wanted;
 
 	/* Says the stage starts. */
-	amdrdna_mark("A7 begin");
+	amdrdna_note("A7 begin");
 	display = &device->display;
 
 	/* With amdrdna.disp.own=0 the firmware keeps its display. */
@@ -514,7 +514,7 @@ amdrdna_a7_cursor(
 	display->cursor_ready = true;
 
 	/* Marks the result. */
-	amdrdna_mark("A7 ok cursor %ux%u at 0x%llx hidden",
+	amdrdna_note("A7 ok cursor %ux%u at 0x%llx hidden",
 	    DISPLAY_CURSOR_SIDE,
 	    DISPLAY_CURSOR_SIDE,
 	    (unsigned long long)amdrdna_display_address(device, display->cursor_vram));
@@ -617,7 +617,7 @@ display_check_cursor(
 	}
 
 	/* Marks the moves. */
-	amdrdna_mark("A7 cursor check ok shown=1 pending=0 moves=%u hidden=1", moves);
+	amdrdna_note("A7 cursor check ok shown=1 pending=0 moves=%u hidden=1", moves);
 
 	/* Succeeded: the cursor showed, moved and hid. */
 	return 0;
@@ -641,7 +641,7 @@ amdrdna_display_stop(
 
 	/* Puts everything back. */
 	takeover_give_back(device);
-	amdrdna_mark("shutdown: the display is the firmware's again");
+	amdrdna_note("shutdown: the display is the firmware's again");
 }
 
 /*
@@ -987,7 +987,7 @@ amdrdna_display_frames_grow(
 		amdrdna_vram_give(device, true, old[frame], old_bytes);
 
 	/* Says what the frames grew to. */
-	amdrdna_mark("display frames: grown from %lluB to %lluB each", (unsigned long long)old_bytes, (unsigned long long)bytes);
+	amdrdna_note("display frames: grown from %lluB to %lluB each", (unsigned long long)old_bytes, (unsigned long long)bytes);
 
 	/* Succeeded: the frames hold the size. */
 	return 0;
@@ -1478,7 +1478,7 @@ amdrdna_display_console_clear(
 	drv_pci_device_unmap_bar(device->pci, &mapping);
 
 	/* Marks the paint and its time. */
-	amdrdna_mark("display: the console's surface painted black (%llu KiB in %llu us)",
+	amdrdna_note("display: the console's surface painted black (%llu KiB in %llu us)",
 	    (unsigned long long)((range->end - range->start) >> 10),
 	    (unsigned long long)(amdrdna_display_now_us() - started));
 
@@ -2570,10 +2570,10 @@ display_hotplug_other(
 
 	/* A monitor that came asks the thread; one that went is only said. */
 	if (level && !was) {
-		amdrdna_mark("display: a monitor was connected to hot-plug line %u (another output)", line);
+		amdrdna_note("display: a monitor was connected to hot-plug line %u (another output)", line);
 		amdrdna_hotplug_request(device);
 	} else if (!level && was) {
-		amdrdna_mark("display: the monitor on hot-plug line %u was disconnected (another output)", line);
+		amdrdna_note("display: the monitor on hot-plug line %u was disconnected (another output)", line);
 	}
 }
 
@@ -2651,9 +2651,9 @@ display_hotplug(
 	/* Tells the pollers of the display's events, outside the lock. */
 	if (changed) {
 		if (level) {
-			amdrdna_mark("display: a monitor was connected to hot-plug line %u", display->hotplug);
+			amdrdna_note("display: a monitor was connected to hot-plug line %u", display->hotplug);
 		} else {
-			amdrdna_mark("display: the monitor on hot-plug line %u was disconnected", display->hotplug);
+			amdrdna_note("display: the monitor on hot-plug line %u was disconnected", display->hotplug);
 		}
 
 		/* Signals the display-event fences and wakes whoever polls the GPU device for the display's events. */

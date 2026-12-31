@@ -875,7 +875,7 @@ link_said(
 {
 	/* A trained link. */
 	if (result->ok) {
-		amdrdna_mark("dp link on rate=0x%02x lanes=%u pattern=%u cr=%u eq=%u set=0x%02x tries=%u settings=%u status=%02x %02x %02x ok",
+		amdrdna_note("dp link on rate=0x%02x lanes=%u pattern=%u cr=%u eq=%u set=0x%02x tries=%u settings=%u status=%02x %02x %02x ok",
 		    (unsigned)config->rate,
 		    (unsigned)config->lanes,
 		    (unsigned)result->pattern,

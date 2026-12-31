@@ -12,8 +12,10 @@
  * buffer.  The context's news (context.h) tell of the ended sources, of the
  * blocks of script processors, of each stop and of the end.  A computing that
  * needs a script processor's answer leaves its thread until
- * webaudio_offline_answered.  Every call may be made from the thread of the
- * scripts while the computing goes on.
+ * webaudio_offline_answered.  Another thread may take the computing of a
+ * context over (webaudio_offline_take) and do it in turns of its own until it
+ * gives it back.  Every call may be made from the thread of the scripts while
+ * the computing goes on.
  */
 
 #ifndef KEILAND_BROWSER_WEBAUDIO_OFFLINE_H
@@ -50,5 +52,21 @@ int webaudio_offline_stopped(struct webaudio_context *context);
 
 /* Whether it computes, waits for a thread or for a script, or has news not taken yet. */
 int webaudio_offline_busy(struct webaudio_context *context);
+
+/*
+ * Has the caller compute a context, started or not, instead of the engine's
+ * threads; wake as webaudio_live_take's.  The caller keeps the context while
+ * it takes it.  0, EBUSY or ENOMEM.
+ */
+int webaudio_offline_take(struct webaudio_context *context, void (*wake)(void *owner), void *owner);
+
+/*
+ * Computes until a monotonic time: 1 when more can be computed now, 0 when
+ * there is nothing to do until the wake.  A time of 0 computes nothing.
+ */
+int webaudio_offline_turn(struct webaudio_context *context, uint64_t until_ns);
+
+/* Gives what is left to the engine's threads. */
+void webaudio_offline_give(struct webaudio_context *context);
 
 #endif

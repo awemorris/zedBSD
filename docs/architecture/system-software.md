@@ -131,7 +131,11 @@ command).
   `EFI/ZEDBSD/BOOTX64.EFI` if that file is there, else to
   `EFI/BOOT/BOOTX64.EFI`, but only when that file holds the UTF-16LE text
   `\ZEDBSD.CFG` (the mark of zedBSD's loader), so another system's loader is
-  never replaced; sysinst never makes a loader that is not there. A file that
+  never replaced; sysinst never makes a loader that is not there. These names,
+  and those of the files beside the loader, are found whatever the case of
+  their ASCII letters and are used as they are on the disk, because another
+  system may have written them and the file system finds a name of FAT32 only
+  as it was written. A file that
   is the release's already is not written. A new file is written beside the old
   one as `BOOTX64.NEW`, flushed, read back and renamed over it. Before that, the
   loader being replaced is kept as `BOOTX64.OLD` (written as `BOOTX64.TMP`,
@@ -143,10 +147,24 @@ command).
   `/boot/efi`, no loader in it, or one that is not zedBSD's is a
   note (with `-m` the line `NOTE loader-not-updated: REASON`), not a failure; a
   write that fails is a warning and exit status 3, the kernel being in place
-  already. Because the kernel is placed by the sysinst that is running (the new one is brought by
-  the root file system), the first upgrade to a release that has this does not
-  place the loader; the next that replaces the kernel, or `upgrade -f kernel`,
-  does.
+  already.
+- The loader also follows a kernel that stays. The last step of every upgrade
+  that nothing failed in (`su_base_after`, so the new sysinst does it too after
+  the root file system) compares the loader's record
+  `/var/db/sysinst/loader` with the kernel's: with no record, or a kernel of a
+  newer release, it fetches the kernel's archive of the kernel's own release
+  (from the kept description of the releases), places only its loader and
+  writes the record. So a machine whose kernel was upgraded by a sysinst that
+  did not place the loader gets it at the next upgrade, at the cost of one
+  download for each release. The record is written for a loader that was
+  placed or found to be the release's, and for a release with no loader; a
+  failure leaves none, so that the next upgrade tries again (exit 3 when the
+  kernel or the root file system was put in place, else 1). A loader put back
+  by hand stays until the kernel's release changes, and `kernel previous` does
+  not take the loader back. Nothing is fetched when there is no `/boot/efi`, or
+  no loader there that may be replaced; the latter is told with the line
+  `NOTE loader-advice: TEXT`. `-n` names the download as `PLAN loader`. Only
+  x86_64 has a loader.
 - The release is chosen from the description of the releases: the newest that
   is not a nightly build; with `-p` the newest nightly build; with `-p VER` the
   release of that tag, which is taken even when older than what is installed.

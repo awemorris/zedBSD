@@ -31,6 +31,7 @@
 #include "bind/internal.h"
 #include "base/stats.h"
 
+#include <errno.h>
 #include <math.h>
 #include <string.h>
 
@@ -68,7 +69,7 @@ struct page_timeline_definer {
  */
 struct page_timeline_place {
 	const struct layout_box *box;
-	/* Nonzero when the box is the element's: its own moves are the element's, and rect is not set. */
+	/* Nonzero when the box is the element's, and rect is not set. */
 	int own;
 	struct layout_rect rect;
 };
@@ -101,8 +102,10 @@ static int page_timeline_define(struct page_timeline_table *table, struct dom_el
 static int page_timeline_scrolls(const struct layout_box *box);
 static int page_timelines_lend(struct page *page, struct dom_document *document, struct page_timeline_view *view, struct page_snap_view *lent);
 static int page_timeline_insets(const struct page_timeline_view *view, const struct bind_timeline_query *query, struct css_length *insets);
+static int page_timeline_length(const struct page_timeline_view *view, const struct bind_timeline_query *query, double *length);
 static struct dom_element *page_timeline_scrolling(const struct page_timeline_view *view);
 static int page_timeline_potentially_scrolls(const struct layout_box *box);
+static void page_timelines_tell(struct bind_window *window, struct css_motions *motions);
 
 /*
  * Samples the timelines before the frame's callbacks
@@ -140,6 +143,8 @@ page_timeline_tick(
 	}
 	if (borrowed)
 		page_snap_return(page, &lent);
+	if (motions != NULL)
+		page_timelines_tell(window, motions);
 
 	/* The timelines scripts hold read where their scrollers are; a frame's are measured again each time (serial 0). */
 	if (window->script_timelines != 0U)
@@ -154,31 +159,50 @@ int
 page_timelines_settle(
 	struct page *page)
 {
+	int relayout;
+
+	/* Only a page with a clock on a scroll timeline. */
+	if (page->window == NULL)
+		return 0;
+	relayout = page_timelines_settle_clocks(page, 1);
+	if (page->motions != NULL)
+		page_timelines_tell(page->window, page->motions);
+
+	/* The timelines scripts hold are sampled on this layout too. */
+	if (page->window->script_timelines != 0U && bind_timeline_sample(page->window, 1, page->layout_serial))
+		relayout = 1;
+	return relayout;
+}
+
+/*
+ * Samples the clocks of the page's CSS animations on progress timelines after
+ * a layout (phase 1), or after one a script forced (phase 2: only those not
+ * measured yet, so that a script's question is answered without measuring one
+ * a second time).  Returns 1 when one more layout is wanted.
+ */
+int
+page_timelines_settle_clocks(
+	struct page *page,
+	int phase)
+{
 	struct page_timeline_view view;
 	struct page_snap_view lent;
 	int relayout;
 	int borrowed;
 
-	/* Only a page with a clock on a scroll timeline. */
-	if (page->window == NULL)
+	if (page->motions == NULL || css_motions_timelines(page->motions) == 0U)
+		return 0;
+	memset(&view, 0, sizeof(view));
+	view.page = page;
+	view.window = page->window;
+	view.table = &page->timelines;
+	view.serial = page->layout_serial;
+	borrowed = page_timelines_lend(page, page->document, &view, &lent);
+	if (!borrowed)
 		return 0;
 	relayout = 0;
-	if (page->motions != NULL && css_motions_timelines(page->motions) != 0U) {
-		memset(&view, 0, sizeof(view));
-		view.page = page;
-		view.window = page->window;
-		view.table = &page->timelines;
-		view.serial = page->layout_serial;
-		borrowed = page_timelines_lend(page, page->document, &view, &lent);
-		if (!borrowed)
-			return 0;
-		css_motions_timelines_sample(page->motions, 1, page_timeline_measure, &view, page->layout_serial, &relayout);
-		page_snap_return(page, &lent);
-	}
-
-	/* The timelines scripts hold are sampled on this layout too. */
-	if (page->window->script_timelines != 0U && bind_timeline_sample(page->window, 1, page->layout_serial))
-		relayout = 1;
+	css_motions_timelines_sample(page->motions, phase, page_timeline_measure, &view, page->layout_serial, &relayout);
+	page_snap_return(page, &lent);
 	return relayout;
 }
 
@@ -217,6 +241,7 @@ page_child_timelines_settle(
 	view.serial = page->layout_serial;
 	css_motions_timelines_sample(window->motions_state->motions, 1, page_timeline_measure, &view, page->layout_serial, &relayout);
 	page_timeline_table_release(&table);
+	page_timelines_tell(window, window->motions_state->motions);
 	return relayout;
 }
 
@@ -259,7 +284,8 @@ page_timeline_table_release(
  * Measures the timeline a script holds (bind_host.script_timeline): 1 when it
  * is active, 0 when it is inactive (another document, no box, no scroll
  * container, nothing to scroll), -1 when only a layout could tell and none is
- * wanted.  A frame's document is laid out for every measure.
+ * wanted.  A frame's document is laid out for every measure.  A query of a
+ * length (query->length_text) gives 1 with measure->length alone.
  */
 int
 page_timeline_script(
@@ -281,6 +307,8 @@ page_timeline_script(
 	/* The element measured: a scroll timeline's scroller or a view timeline's subject, of this window's document. */
 	page = context;
 	element = query->source != NULL ? query->source : query->subject;
+	if (query->length_text != NULL && query->subject != NULL)
+		element = query->subject;
 	if (element == NULL || element->node.document != window->document)
 		return 0;
 	if (!query->layout && window->frame == NULL && (!page->laid_out || page_needs_layout(page)))
@@ -295,6 +323,14 @@ page_timeline_script(
 	if (!borrowed)
 		return 0;
 	view.serial = page->layout_serial;
+
+	/* A length in the style of the element's box. */
+	if (query->length_text != NULL) {
+		memset(measure, 0, sizeof(*measure));
+		active = page_timeline_length(&view, query, &measure->length);
+		page_snap_return(page, &lent);
+		return active;
+	}
 
 	/* The timeline, as scroll() or view() of the element would ask for it. */
 	memset(&state, 0, sizeof(state));
@@ -319,10 +355,12 @@ page_timeline_script(
 		measure->scroll = measure->direction * position;
 		measure->horizontal = state.horizontal;
 		measure->scroller = state.document ? NULL : state.source;
-		if (state.view)
+		if (state.view) {
 			memcpy(measure->edge, state.edge, sizeof(measure->edge));
-		else
+			measure->scroll_length = state.scroll_length;
+		} else {
 			measure->edge[3] = fabs(state.range);
+		}
 	}
 	page_snap_return(page, &lent);
 	return active;
@@ -380,6 +418,124 @@ page_timeline_script_source(
 	return element;
 }
 
+/*
+ * Tells the window's animation events of the clocks on progress timelines
+ * whose phase or iteration a sample changed (op 7 of the animation hook).  The
+ * changes are listed first, as telling one may move the table.
+ */
+static void
+page_timelines_tell(
+	struct bind_window *window,
+	struct css_motions *motions)
+{
+	const struct css_timeline_change *change;
+	struct wb_vector changes;
+	struct wb_vector elements;
+	vm_value element;
+	size_t mark;
+	size_t index;
+	int error;
+
+	if (css_motions_timelines(motions) == 0U)
+		return;
+	wb_vector_init(&changes, sizeof(struct css_timeline_change));
+	wb_vector_init(&elements, sizeof(vm_value));
+	(void)css_motions_timelines_changes(motions, &changes);
+
+	/* The elements are kept alive while the hook runs (it may collect). */
+	mark = vm_pin_enter(window->realm->heap);
+	error = 0;
+	for (index = 0; index < changes.count && error == 0; index++) {
+		change = wb_vector_at(&changes, index);
+		element = vm_value_cell(&change->element->node.cell);
+		error = wb_vector_push(&elements, &element);
+	}
+	if (error == 0) {
+		vm_pin_wb_vector(window->realm->heap, &elements);
+		for (index = 0; index < changes.count; index++) {
+			change = wb_vector_at(&changes, index);
+			(void)bind_animation_sync(window, 7, change->element, NULL, (double)change->serial, (double)change->phase, change->iteration, 0U);
+		}
+	}
+	vm_pin_leave(window->realm->heap, mark);
+	wb_vector_release(&elements);
+	wb_vector_release(&changes);
+}
+
+/*
+ * Writes an edge of the animation-range of an element's CSS animation from a
+ * script's text, computed with the element's style (bind_host.css_animation_range).
+ * Gives ENOENT for an element with no window or box (it has no animation).
+ */
+int
+page_css_animation_range(
+	void *context,
+	struct dom_element *element,
+	uint32_t serial,
+	int end,
+	const uint16_t *units,
+	size_t length)
+{
+	struct page_timeline_view view;
+	struct page_snap_view lent;
+	struct page_timeline_place place;
+	struct css_range_edge edge;
+	struct css_motions *motions;
+	struct bind_window *window;
+	struct css_engine *engine;
+	struct page *page;
+	int borrowed;
+	int width;
+	int height;
+	int error;
+	int found;
+
+	/* The window of the element's document, and the layout of it. */
+	page = context;
+	window = element->node.document->view;
+	if (window == NULL)
+		return ENOENT;
+	memset(&view, 0, sizeof(view));
+	view.page = page;
+	view.window = window;
+	view.table = &page->timelines;
+	borrowed = page_timelines_lend(page, window->document, &view, &lent);
+	if (!borrowed)
+		return ENOENT;
+
+	/* The edge, with the element's box's style. */
+	error = ENOENT;
+	found = page_timeline_place(&view, element, &place);
+	engine = page->css;
+	if (window->frame != NULL && bind_window_child_styles(window, &engine, &width, &height) != 0)
+		engine = NULL;
+	if (found && place.box->style != NULL && engine != NULL)
+		error = css_engine_timeline_edge(engine, units, length, place.box->style, end, &edge);
+	page_snap_return(page, &lent);
+	if (error != 0)
+		return error;
+
+	/* The clock of the window's table. */
+	motions = page->motions;
+	if (window->frame != NULL)
+		motions = window->motions_state != NULL ? window->motions_state->motions : NULL;
+	if (motions == NULL)
+		return ENOENT;
+	error = css_motions_animation_range(motions, serial, end, &edge);
+	if (error != 0)
+		return error;
+	if (window->frame != NULL) {
+		window->motions_state->control_clean = 0;
+		window->motions_state->wake = 1;
+	} else {
+		page->motions_control_clean = 0;
+	}
+	(void)bind_rendering_request(window);
+
+	/* Succeeded: the edge is written. */
+	return 0;
+}
+
 /* Computes a script's view timeline's insets with the style of its subject's box; returns 0 without a box or a cascade. */
 static int
 page_timeline_insets(
@@ -414,6 +570,50 @@ page_timeline_insets(
 		if (status != 0)
 			return 0;
 	}
+	return 1;
+}
+
+/*
+ * Computes the pixels a query's offset of animation-range stands for, with the
+ * style of the box of its subject (of its source without one); returns 0
+ * without a box or a cascade, or for a text that is not an offset.
+ */
+static int
+page_timeline_length(
+	const struct page_timeline_view *view,
+	const struct bind_timeline_query *query,
+	double *length)
+{
+	struct page_timeline_place place;
+	struct css_range_edge edge;
+	struct css_engine *engine;
+	struct dom_element *element;
+	double zoom;
+	int width;
+	int height;
+	int status;
+	int found;
+
+	/* The element's box and the cascade of its document. */
+	element = query->subject != NULL ? query->subject : query->source;
+	found = page_timeline_place(view, element, &place);
+	if (!found || place.box->style == NULL)
+		return 0;
+	engine = view->page->css;
+	if (view->window->frame != NULL) {
+		status = bind_window_child_styles(view->window, &engine, &width, &height);
+		if (status != 0)
+			return 0;
+	}
+	if (engine == NULL)
+		return 0;
+
+	/* The offset as an edge of the range computes it, in the layout's pixels and back. */
+	status = css_engine_timeline_edge(engine, query->length_text, query->length_text_length, place.box->style, 0, &edge);
+	if (status != 0 || edge.name != CSS_RANGE_PLAIN)
+		return 0;
+	zoom = view->zoom > 0.0 ? view->zoom : 1.0;
+	*length = (double)css_length_at(&edge.offset, (float)(query->length_basis * zoom)) / zoom;
 	return 1;
 }
 
@@ -568,6 +768,9 @@ page_timeline_find(
 	state->port = 0.0;
 	state->scroll_length = 0.0;
 	state->zoom = 1.0;
+	state->subject = NULL;
+	state->named = state->use.kind == CSS_TIMELINE_SCROLL ? 1 : (state->use.kind == CSS_TIMELINE_VIEW ? 2 : 0);
+	state->axis = state->use.axis;
 	if (state->use.kind != CSS_TIMELINE_SCROLL && state->use.kind != CSS_TIMELINE_NAME && state->use.kind != CSS_TIMELINE_VIEW)
 		return;
 	found = page_timeline_place(view, element, &place);
@@ -592,7 +795,10 @@ page_timeline_find(
 		if (named == NULL)
 			return;
 		axis = named->axis;
+		state->named = named->view ? 2 : 1;
+		state->axis = axis;
 		if (named->view) {
+			state->subject = named->element;
 			/* A named view timeline's subject is the element that gives the name. */
 			measured = named->element;
 			insets = named->inset;
@@ -661,13 +867,13 @@ page_timeline_find(
 	if (measured == NULL)
 		return;
 
-	/* A view timeline runs from where its subject enters what is seen to where it leaves, on a scroller that scrolls. */
+	/* A view timeline runs from where its subject enters what is seen to where it leaves, also on a scroller with no overflow. */
 	sign = state->range < 0.0 ? -1.0 : 1.0;
 	state->scroll_length = fabs(state->range);
 	found = page_timeline_edges(view, &subject, measured, insets, zoom, state);
 	length = state->edge[3] - state->edge[0];
 	state->origin = sign * state->edge[0];
-	state->range = found && state->scroll_length > 0.01 && length > 0.01 ? sign * length : 0.0;
+	state->range = found && length > 0.01 ? sign * length : 0.0;
 }
 
 /* Where an element stands: its first box, or for a shape drawn in an svg's picture its svg's.  Returns 0 without either. */
@@ -862,18 +1068,16 @@ page_timeline_edges(
 			return 0;
 	}
 
-	/* What moved it from where the layout places it: its own moves, then the transforms and sticky moves up to the scroller. */
+	/*
+	 * What moved it from where the layout places it: the transforms and sticky moves of its box and those above it up to
+	 * the scroller.  A relative offset is part of where it is placed.
+	 */
 	source = NULL;
 	if (!state->document)
 		source = page_timeline_box(view, &state->source->node);
 	moved_x = 0;
 	moved_y = 0;
-	up = place->box;
-	if (place->own) {
-		layout_flow_shift(up, &moved_x, &moved_y);
-		up = page_timeline_above(up);
-	}
-	for (; up != NULL; up = page_timeline_above(up)) {
+	for (up = place->box; up != NULL; up = page_timeline_above(up)) {
 		if (source != NULL && up->node == source->node && up->pseudo == CSS_PSEUDO_ELEMENT_NONE)
 			break;
 		moved_x += up->transform_dx + up->sticky_dx;

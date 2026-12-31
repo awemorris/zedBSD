@@ -211,6 +211,9 @@ struct vm_agent {
 #define VM_OBJECT_LAZY_SLOTS 0x80U
 /* The object is an error though its kind is another (a DOMException, whose kind is a platform object's): Error.isError says so. */
 #define VM_OBJECT_ERROR_DATA 0x100U
+/* An error WebAssembly's code never catches: a trap's, or that of a stack overflow.  Scripts catch it as any other. */
+#define VM_OBJECT_WASM_UNCATCHABLE 0x200U
+
 /* The hints of ToPrimitive: which of valueOf and toString is tried first. */
 #define VM_HINT_DEFAULT 0
 #define VM_HINT_NUMBER 1
@@ -350,6 +353,8 @@ enum vm_intrinsic {
 	VM_INTRINSIC_WASM_MEMORY_PROTOTYPE,
 	VM_INTRINSIC_WASM_TABLE_PROTOTYPE,
 	VM_INTRINSIC_WASM_GLOBAL_PROTOTYPE,
+	VM_INTRINSIC_WASM_TAG_PROTOTYPE,
+	VM_INTRINSIC_WASM_EXCEPTION_PROTOTYPE,
 	/* The host's function that reads the bytes of a response for WebAssembly: source, done, failed (NULL: the realm has no responses). */
 	VM_INTRINSIC_WASM_SOURCE,
 	VM_INTRINSICS
@@ -1215,6 +1220,17 @@ typedef int (*vm_compile_strings)(struct vm_realm *realm, const struct vm_string
  */
 typedef int (*vm_compile_wasm)(struct vm_realm *realm, const char *who);
 
+struct wasm_compiling;
+
+/*
+ * Gives the host a module's bytes to compile away from the realm's thread
+ * (wasm/compile-job.h), and the body that waits for it (a slot): the host
+ * calls wasm_api_compiled with both when it is done.  0 when the host took
+ * compiling, else an errno value and compiling stays the caller's.  It runs no
+ * script and allocates nothing in the heap.
+ */
+typedef int (*vm_compile_wasm_later)(struct vm_realm *realm, struct wasm_compiling *compiling, const vm_value *request);
+
 /*
  * Asks the host whether a value that is not a string stands for code (eval, the Function constructor and a timer's
  * string): 1 with *string the code, else 0.  It runs nothing and allocates nothing; the string lives as long as the value.
@@ -1293,7 +1309,8 @@ struct vm_rejection {
  * (throw_line 0 when that place is not known); the embedder reads them
  * with vm_throw_site to report an uncaught exception's place.  A handler
  * of the browser's own code that catches a page's exception keeps them,
- * so that what it reports is reported from the page's place.
+ * so that what it reports is reported from the page's place, and so does
+ * one of WebAssembly's, for what it throws again.
  * symbols are the well-known symbols (enum vm_well_known).
  * rejections lists (struct vm_rejection) the promises rejected while nothing
  * handled them, and the handlers that came to one already told of.  At the
@@ -1331,6 +1348,8 @@ struct vm_realm {
 	vm_compile_strings compile_strings;
 	/* The host's check of a WebAssembly module made from bytes (NULL: any may be made). */
 	vm_compile_wasm compile_wasm;
+	/* The host's compiling of a module away from the realm's thread (NULL: bytes are compiled at once). */
+	vm_compile_wasm_later compile_wasm_later;
 	/* The host's reading of a value that is not a string but stands for code (NULL: none does). */
 	vm_code_like code_like;
 	/* The host's clock that Date reads (NULL: the system's clock). */
@@ -1897,6 +1916,10 @@ int vm_error_capture(struct vm_realm *realm, struct vm_object *error_object, vm_
 int vm_error_site(vm_value value, vm_value *source, uint32_t *line, uint32_t *column);
 int vm_throw_type_error(struct vm_realm *realm, const char *message);
 int vm_throw_range_error(struct vm_realm *realm, const char *message);
+/* Throws the RangeError of a stack overflow, which WebAssembly's code does not catch: VM_THROWN or ENOMEM. */
+int vm_throw_stack_overflow(struct vm_realm *realm);
+/* Marks the exception that was just thrown as one WebAssembly's code never catches; one that is no object stays as it is. */
+void vm_throw_uncatchable(struct vm_realm *realm);
 int vm_throw_reference_error(struct vm_realm *realm, const char *message);
 int vm_throw_not_defined(struct vm_realm *realm, vm_value key);
 int vm_throw_uninitialized(struct vm_realm *realm, vm_value key);

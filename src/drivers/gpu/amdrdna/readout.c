@@ -152,7 +152,7 @@ amdrdna_a1_readout(
 	int error;
 
 	/* Says the stage starts. */
-	amdrdna_mark("A1 begin");
+	amdrdna_note("A1 begin");
 
 	/* Refuses VGA mode, and finds the lit timing generators. */
 	error = readout_heads(device, &lit_count);
@@ -191,7 +191,7 @@ amdrdna_a1_readout(
 
 	/* Marks a GPU nothing is lit on. */
 	if (!device->gop.lit) {
-		amdrdna_mark("A1 ok nothing lit; cpu=0-%lluMiB gpu=%llu-%lluMiB kept=%u",
+		amdrdna_note("A1 ok nothing lit; cpu=0-%lluMiB gpu=%llu-%lluMiB kept=%u",
 		    (unsigned long long)(device->layout.cpu_pool_end >> 20),
 		    (unsigned long long)(device->layout.gpu_pool_start >> 20),
 		    (unsigned long long)(device->layout.gpu_pool_end >> 20),
@@ -200,7 +200,7 @@ amdrdna_a1_readout(
 	}
 
 	/* Marks the chain, the picture and the layout. */
-	amdrdna_mark("A1 ok otg=%u opp=%u mpcc=%u hubp=%u dig=%d mode=%s %ux%u on %ux%u %s fb=+0x%llx pitch=0x%x stride=%u fmt=%u lit=%u",
+	amdrdna_note("A1 ok otg=%u opp=%u mpcc=%u hubp=%u dig=%d mode=%s %ux%u on %ux%u %s fb=+0x%llx pitch=0x%x stride=%u fmt=%u lit=%u",
 	    device->gop.timing,
 	    device->gop.output_processor,
 	    device->gop.blend,
@@ -217,14 +217,14 @@ amdrdna_a1_readout(
 	    (unsigned)device->gop.loader_stride,
 	    (unsigned)device->gop.format,
 	    lit_count);
-	amdrdna_mark("A1 clk dispclk_cntl=0x%08x pixel_rate=0x%08x dto=0x%08x/0x%08x underflow=%u lock=%u",
+	amdrdna_note("A1 clk dispclk_cntl=0x%08x pixel_rate=0x%08x dto=0x%08x/0x%08x underflow=%u lock=%u",
 	    (unsigned)device->gop.display_clock_divider,
 	    (unsigned)device->gop.pixel_rate_control,
 	    (unsigned)device->gop.dp_clock_phase,
 	    (unsigned)device->gop.dp_clock_modulo,
 	    (unsigned)device->gop.underflow,
 	    device->gop.locked ? 1U : 0U);
-	amdrdna_mark("A1 vram cpu=0-%lluMiB gpu=%llu-%lluMiB kept=%u",
+	amdrdna_note("A1 vram cpu=0-%lluMiB gpu=%llu-%lluMiB kept=%u",
 	    (unsigned long long)(device->layout.cpu_pool_end >> 20),
 	    (unsigned long long)(device->layout.gpu_pool_start >> 20),
 	    (unsigned long long)(device->layout.gpu_pool_end >> 20),
@@ -294,7 +294,7 @@ amdrdna_plan_layout(
 	/* Marks every kept range. */
 	for (index = 0U; index < device->layout.reserved_count; index++) {
 		range = &device->layout.reserved[index];
-		amdrdna_mark("vram kept %s 0x%llx-0x%llx",
+		amdrdna_note("vram kept %s 0x%llx-0x%llx",
 		    amdrdna_range_reason_name(range->reason),
 		    (unsigned long long)range->start,
 		    (unsigned long long)range->end);
@@ -735,7 +735,7 @@ readout_picture(
 	input.loader_height = gop->loader_height;
 
 	/* Marks the scaler as read, whatever the comparison finds. */
-	amdrdna_mark("A1 scaler dpp=%u mode=%u auto=%u out=%u,%u %ux%u ratio=0x%07x/0x%07x viewport=%u,%u %ux%u active=%ux%u",
+	amdrdna_note("A1 scaler dpp=%u mode=%u auto=%u out=%u,%u %ux%u ratio=0x%07x/0x%07x viewport=%u,%u %ux%u active=%ux%u",
 	    gop->plane,
 	    (unsigned)gop->scaler_mode,
 	    (unsigned)gop->scaler_automatic,

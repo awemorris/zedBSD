@@ -32,16 +32,25 @@
  * what its sources gave a quantum before, mixed at the end of that quantum
  * while they are all still there.  Every array the walk and the release of
  * nodes need is made when a node is, so computing never allocates but for the
- * buses.
+ * buses (and, for a worklet node, its own copies of them).
+ *
+ * A worklet node (worklet.c) lets the lock go in the middle of a quantum
+ * while its runner runs, and the other threads change the graph then.  The
+ * computation stands meanwhile: a node that goes is taken off the graph's
+ * list and kept until the quantum ends, so the order stays good; a
+ * connection made then takes effect from the next quantum on; and no
+ * collection runs.
  */
 
 #include "webaudio/graph.h"
 #include "webaudio/node.h"
 #include "webaudio/param.h"
 #include "webaudio/source.h"
+#include "webaudio/worklet.h"
 #include "base/thread.h"
 
 #include <errno.h>
+#include <float.h>
 #include <float.h>
 #include <math.h>
 #include <stdlib.h>
@@ -71,6 +80,7 @@ struct webaudio_connection {
 	struct webaudio_connection *next_out;
 	struct webaudio_connection *next_in;
 	struct webaudio_connection *previous_in;
+	uint64_t since;			/* the first frame of the quantum from which it feeds; 0 for one made between quanta */
 };
 
 /*
@@ -118,6 +128,11 @@ struct webaudio_graph {
 	uint32_t script_holds;		/* the script processors whose answer the next quantum needs; computed offline only when 0 */
 	int script_filled;		/* a script processor filled a block and it was not asked about since */
 	struct webaudio_bus given;	/* the destination's input mixed to channels, where its own count differs */
+	int standing;			/* a quantum is being computed: nodes taken out are kept and no collection runs */
+	struct webaudio_node *gone_first;	/* the nodes taken out in it, linked by next */
+	struct webaudio_runner runner;	/* who runs the worklet nodes; all NULL for nobody */
+	int runner_gone;		/* the runner was taken away: no new node waits to be made */
+	int ran;			/* a worklet node was run in the quantum being computed */
 };
 
 static int graph_reserve(struct webaudio_graph *graph, uint32_t count);
@@ -134,6 +149,8 @@ static void graph_loose(struct webaudio_graph *graph, const struct webaudio_node
 static void graph_collect(struct webaudio_graph *graph);
 static void graph_node_drop_outputs(struct webaudio_node *node);
 static void graph_node_unlink(struct webaudio_graph *graph, struct webaudio_node *node);
+static void graph_node_close(struct webaudio_node *node);
+static void graph_free_gone(struct webaudio_graph *graph);
 static void graph_take_late(struct webaudio_graph *graph);
 static int graph_node_audible(const struct webaudio_node *node);
 static void graph_end_sources(struct webaudio_graph *graph);
@@ -149,6 +166,8 @@ static int graph_part(struct webaudio_graph *graph, uint32_t root, uint32_t *par
 static int graph_self_edge(const struct graph_record *record);
 static int graph_mix(struct webaudio_node *node);
 static uint32_t graph_input_channels(const struct webaudio_node *node, const struct webaudio_input *input);
+static int graph_node_active(const struct webaudio_node *node);
+static int graph_node_sounding(const struct webaudio_node *node);
 static void graph_mute(struct webaudio_node *node);
 static void graph_run_unheard(struct webaudio_node *node, const struct webaudio_quantum *quantum);
 static void gain_process(struct webaudio_node *node, const struct webaudio_quantum *quantum);
@@ -294,13 +313,17 @@ webaudio_graph_destroy(
 		}
 	}
 
-	/* Closes and frees every node. */
+	/* Closes and frees every node, with the graph held, as a runner is told of a node's going. */
+	wb_mutex_lock(&graph->lock);
+
 	for (node = graph->first; node != NULL; node = next) {
 		next = node->next;
 		if (node->kind->close != NULL)
 			node->kind->close(node);
 		graph_node_free(node);
 	}
+
+	wb_mutex_unlock(&graph->lock);
 
 	/* The arrays of the walk, the mix, the lock and the graph. */
 	webaudio_bus_release(&graph->given);
@@ -347,10 +370,12 @@ webaudio_graph_render(
 	struct webaudio_node *node;
 	struct webaudio_bus *bus;
 	struct graph_record *record;
+	struct webaudio_runner runner;
 	uint32_t index;
 	uint32_t channel;
+	int ran;
 
-	/* The whole quantum is computed with the graph held still. */
+	/* The quantum is computed with the graph held, which only a worklet node's runner lets go. */
 	wb_mutex_lock(&graph->lock);
 
 	/* Loops that nothing keeps go before the order is made. */
@@ -361,6 +386,10 @@ webaudio_graph_render(
 		graph_order(graph);
 		graph->dirty = 0;
 	}
+
+	/* From here to the end of the quantum a node taken out is kept, so the order stays good. */
+	graph->standing = 1;
+	graph->ran = 0;
 
 	quantum.frame = graph->frame;
 	quantum.rate = graph->rate;
@@ -386,11 +415,15 @@ webaudio_graph_render(
 
 	/* Computes each node after the nodes it takes input from. */
 	for (index = 0; index < graph->order_count; index++) {
+		/* A node taken out while a worklet ran before it is computed no more. */
 		node = graph->order[index];
+		if (node->gone)
+			continue;
 		record = &graph->records[node->mark];
 
 		/* A node on a cycle without a delay is silent; a source there still keeps its time. */
 		if (node->muted) {
+			node->active = node->running;
 			if (node->running)
 				graph_run_unheard(node, &quantum);
 			graph_mute(node);
@@ -401,13 +434,24 @@ webaudio_graph_render(
 		if (!record->deferred)
 			record->mixed = graph_mix(node);
 		if (!record->mixed) {
+			node->active = node->running;
 			graph_mute(node);
 			continue;
 		}
 
-		/* A node with no work of its own has nothing to compute. */
+		/* A node is active while it runs or an active node feeds it. */
+		node->active = graph_node_active(node);
+
+		/*
+		 * A node with no work of its own has nothing to compute.  After a
+		 * work that let the lock go, the record's pointer may be stale.
+		 */
 		if (node->kind->process != NULL)
 			node->kind->process(node, &quantum);
+
+		/* A delay on a cycle is active by what it gives alone, so that a cycle with nothing left in it ends. */
+		if (node->late)
+			node->active = graph_node_sounding(node);
 	}
 
 	/* What reached the destination; where it was mixed to another count, mixed to the graph's by the speakers rules. */
@@ -436,7 +480,20 @@ webaudio_graph_render(
 	/* The sources that ran out stop and go, now that everything read them. */
 	graph_end_sources(graph);
 
+	/* The order is done with: the nodes taken out meanwhile are freed. */
+	graph->standing = 0;
+	graph_free_gone(graph);
+
+	/* Whether to tell the runner, taken with the lock held: the runner may be named anew at once. */
+	runner = graph->runner;
+	ran = graph->ran;
+	graph->ran = 0;
+
 	wb_mutex_unlock(&graph->lock);
+
+	/* The runner hears the end of a quantum in which it ran, with the lock let go. */
+	if (ran && runner.after != NULL)
+		runner.after(runner.owner);
 }
 
 /*
@@ -632,6 +689,60 @@ webaudio_graph_each(
 }
 
 /*
+ * Reports who runs the worklet nodes; the lock is held.
+ */
+const struct webaudio_runner *
+webaudio_graph_runner(
+	struct webaudio_graph *graph)
+{
+	/* The graph's own copy, all NULL for nobody. */
+	return &graph->runner;
+}
+
+/*
+ * Names who runs the worklet nodes, keeping a copy, or nobody for NULL; the
+ * lock is held.  Nobody named is told apart from nobody yet: a runner taken
+ * away does not come to make the processors of the nodes made after.
+ */
+void
+webaudio_graph_keep_runner(
+	struct webaudio_graph *graph,
+	const struct webaudio_runner *runner)
+{
+	/* Nobody is a runner with no call. */
+	if (runner != NULL) {
+		graph->runner = *runner;
+		graph->runner_gone = 0;
+	} else {
+		memset(&graph->runner, 0, sizeof(graph->runner));
+		graph->runner_gone = 1;
+	}
+}
+
+/*
+ * Tells whether the runner was taken away and none named since; the lock is
+ * held.
+ */
+int
+webaudio_graph_runner_gone(
+	const struct webaudio_graph *graph)
+{
+	/* A graph that never had one still waits for its first. */
+	return graph->runner_gone;
+}
+
+/*
+ * Notes that a worklet node was run in the quantum being computed; the lock
+ * is held.
+ */
+void
+webaudio_graph_worklet_ran(
+	struct webaudio_graph *graph)
+{
+	graph->ran = 1;
+}
+
+/*
  * Makes a node of a kind, held by the caller until webaudio_node_release.
  */
 int
@@ -725,6 +836,65 @@ webaudio_node_release(
 	}
 
 	wb_mutex_unlock(&graph->lock);
+}
+
+/*
+ * Gives a node parameters listed for it alone, from its kind's open.
+ *
+ * The node keeps its own copy of the list, without the names, which the
+ * caller's memory holds.  It is refused once the node is part of the graph,
+ * where the computing could see it, and where the node has parameters
+ * already.
+ */
+int
+webaudio_node_set_params(
+	struct webaudio_node *node,
+	const struct webaudio_param_info *list,
+	uint32_t count)
+{
+	struct webaudio_input *input;
+	uint32_t index;
+	int error;
+
+	/* Only a node not linked yet, that has no parameter, takes them. */
+	if (node->previous != NULL || node->next != NULL || node->graph->first == node)
+		return EINVAL;
+	if (node->param_count != 0 || node->params != NULL)
+		return EINVAL;
+
+	/* No parameter is nothing to make. */
+	if (count == 0)
+		return 0;
+	if (list == NULL)
+		return EINVAL;
+
+	/* The node's own copy of the list, which the parameters point into. */
+	node->infos = calloc(count, sizeof(*node->infos));
+	if (node->infos == NULL)
+		return ENOMEM;
+	memcpy(node->infos, list, (size_t)count * sizeof(*node->infos));
+	for (index = 0; index < count; index++)
+		node->infos[index].name = NULL;
+
+	/* The parameters, at their defaults; from here the node's release lets them go. */
+	node->params = calloc(count, sizeof(*node->params));
+	if (node->params == NULL)
+		return ENOMEM;
+	node->param_count = count;
+	for (index = 0; index < count; index++)
+		webaudio_param_init(&node->params[index], node, &node->infos[index]);
+
+	/* Each one's input takes one silent channel, as those of a kind's own do. */
+	for (index = 0; index < count; index++) {
+		input = &node->params[index].input;
+		error = webaudio_bus_set(&input->bus, 1);
+		if (error != 0)
+			return error;
+		webaudio_bus_silence(&input->bus);
+	}
+
+	/* Succeeded: the node has its parameters. */
+	return 0;
 }
 
 /*
@@ -956,6 +1126,22 @@ webaudio_graph_position(
 }
 
 /*
+ * Reports the first frame of the next quantum to be computed, past the one
+ * being computed; the lock is held.
+ */
+uint64_t
+webaudio_graph_next(
+	const struct webaudio_graph *graph)
+{
+	/* A change made while a quantum is computed is heard from the one after. */
+	if (graph->standing)
+		return graph->frame + WEBAUDIO_QUANTUM;
+
+	/* Reports the frames. */
+	return graph->frame;
+}
+
+/*
  * Finds the first frame whose time is a time or later.
  */
 uint64_t
@@ -1144,8 +1330,8 @@ graph_node_new(
 	uint32_t index;
 	int error;
 
-	/* Loops that nothing keeps go before the arrays grow to hold them. */
-	if (graph->count >= graph->room)
+	/* Loops that nothing keeps go before the arrays grow to hold them, though not while the walk's marks are in use. */
+	if (graph->count >= graph->room && !graph->standing)
 		graph_collect(graph);
 
 	/* Room in the arrays first, so that nothing after it can fail for them. */
@@ -1192,6 +1378,7 @@ graph_node_new(
 	}
 
 	/* Its parameters, at their defaults. */
+	made->param_count = kind->param_count;
 	if (kind->param_count != 0) {
 		made->params = calloc(kind->param_count, sizeof(*made->params));
 		if (made->params == NULL) {
@@ -1278,13 +1465,14 @@ graph_node_free(
 			webaudio_bus_release(&node->outputs[index].bus);
 	}
 
-	/* The parameters and their schedules. */
+	/* The parameters, their schedules and the node's own list of them. */
 	if (node->params != NULL) {
-		for (index = 0; index < node->kind->param_count; index++)
+		for (index = 0; index < node->param_count; index++)
 			webaudio_param_release(&node->params[index]);
 	}
 
 	free(node->params);
+	free(node->infos);
 	free(node->inputs);
 	free(node->outputs);
 	free(node);
@@ -1296,7 +1484,7 @@ graph_input_count(
 	const struct webaudio_node *node)
 {
 	/* Reports both together. */
-	return node->input_count + node->kind->param_count;
+	return node->input_count + node->param_count;
 }
 
 /* One of those inputs, the node's own first. */
@@ -1348,6 +1536,17 @@ graph_link(
 	connection->input = input;
 	connection->param = param;
 	connection->end = end;
+
+	/*
+	 * One made while a quantum is computed feeds from the next quantum.  A
+	 * node on a broken cycle reads a quantum late, and there it takes one
+	 * more quantum, as a connection made between two quanta does.
+	 */
+	if (from->graph->standing) {
+		connection->since = from->graph->frame + WEBAUDIO_QUANTUM;
+		if (to->late)
+			connection->since += WEBAUDIO_QUANTUM;
+	}
 
 	/* Links it at both ends. */
 	connection->next_out = from->outputs[output].first;
@@ -1590,8 +1789,8 @@ graph_take_late(
 	for (index = 0; index < graph->order_count; index++) {
 		node = graph->order[index];
 
-		/* Only the nodes on broken cycles read a quantum late. */
-		if (!node->late)
+		/* Only the nodes on broken cycles read a quantum late, and one taken out reads no more. */
+		if (node->gone || !node->late)
 			continue;
 
 		/* What it heard this quantum, then what it takes for the next. */
@@ -1643,7 +1842,7 @@ graph_end_sources(
 	pending = 0;
 	for (index = 0; index < graph->order_count; index++) {
 		node = graph->order[index];
-		if (!node->finished)
+		if (node->gone || !node->finished)
 			continue;
 		lingered = node->lingering;
 		node->finished = 0;
@@ -1747,12 +1946,42 @@ graph_node_unlink(
 
 	/* It is not told of any more. */
 	graph_ended_remove(graph, node);
+	graph->dirty = 1;
 
-	/* The kind lets its own things go, then the memory goes. */
+	/* While a quantum is computed the order may name it: it is kept to the end of the quantum. */
+	if (graph->standing) {
+		node->gone = 1;
+		node->next = graph->gone_first;
+		graph->gone_first = node;
+		return;
+	}
+
+	graph_node_close(node);
+}
+
+/* Lets the kind of a node out of the graph let its own things go, then frees it. */
+static void
+graph_node_close(
+	struct webaudio_node *node)
+{
 	if (node->kind->close != NULL)
 		node->kind->close(node);
 	graph_node_free(node);
-	graph->dirty = 1;
+}
+
+/* Closes and frees the nodes taken out while a quantum was computed. */
+static void
+graph_free_gone(
+	struct webaudio_graph *graph)
+{
+	struct webaudio_node *node;
+
+	/* One at a time, as each is gone from the list before it closes. */
+	while (graph->gone_first != NULL) {
+		node = graph->gone_first;
+		graph->gone_first = node->next;
+		graph_node_close(node);
+	}
 }
 
 /* Takes a connection off the input it enters and frees it; the caller took it off the output. */
@@ -1843,6 +2072,7 @@ graph_order_walk(
 	/* Forgets the last walk. */
 	for (node = graph->first; node != NULL; node = node->next) {
 		node->muted = 0;
+		node->late = 0;
 		graph->records[node->mark].index = GRAPH_UNVISITED;
 		graph->records[node->mark].stacked = 0;
 	}
@@ -2103,19 +2333,29 @@ graph_mix(
 		if (error != 0)
 			return 0;
 		webaudio_bus_silence(&input->bus);
-		for (connection = input->first; connection != NULL; connection = connection->next_in)
+		input->active = 0;
+		for (connection = input->first; connection != NULL; connection = connection->next_in) {
+			/* One made in the quantum being computed does not feed yet. */
+			if (connection->since > node->graph->frame)
+				continue;
 			webaudio_bus_add(&input->bus, &connection->from->outputs[connection->output].bus, node->interpretation);
+			if (connection->from->active)
+				input->active = 1;
+		}
 	}
 
 	/* A parameter takes what is connected to it down to one channel. */
-	for (index = 0; index < node->kind->param_count; index++) {
+	for (index = 0; index < node->param_count; index++) {
 		input = &node->params[index].input;
 		error = webaudio_bus_set(&input->bus, 1);
 		if (error != 0)
 			return 0;
 		webaudio_bus_silence(&input->bus);
-		for (connection = input->first; connection != NULL; connection = connection->next_in)
+		for (connection = input->first; connection != NULL; connection = connection->next_in) {
+			if (connection->since > node->graph->frame)
+				continue;
 			webaudio_bus_add(&input->bus, &connection->from->outputs[connection->output].bus, WEBAUDIO_SPEAKERS);
+		}
 	}
 
 	/* Succeeded: the inputs are mixed. */
@@ -2139,6 +2379,8 @@ graph_input_channels(
 	/* The most of the connected outputs, silent ones too; one when none is connected. */
 	channels = 1;
 	for (connection = input->first; connection != NULL; connection = connection->next_in) {
+		if (connection->since > node->graph->frame)
+			continue;
 		given = connection->from->outputs[connection->output].bus.channels;
 		if (given > channels)
 			channels = given;
@@ -2150,6 +2392,53 @@ graph_input_channels(
 
 	/* Reports the count. */
 	return channels;
+}
+
+/* Tells whether a node runs or an active node feeds an input of its own, by the last mix. */
+static int
+graph_node_active(
+	const struct webaudio_node *node)
+{
+	uint32_t index;
+
+	/* A running node is active by itself. */
+	if (node->running)
+		return 1;
+
+	/* Else what feeds it makes it active. */
+	for (index = 0; index < node->input_count; index++) {
+		if (node->inputs[index].active)
+			return 1;
+	}
+
+	/* Nothing does. */
+	return 0;
+}
+
+/* Tells whether any output of a node holds a sample of at least the smallest normal magnitude, 2^-126. */
+static int
+graph_node_sounding(
+	const struct webaudio_node *node)
+{
+	const struct webaudio_bus *bus;
+	size_t samples;
+	size_t frame;
+	uint32_t index;
+
+	/* The first such sample of any output answers. */
+	for (index = 0; index < node->output_count; index++) {
+		bus = &node->outputs[index].bus;
+		if (bus->silent)
+			continue;
+		samples = (size_t)bus->channels * WEBAUDIO_QUANTUM;
+		for (frame = 0; frame < samples; frame++) {
+			if (bus->samples[frame] >= FLT_MIN || bus->samples[frame] <= -FLT_MIN)
+				return 1;
+		}
+	}
+
+	/* None has. */
+	return 0;
 }
 
 /* Makes every output of a node one channel of silence. */
@@ -2180,8 +2469,10 @@ graph_run_unheard(
 	uint32_t index;
 
 	/* Its inputs and parameters' inputs hear nothing. */
-	for (index = 0; index < graph_input_count(node); index++)
+	for (index = 0; index < graph_input_count(node); index++) {
 		webaudio_bus_silence(&graph_input_at(node, index)->bus);
+		graph_input_at(node, index)->active = 0;
+	}
 
 	/* The kind moves its state on; its outputs are silenced after. */
 	node->kind->process(node, quantum);

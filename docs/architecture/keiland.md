@@ -1973,7 +1973,11 @@ views have run: a tab of the window that asked, or, for `window.open` asking for
 a popup (or when that window is gone), a window of its own at the size asked
 (at least 200x150, at most the screen).  A URL handed over by a later start
 of the program opens in a new tab of the window it is handed to, or in a window
-of its own when that window holds its 32 tabs or is closing.
+of its own when that window holds its 32 tabs or is closing.  The request carries
+the number the page reaches the new window by, which the program gives to the
+view it makes or gives back.  A page's request to close its window
+(`close_window`) closes its tab as the person would, once the loop walks no
+list.
 
 ## The Browser App's library
 
@@ -2375,6 +2379,20 @@ The titlebar is Keiland's most visible feature.
   merges into the system bar at the top of the screen. The window's menus
   and controls appear in the system bar's application zone, so a small
   screen keeps its full height for the content.
+
+A click or a tap on a menu's name opens the menu, and it stays open until a row
+is chosen, its name is clicked again, or a click falls outside it. On a touch
+pad a finger that comes back right after the tap and moves would be a tap drag;
+while a menu is open it holds no button and only moves the pointer to the rows,
+and lifting it chooses nothing (`pad_drag_taken`, `input.c`). A mouse's button,
+or the pad itself, pressed over an open menu and let go on a row chooses that
+row.
+
+The status panel, the menus its rows open, the arrangement menu and a client's
+popup with a grab are kept open in the same way after the tap that opened them
+(`kwl_bar_popups_open`, `status-panel.c`). In one that was open before the tap, a tap drag holds the button as elsewhere, so the panel's volume slider
+follows it. A press or a tap outside closes them, and one on what opened them
+does too.
 
 A window without the keyboard is chosen and acted on by the same press: a press
 on a titlebar's text field brings the window forward, gives it the keyboard and

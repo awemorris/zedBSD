@@ -133,9 +133,10 @@ kernel gets the parameters.
 .TP
 .BI menu.wait= seconds
 How long the first screen waits for a key before the system starts, 0 to 30
-seconds; 1 when the line is absent.
-With 0 there is no first screen, and the boot menu opens only when a key is
-typed while the loader runs.
+seconds; 5 when the line is absent.
+Return ends the wait, and Control\-C opens the loader's command line.
+With 0 there is no first screen, and the command line opens only when Control\-C
+is typed while the loader runs.
 .TP
 .BI menu.option= name = value
 An option offered in the boot menu.
@@ -209,11 +210,20 @@ console:
 .BR xe ,
 .BR nvrtx ,
 .BR amdrdna ,
+.BR videocore ,
+.BR powervr ,
+.BR mali ,
+.BR ghci ,
+.BR venus ,
 .BR boot ,
 .BR hal ,
 .BR ucsi ,
+.BR platform ,
+.BR storage ,
+.BR usb ,
+.BR net ,
 .B gpu
-(the four graphics drivers),
+(the nine graphics drivers),
 .B all
 or
 .BR off .

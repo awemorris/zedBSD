@@ -200,7 +200,7 @@ nvrtx_nvdec_start(
 	int error;
 
 	/* Marks the start of the bring-up in the stage log. */
-	nvrtx_stage_mark("nvdec-channel begin");
+	nvrtx_stage_note("nvdec-channel begin");
 
 	/* The decoder's channel lives in the work channel's space. */
 	if (gpu->work.ready == 0) {
@@ -239,7 +239,7 @@ nvrtx_nvdec_start(
 		if (error != 0)
 			return error;
 		__atomic_store_n(&nvdec->ready, 1, __ATOMIC_RELEASE);
-		nvrtx_stage_mark("nvdec-channel ok: class %x, channel %u on runlist %u, context %u bytes",
+		nvrtx_stage_note("nvdec-channel ok: class %x, channel %u on runlist %u, context %u bytes",
 		    (unsigned)nvdec->nvdec_class, (unsigned)nvdec->driver.chid, (unsigned)nvdec->runlist, (unsigned)nvdec->context_bytes);
 
 		/* Succeeded: the decoder takes pictures. */
@@ -268,7 +268,7 @@ nvrtx_nvdec_start(
 
 	/* Succeeded: sessions may make channels of their own. */
 	__atomic_store_n(&nvdec->ready, 1, __ATOMIC_RELEASE);
-	nvrtx_stage_mark("nvdec-channel ok: class %x on runlist %u, context %u bytes; one channel per session",
+	nvrtx_stage_note("nvdec-channel ok: class %x on runlist %u, context %u bytes; one channel per session",
 	    (unsigned)nvdec->nvdec_class, (unsigned)nvdec->runlist, (unsigned)nvdec->context_bytes);
 	return 0;
 }
@@ -424,7 +424,7 @@ nvrtx_nvdec_channel_first(
 		return error;
 
 	/* Succeeded: the session's pictures go to it. */
-	nvrtx_stage_mark("nvdec: channel %u: a session's decoder channel", (unsigned)channel->chid);
+	nvrtx_stage_note("nvdec: channel %u: a session's decoder channel", (unsigned)channel->chid);
 	return 0;
 }
 
@@ -743,7 +743,7 @@ nvdec_find(
 	}
 
 	/* The decoder found, by the table's entry. */
-	nvrtx_stage_mark("nvdec-channel: decoder engine %x on runlist %u", (unsigned)nvdec->engine_descriptor, (unsigned)nvdec->runlist);
+	nvrtx_stage_note("nvdec-channel: decoder engine %x on runlist %u", (unsigned)nvdec->engine_descriptor, (unsigned)nvdec->runlist);
 
 	/* Succeeded: the decoder is known. */
 	return 0;
@@ -1320,7 +1320,7 @@ nvdec_halt(
 
 	/* A stopped channel runs nothing more; its free follows. */
 	if (error == 0) {
-		nvrtx_stage_mark("nvdec: channel %u stopped", (unsigned)channel->chid);
+		nvrtx_stage_note("nvdec: channel %u stopped", (unsigned)channel->chid);
 		return;
 	}
 
@@ -1520,7 +1520,7 @@ nvdec_stop_probe(
 	answer = nvrtx_rm_control(gpu, NVRTX_HANDLE_CLIENT, channel->handle_channel, NVRTX_CTL_STOP_CHANNEL, params, length, &reply, &reply_length);
 
 	/* The answer, for the log. */
-	nvrtx_stage_mark("nvdec-channel: stop of the idle channel %u answered %d", (unsigned)channel->chid, answer);
+	nvrtx_stage_note("nvdec-channel: stop of the idle channel %u answered %d", (unsigned)channel->chid, answer);
 }
 
 /* Rounds a value up to a boundary that is a power of two. */

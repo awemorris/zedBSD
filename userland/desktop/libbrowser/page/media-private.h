@@ -58,14 +58,16 @@ struct media_fetch {
 
 /*
  * One SourceBuffer of a MediaSource the host knows: the number the script
- * has it by, its store, whether it had an initialization segment, and the
- * kinds its type names (MEDIA_TYPE_VIDEO, MEDIA_TYPE_AUDIO).
+ * has it by, its store, whether it had an initialization segment, the
+ * kinds its type names (MEDIA_TYPE_VIDEO, MEDIA_TYPE_AUDIO), and whether
+ * its latest append was refused for want of room (told in the log once).
  */
 struct media_mse_buffer {
 	uint32_t id;
 	struct mse_buffer *buffer;
 	int has_init;
 	unsigned kinds;
+	int full;
 };
 
 /*
@@ -343,6 +345,7 @@ void media_mse_release(struct page_media *media);
 void media_mse_detach(struct page_media *media);
 int media_mse_ready_target(const struct page_media *media);
 void media_mse_note(struct page_media *media, const struct media_status *status);
+void media_mse_failed(struct page_media *media, const struct media_status *status);
 int media_mse_ranges(const struct page_media *media, int which, struct wb_vector *ranges);
 
 /* What media.c gives media-element.c and media-mse.c. */

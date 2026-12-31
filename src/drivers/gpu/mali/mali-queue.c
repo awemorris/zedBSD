@@ -231,13 +231,14 @@ mali_queue_open(
 
 	/* Says the stream runs, with the group's state word. */
 	state = mali_iface_read32(group->output, MALI_CSG_OUTPUT_STATE);
-	kern_logf("mali: queue: group %u stream %u started on an empty ring (group state %08x, ring at %llx, doorbell %u, %u registers)\n",
-		  queue->group_slot,
-		  queue->stream,
-		  (unsigned)state,
-		  (unsigned long long)queue->ring.gpu_address,
-		  queue->doorbell,
-		  queue->registers);
+	kern_logf_debug(KERN_LOG_CLASS_MALI,
+			"mali: queue: group %u stream %u started on an empty ring (group state %08x, ring at %llx, doorbell %u, %u registers)\n",
+			queue->group_slot,
+			queue->stream,
+			(unsigned)state,
+			(unsigned long long)queue->ring.gpu_address,
+			queue->doorbell,
+			queue->registers);
 
 	/* Succeeded: the stream waits for instructions. */
 	return 0;
@@ -412,22 +413,23 @@ mali_queue_report(
 	kern_io_read_barrier();
 
 	/* One line. */
-	kern_logf("mali: %s: group %u stream %u insert %llx extract %llx active %u at %llx wait %08x blocked %08x resource %08x fault %08x (%llx) fatal %08x (%llx) group state %08x\n",
-		  what,
-		  queue->group_slot,
-		  queue->stream,
-		  (unsigned long long)queue->inserted,
-		  (unsigned long long)mali_iface_read64(output_block, MALI_RING_OUTPUT_EXTRACT),
-		  (unsigned)mali_iface_read32(output_block, MALI_RING_OUTPUT_ACTIVE),
-		  (unsigned long long)mali_iface_read64(stream->output, MALI_CS_OUTPUT_COMMAND_POINTER),
-		  (unsigned)mali_iface_read32(stream->output, STREAM_OUTPUT_WAIT),
-		  (unsigned)mali_iface_read32(stream->output, STREAM_OUTPUT_BLOCKED),
-		  (unsigned)mali_iface_read32(stream->output, STREAM_OUTPUT_RESOURCE),
-		  (unsigned)mali_iface_read32(stream->output, MALI_CS_OUTPUT_FAULT),
-		  (unsigned long long)mali_iface_read64(stream->output, STREAM_OUTPUT_FAULT_INFO),
-		  (unsigned)mali_iface_read32(stream->output, MALI_CS_OUTPUT_FATAL),
-		  (unsigned long long)mali_iface_read64(stream->output, STREAM_OUTPUT_FATAL_INFO),
-		  (unsigned)mali_iface_read32(group->output, MALI_CSG_OUTPUT_STATE));
+	kern_logf_debug(KERN_LOG_CLASS_MALI,
+			"mali: %s: group %u stream %u insert %llx extract %llx active %u at %llx wait %08x blocked %08x resource %08x fault %08x (%llx) fatal %08x (%llx) group state %08x\n",
+			what,
+			queue->group_slot,
+			queue->stream,
+			(unsigned long long)queue->inserted,
+			(unsigned long long)mali_iface_read64(output_block, MALI_RING_OUTPUT_EXTRACT),
+			(unsigned)mali_iface_read32(output_block, MALI_RING_OUTPUT_ACTIVE),
+			(unsigned long long)mali_iface_read64(stream->output, MALI_CS_OUTPUT_COMMAND_POINTER),
+			(unsigned)mali_iface_read32(stream->output, STREAM_OUTPUT_WAIT),
+			(unsigned)mali_iface_read32(stream->output, STREAM_OUTPUT_BLOCKED),
+			(unsigned)mali_iface_read32(stream->output, STREAM_OUTPUT_RESOURCE),
+			(unsigned)mali_iface_read32(stream->output, MALI_CS_OUTPUT_FAULT),
+			(unsigned long long)mali_iface_read64(stream->output, STREAM_OUTPUT_FAULT_INFO),
+			(unsigned)mali_iface_read32(stream->output, MALI_CS_OUTPUT_FATAL),
+			(unsigned long long)mali_iface_read64(stream->output, STREAM_OUTPUT_FATAL_INFO),
+			(unsigned)mali_iface_read32(group->output, MALI_CSG_OUTPUT_STATE));
 }
 
 /* Makes the ring's input and output blocks and the group's suspend buffers, in the microcontroller's space. */
@@ -708,9 +710,10 @@ self_test(
 	}
 
 	/* Says the ring ran. */
-	kern_logf("mali: queue self-test: NOP and SYNC_ADD64 ran (sync 0 -> %llx, %u bytes through the ring)\n",
-		  (unsigned long long)*value,
-		  (unsigned)mali_cs_bytes(&cs));
+	kern_logf_debug(KERN_LOG_CLASS_MALI,
+			"mali: queue self-test: NOP and SYNC_ADD64 ran (sync 0 -> %llx, %u bytes through the ring)\n",
+			(unsigned long long)*value,
+			(unsigned)mali_cs_bytes(&cs));
 
 	/* Succeeded: the front end runs the ring's instructions. */
 	return 0;

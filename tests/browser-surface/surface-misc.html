@@ -150,7 +150,12 @@ check('interfaces-only', function () {
 
 check('registry', function () {
   return customElements instanceof CustomElementRegistry && Object.prototype.toString.call(customElements) === '[object CustomElementRegistry]' &&
-    own(customElements).length === 0 && throwsA(function () { new CustomElementRegistry(); }, TypeError) === true;
+    own(customElements).length === 0 && throwsA(function () { CustomElementRegistry(); }, TypeError) === true;
+});
+check('registry-made', function () {
+  var r = new CustomElementRegistry();
+  return r instanceof CustomElementRegistry && r !== customElements && own(r).length === 0 && CustomElementRegistry.length === 0 &&
+    r.get('x-one') === undefined;
 });
 check('registry-members', function () {
   var p = CustomElementRegistry.prototype;

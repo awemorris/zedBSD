@@ -1,0 +1,195 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The natives of bind/surface.inc for WebGPU: the operation, the getter or
+ * the setter of an interface's member is found by the two names the running
+ * function was made for.
+ */
+
+#include "bind/webgpu-internal.h"
+
+#include "bind/surface.h"
+
+#include <errno.h>
+#include <string.h>
+
+/* One operation, getter or setter and the native that is it; a row without a member is every member of the interface. */
+struct gpu_native {
+	const char *interface;
+	const char *member;
+	vm_native run;
+};
+
+/* The operations, constant for the life of the program. */
+static const struct gpu_native gpu_operations[] = {
+	{ "GPU", "getPreferredCanvasFormat", gpu_preferred_format },
+	{ "GPU", "requestAdapter", gpu_request_adapter },
+	{ "GPUAdapter", "requestDevice", gpu_request_device },
+	{ "GPUBuffer", "destroy", gpu_buffer_destroy },
+	{ "GPUBuffer", "getMappedRange", gpu_buffer_mapped_range },
+	{ "GPUBuffer", "mapAsync", gpu_buffer_map_async },
+	{ "GPUBuffer", "unmap", gpu_buffer_unmap },
+	{ "GPUDevice", "createBuffer", gpu_create_buffer },
+	{ "GPUDevice", "destroy", gpu_device_destroy },
+	{ "GPUDevice", "popErrorScope", gpu_pop_error_scope },
+	{ "GPUDevice", "pushErrorScope", gpu_push_error_scope },
+	{ "GPUQueue", "onSubmittedWorkDone", gpu_queue_work_done },
+	{ "GPUQueue", "writeBuffer", gpu_queue_write_buffer_call },
+	{ "GPUSupportedFeatures", "entries", gpu_setlike_entries },
+	{ "GPUSupportedFeatures", "forEach", gpu_setlike_for_each },
+	{ "GPUSupportedFeatures", "has", gpu_setlike_has },
+	{ "GPUSupportedFeatures", "keys", gpu_setlike_values },
+	{ "GPUSupportedFeatures", "values", gpu_setlike_values },
+	{ NULL, NULL, NULL }
+};
+
+/* The getters of the attributes, constant for the life of the program. */
+static const struct gpu_native gpu_getters[] = {
+	{ "GPU", "wgslLanguageFeatures", gpu_language_features },
+	{ "GPUAdapter", "features", gpu_adapter_features },
+	{ "GPUAdapter", "info", gpu_adapter_info },
+	{ "GPUAdapter", "limits", gpu_adapter_limits },
+	{ "GPUAdapterInfo", NULL, gpu_info_member },
+	{ "GPUBuffer", "label", gpu_buffer_label },
+	{ "GPUBuffer", NULL, gpu_buffer_member },
+	{ "GPUDevice", "adapterInfo", gpu_device_adapter_info },
+	{ "GPUDevice", "features", gpu_device_features },
+	{ "GPUDevice", "label", gpu_device_label },
+	{ "GPUDevice", "limits", gpu_device_limits },
+	{ "GPUDevice", "lost", gpu_device_lost },
+	{ "GPUDevice", "onuncapturederror", gpu_uncaptured_handler },
+	{ "GPUDevice", "queue", gpu_device_queue },
+	{ "GPUDeviceLostInfo", NULL, gpu_lost_member },
+	{ "GPUError", "message", gpu_error_message },
+	{ "GPUQueue", "label", gpu_queue_label },
+	{ "GPUSupportedFeatures", "size", gpu_setlike_size },
+	{ "GPUSupportedLimits", NULL, gpu_limit_member },
+	{ NULL, NULL, NULL }
+};
+
+/* The setters of the attributes, constant for the life of the program. */
+static const struct gpu_native gpu_setters[] = {
+	{ "GPUBuffer", "label", gpu_buffer_label_set },
+	{ "GPUDevice", "label", gpu_device_label_set },
+	{ "GPUDevice", "onuncapturederror", gpu_uncaptured_handler_set },
+	{ "GPUQueue", "label", gpu_queue_label_set },
+	{ NULL, NULL, NULL }
+};
+
+static int gpu_member_run(const struct gpu_native *table, struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+/*
+ * Runs an operation of an interface of WebGPU.
+ */
+int
+bind_webgpu_call(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The operation the function was made for. */
+	status = gpu_member_run(gpu_operations, realm, this_value, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the operation ran. */
+	return 0;
+}
+
+/*
+ * Reads an attribute of an interface of WebGPU.
+ */
+int
+bind_webgpu_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The attribute the function was made for. */
+	status = gpu_member_run(gpu_getters, realm, this_value, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the attribute is read. */
+	return 0;
+}
+
+/*
+ * Sets an attribute of an interface of WebGPU.
+ */
+int
+bind_webgpu_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The attribute the function was made for. */
+	status = gpu_member_run(gpu_setters, realm, this_value, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the attribute is set. */
+	return 0;
+}
+
+/* Runs the native of a table that the running function's two names say. */
+static int
+gpu_member_run(
+	const struct gpu_native *table,
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct surface_interface *entry;
+	const struct surface_member *member;
+	uint32_t number;
+	uint32_t index;
+	int differs;
+	int error;
+
+	/* The interface and the member the function was made for. */
+	error = bind_surface_callee(realm, &number, &index);
+	if (error != 0)
+		return error;
+	entry = bind_surface_entry(number);
+	if (entry == NULL)
+		return EINVAL;
+	member = bind_surface_entry_member(entry, index);
+	if (member == NULL)
+		return EINVAL;
+
+	/* Its row of the table. */
+	for (; table->interface != NULL; table++) {
+		differs = strcmp(table->interface, entry->name);
+		if (differs != 0)
+			continue;
+		if (table->member != NULL) {
+			differs = strcmp(table->member, member->name);
+			if (differs != 0)
+				continue;
+		}
+		return table->run(realm, this_value, args, count, result);
+	}
+
+	/* A member with no row is not one this file knows. */
+	return EINVAL;
+}

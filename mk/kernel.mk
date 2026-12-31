@@ -1400,7 +1400,9 @@ KERN_CPPFLAGS += -DCONFIG_DRIVER_GRAPHICS_BOOTLFB=1
 KERN_SOURCES += \
 	src/drivers/generic/graphics-device.c \
 	src/drivers/generic/boot-fb.c \
-	src/drivers/generic/fb-text.c
+	src/drivers/generic/fb-text.c \
+	bootloader/common/gallant-font.c \
+	src/drivers/generic/text-draw.c
 KERN_MANPAGES += graphics-bootlfb
 endif
 
@@ -1413,7 +1415,9 @@ KERN_SOURCES += \
 	src/drivers/platform/pcat/graphics/font.c \
 	src/drivers/platform/pcat/graphics/text.c \
 	src/drivers/platform/pcat/graphics/early-screen.c \
-	src/drivers/platform/pcat/graphics/splash.c
+	src/drivers/platform/pcat/graphics/splash.c \
+	bootloader/common/gallant-font.c \
+	src/drivers/generic/text-draw.c
 KERN_MANPAGES += graphics-pcat
 endif
 

@@ -76,6 +76,9 @@ static void test_pixel_setters(struct gpu_share *share);
 static void test_clears(struct gpu_share *share);
 static void test_presented_state(struct gpu_share *share);
 static void test_initial(struct gpu_share *share);
+static void test_extension_names(struct gpu_share *share);
+static int parameter_text_is(struct webgl_context *context, GLenum name, const char *wanted);
+static int parameter_refused(struct webgl_context *context, GLenum name);
 static void test_lost(struct gpu_share *share);
 
 /* Runs the checks and prints the count of those that failed. */
@@ -138,6 +141,7 @@ main(
 	test_clears(share);
 	test_presented_state(share);
 	test_initial(share);
+	test_extension_names(share);
 	test_lost(share);
 
 	/* The end. */
@@ -892,6 +896,7 @@ test_clears(
 	struct webgl_context *context;
 	struct webgl_attributes wanted;
 	struct paint_shared_image *image;
+	GLuint buffer;
 	GLuint program;
 	GLuint vertex;
 	GLuint fragment;
@@ -967,11 +972,16 @@ test_clears(
 	glBindAttribLocation(program, 0U, "position");
 	glLinkProgram(program);
 	glUseProgram(program);
-	glVertexAttribPointer(0U, 2, GL_FLOAT, GL_FALSE, 0, corners);
+	glGenBuffers(1, &buffer);
+	glBindBuffer(GL_ARRAY_BUFFER, buffer);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(corners), corners, GL_STREAM_DRAW);
+	glVertexAttribPointer(0U, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+	glBindBuffer(GL_ARRAY_BUFFER, 0U);
 	glEnableVertexAttribArray(0U);
 	glDrawArrays(GL_TRIANGLES, 0, 3);
 	check(pixel_is(3, 3, 255, 0, 0, 255), "nor is a draw");
 	glDisableVertexAttribArray(0U);
+	glDeleteBuffers(1, &buffer);
 	glDeleteShader(vertex);
 	glDeleteShader(fragment);
 	glDeleteProgram(program);
@@ -1243,6 +1253,89 @@ test_initial(
 		}
 		context_end(session, context);
 	}
+}
+
+/* The names getParameter takes once an extension is on: the anisotropy's limit and the renderer's two strings. */
+static void
+test_extension_names(
+	struct gpu_share *share)
+{
+	struct webgl_session *session;
+	struct webgl_context *context;
+	struct webgl_attributes wanted;
+	int offered;
+	int refused;
+	int error;
+
+	attributes_all(&wanted);
+	error = context_new(share, 1U, &wanted, &session, &context);
+	if (error != 0) {
+		check(0, "a context for the extensions' names");
+		return;
+	}
+
+	/* Before the extensions the three names are no parameters. */
+	refused = parameter_refused(context, GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT);
+	refused &= parameter_refused(context, WEBGL_UNMASKED_VENDOR);
+	refused &= parameter_refused(context, WEBGL_UNMASKED_RENDERER);
+	check(refused, "the extensions' names are refused before them");
+
+	/* After: lavapipe's most anisotropy, and the same strings as VENDOR and RENDERER. */
+	webgl_extension_enable(context, WEBGL_EXT_ANISOTROPIC);
+	webgl_extension_enable(context, WEBGL_EXT_RENDERER_INFO);
+	check(parameter_is(context, GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, 16.0), "the most anisotropy is the device's");
+	check(parameter_text_is(context, WEBGL_UNMASKED_VENDOR, "WebKit"), "the unmasked vendor is VENDOR's");
+	check(parameter_text_is(context, WEBGL_UNMASKED_RENDERER, "WebKit WebGL"), "the unmasked renderer is RENDERER's");
+	check(error_is(context, GL_NO_ERROR), "nothing is recorded");
+	context_end(session, context);
+
+	/* WebGL 2 is offered none of the two. */
+	error = context_new(share, 2U, &wanted, &session, &context);
+	if (error != 0) {
+		check(0, "a context of WebGL 2 for the extensions");
+		return;
+	}
+	offered = webgl_extension_offered(context, WEBGL_EXT_ANISOTROPIC);
+	offered |= webgl_extension_offered(context, WEBGL_EXT_RENDERER_INFO);
+	check(offered == 0, "WebGL 2 is offered neither");
+	context_end(session, context);
+}
+
+/* Whether getParameter gives a string. */
+static int
+parameter_text_is(
+	struct webgl_context *context,
+	GLenum name,
+	const char *wanted)
+{
+	struct webgl_value value;
+	int differs;
+
+	/* The string answered. */
+	webgl_get_parameter(context, name, &value);
+	if (value.kind != WEBGL_VALUE_STRING)
+		return 0;
+	differs = strcmp(value.as.string, wanted);
+
+	/* Succeeded: whether it is the one. */
+	return differs == 0;
+}
+
+/* Whether getParameter gives nothing and records INVALID_ENUM. */
+static int
+parameter_refused(
+	struct webgl_context *context,
+	GLenum name)
+{
+	struct webgl_value value;
+	int recorded;
+
+	/* The question and its error. */
+	webgl_get_parameter(context, name, &value);
+	recorded = error_is(context, GL_INVALID_ENUM);
+
+	/* Succeeded: whether both held. */
+	return value.kind == WEBGL_VALUE_NULL && recorded;
 }
 
 /* A lost context says so once and does nothing else. */

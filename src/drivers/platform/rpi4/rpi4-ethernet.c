@@ -349,11 +349,11 @@ attach_controller(
 	/* Verifies the silicon's v5 revision before resetting anything. */
 	stage = "silicon revision";
 	revision = read_register(device, GENET_REVISION);
-	kern_logf(
-		"genet: at %llx revision %08x irq %u\n",
-		(unsigned long long)device->config.physical,
-		revision,
-		device->config.irq);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"genet: at %llx revision %08x irq %u\n",
+			(unsigned long long)device->config.physical,
+			revision,
+			device->config.irq);
 	if (((revision >> 24) & 15U) != 6U) {
 		error = ENOTSUP;
 		goto fail;
@@ -388,10 +388,10 @@ attach_controller(
 		goto fail;
 
 	/* Records the external PHY detected through the platform MDIO engine. */
-	kern_logf(
-		"genet: PHY %u id %08x\n",
-		device->config.phy_address,
-		phy_identity);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"genet: PHY %u id %08x\n",
+			device->config.phy_address,
+			phy_identity);
 
 	/* Allocates uncached packet slots before publishing a network interface. */
 	stage = "DMA buffers";
@@ -1067,7 +1067,8 @@ genet_open(
 	/* Announces carrier outside the higher-ranked hardware lock. */
 	kern_irq_unmask((int)device->config.irq);
 	(void)net_device_set_carrier(net, (int)link);
-	kern_logf("genet: en0 RX/TX enabled\n");
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"genet: en0 RX/TX enabled\n");
 
 	/* Succeeded: packets and PHY changes can be serviced by IRQ and periodic polling. */
 	return 0;

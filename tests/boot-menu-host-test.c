@@ -187,10 +187,12 @@ static const char *bottom_row(void);
 static void test_recovery(void);
 static void test_failed(void);
 static void test_cli(void);
+static void test_cli_hint(void);
 static void test_cli_commands(void);
 static void test_cli_names(void);
 static void test_cli_pages(void);
 static void test_cli_boot(void);
+static void test_cli_boot_console(void);
 static void test_cli_equals_screens(void);
 static void test_list_once(void);
 static void test_others(void);
@@ -227,10 +229,12 @@ main(void)
 	test_recovery();
 	test_failed();
 	test_cli();
+	test_cli_hint();
 	test_cli_commands();
 	test_cli_names();
 	test_cli_pages();
 	test_cli_boot();
+	test_cli_boot_console();
 	test_cli_equals_screens();
 	test_list_once();
 	test_others();
@@ -2013,7 +2017,8 @@ test_toggles(void)
 static void
 test_turning(void)
 {
-	static const char *const names[6] = { "i915", "xe", "nvrtx", "amdrdna", "gpu", "all" };
+	static const char *const names[11] = { "i915", "xe", "nvrtx", "amdrdna", "ghci", "venus", "storage", "usb", "net",
+		"gpu", "all" };
 	static const char odd[] = PARTITION_CFG "kmsg.debug=i915,boot\n";
 	char wanted[512];
 	char detail[64];
@@ -2021,7 +2026,7 @@ test_turning(void)
 
 	open_options(PARTITION_CFG);
 	move_to("Detailed messages from");
-	for (index = 0; index < 6; index++) {
+	for (index = 0; index < 11; index++) {
 		expect(press(ZBL_MENU_KEY_RIGHT) == ZBL_MENU_DRAW, "right");
 		snprintf(detail, sizeof(detail), "kmsg.debug=%s", names[index]);
 		expect_text("right shows", row_detail_of("Detailed messages from"), detail);
@@ -2033,7 +2038,7 @@ test_turning(void)
 	expect_text("right to none", row_detail_of("Detailed messages from"), "kmsg.debug=none");
 	expect(!row_checked("Detailed messages from"), "none is not ticked");
 	expect_made("right round", PARTITION_CFG);
-	for (index = 6; index > 0; index--) {
+	for (index = 11; index > 0; index--) {
 		press(ZBL_MENU_KEY_LEFT);
 		snprintf(detail, sizeof(detail), "kmsg.debug=%s", names[index - 1]);
 		expect_text("left shows", row_detail_of("Detailed messages from"), detail);
@@ -3071,8 +3076,9 @@ test_failed(void)
 
 /* What the command line's help writes. */
 #define HELP_TEXT \
-	"boot [DEVICE] [FILE] [NAME=VALUE ...]\n" \
+	"boot [DEVICE] [FILE] [console] [NAME=VALUE ...]\n" \
 	"                      start zedBSD, with changes for this start only\n" \
+	"                      console: log in on the console\n" \
 	"printenv [NAME]       show the settings\n" \
 	"setenv NAME VALUE     change a setting for this start\n" \
 	"unsetenv NAME         take a setting away\n" \
@@ -3408,6 +3414,45 @@ test_cli(void)
 		expect(zbl_menu_second(&menu) == ZBL_MENU_NONE, "nor back again");
 }
 
+/* The line about menu and help above the first prompt: once, and folded on a narrow screen. */
+static void
+test_cli_hint(void)
+{
+	static const char one_row[] = "zedBSD starts in 60 seconds unless a key is pressed.\n"
+				      "Type \"menu\" for the boot menu, \"help\" for the commands.\nok \n";
+	static const char two_rows[] = "Type \"menu\" for the boot menu,\n\"help\" for the commands.\nok \n";
+
+	machine_reset(PARTITION_CFG);
+	add_example();
+	start();
+	expect(zbl_menu_open_cli(&menu) == ZBL_MENU_LIST, "the disk is read first");
+	zbl_menu_console_hint(&menu);
+	zbl_menu_listed(&menu, 1);
+	zbl_menu_console_size(&menu, 80, 34);
+	expect(strstr(view_text(), one_row) != NULL, "under the seconds, above the prompt");
+
+	/* Leaving the command line and coming back does not say it again. */
+	press(ZBL_MENU_KEY_ESCAPE);
+	open_cli();
+	zbl_menu_console_size(&menu, 80, 34);
+	expect(strstr(view_text(), one_row) != NULL, "kept as it was");
+	zbl_menu_console_size(&menu, 80, 30);
+	expect(strstr(view_text(), "for the boot menu") == NULL, "not said on a new screen");
+
+	/* A screen of 53 columns folds it. */
+	start();
+	(void)zbl_menu_open_cli(&menu);
+	zbl_menu_console_hint(&menu);
+	zbl_menu_listed(&menu, 1);
+	zbl_menu_console_size(&menu, 53, 21);
+	expect(strstr(view_text(), two_rows) != NULL, "two rows");
+
+	/* Without asking for it the command line says nothing of it. */
+	start();
+	open_prompt();
+	expect(strstr(view_text(), "for the boot menu") == NULL, "not asked");
+}
+
 /* help, words, printenv, setenv, unsetenv, set-default, set-defaults, before, save and banner. */
 static void
 test_cli_commands(void)
@@ -3429,8 +3474,9 @@ test_cli_commands(void)
 	zbl_menu_console_size(&menu, 80, 34);
 	expect_output("help", HELP_TEXT);
 	expect_output("help boot",
-		      "boot [DEVICE] [FILE] [NAME=VALUE ...]\n"
+		      "boot [DEVICE] [FILE] [console] [NAME=VALUE ...]\n"
 		      "                      start zedBSD, with changes for this start only\n"
+		      "                      console: log in on the console\n"
 		      "DEVICE is a name of partitions, as disk0:3, or disk0:1,IMAGE.  FILE is a kernel: vmunix.old, /boot/vmunix.old or disk0:1,NAME.\n");
 	expect_output("help setenv",
 		      "setenv NAME VALUE     change a setting for this start\n"
@@ -3917,6 +3963,68 @@ test_cli_boot(void)
 		      "\n"
 		      "Can't open boot device\n"
 		      "\n");
+}
+
+/* The made text with the login on the console in place of the saved one. */
+#define CONSOLE_CFG "kernel=rootpart:/boot/vmunix\n" ROOT_LINE SWAP_LINE "login=console\n"
+
+/* Starts the saved settings over, types one boot and compares the made text. */
+static void
+expect_boot_made(const char *line, const char *wanted)
+{
+	machine_reset(PARTITION_CFG);
+	add_example();
+	start();
+	open_cli();
+	expect(command(line) == ZBL_MENU_BOOT, line);
+	expect_made(line, wanted);
+}
+
+/* The word "console" of boot: a login on the console for that start only. */
+static void
+test_cli_boot_console(void)
+{
+	static const char failure[] = "The loader could not start it.\n\nCan't open boot file";
+
+	/* Alone, before and after a file, and with a line by name. */
+	expect_boot_made("boot console", CONSOLE_CFG);
+	expect_text("its line", output_after("boot console"),
+		    folded("Boot device: disk0:2  File and args: /boot/vmunix " SWAP_ARG " login=console\n", 80));
+	expect_boot_made("boot vmunix.old console", "kernel=rootpart:/boot/vmunix.old\n" ROOT_LINE SWAP_LINE "login=console\n");
+	expect_boot_made("boot console vmunix.old", "kernel=rootpart:/boot/vmunix.old\n" ROOT_LINE SWAP_LINE "login=console\n");
+	expect_boot_made("boot console disk0:2 vmunix.old", "kernel=rootpart:/boot/vmunix.old\n" ROOT_LINE SWAP_LINE "login=console\n");
+	expect_boot_made("boot console kmsg=console", CONSOLE_CFG "kmsg=console\n");
+	expect_boot_made("boot kmsg=console console", CONSOLE_CFG "kmsg=console\n");
+	expect_boot_made("boot console console", CONSOLE_CFG);
+
+	/* Of the word and login=, the later one wins. */
+	expect_boot_made("boot console login=graphical", PARTITION_CFG);
+	expect_boot_made("boot login=graphical console", CONSOLE_CFG);
+
+	/* A word with '/' is a file, also one named console. */
+	expect_boot_made("boot /boot/console", "kernel=rootpart:/boot/console\n" ROOT_LINE SWAP_LINE "login=graphical\n");
+
+	/* The word takes no room from the device and the file. */
+	machine_reset(PARTITION_CFG);
+	add_example();
+	start();
+	open_cli();
+	expect_output("boot a b console c", "Usage: boot [DEVICE] [FILE] [NAME=VALUE ...]\n");
+	expect_output("boot kmsg=console vmunix console", "Usage: boot [DEVICE] [FILE] [NAME=VALUE ...]\n");
+	expect_output("boot vmunix.new console",
+		      "Boot device: disk0:2  File and args: vmunix.new console\n"
+		      "The kernel /boot/vmunix.new was not found on disk0:2.\n"
+		      "\n"
+		      "Can't open boot file\n"
+		      "\n");
+	expect_made("none of it kept", PARTITION_CFG);
+
+	/* A start that failed leaves nothing of the word to the next boot. */
+	expect(command("boot console") == ZBL_MENU_BOOT, "asked");
+	zbl_menu_fail(&menu, failure, zbl_menu_result(&menu));
+	expect_made("as before", PARTITION_CFG);
+	expect(command("boot") == ZBL_MENU_BOOT, "plain");
+	expect_made("the saved login", PARTITION_CFG);
 }
 
 /* The new commands make the same text as the commands before them did. */

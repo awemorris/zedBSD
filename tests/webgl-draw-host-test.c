@@ -38,6 +38,22 @@
 #define MANY_VERTICES		3000000
 #define MANY_DRAWS		20
 
+/* The vertices of the arrays that are spread, and the draws of three of them. */
+#define SPREAD_VERTICES		2000000
+#define SPREAD_DRAWS		12U
+
+/* The vertices of a small mesh, and the draws of it. */
+#define SMALL_VERTICES		36
+#define SMALL_DRAWS		30000U
+
+/* The side of the canvas of the draws of much work, and how often it is drawn whole. */
+#define LARGE_SIDE		1024U
+#define LARGE_DRAWS		1000U
+
+/* A buffer larger than the most a recording holds, and the side of a texture of 4 bytes a texel larger than it. */
+#define LARGE_BYTES		(160U << 20)
+#define LARGE_TEXTURE_SIDE	6144
+
 /* One canvas under test, and the draws OpenGL ES had when the case began. */
 struct page {
 	struct webgl_session *session;
@@ -47,6 +63,10 @@ struct page {
 
 /* The draws OpenGL ES was given, counted by the functions below that stand for its own. */
 static unsigned gles_draws;
+
+/* Nonzero while OpenGL ES gives no name of a vertex array, or of a buffer, as it does without memory. */
+static int no_vertex_array_name;
+static int no_buffer_name;
 
 /* The checks that failed. */
 static unsigned failures;
@@ -73,6 +93,12 @@ static const char *const away_vertex =
 static const char *const green_fragment =
 	"precision mediump float;\n"
 	"void main() { gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }\n";
+
+/* The colour of the first of two textures. */
+static const char *const sampler_fragment =
+	"precision mediump float;\n"
+	"uniform sampler2D maps[2];\n"
+	"void main() { gl_FragColor = texture2D(maps[0], vec2(0.5)) + texture2D(maps[1], vec2(0.5)) * 0.0 + vec4(0.0, 1.0, 0.0, 1.0); }\n";
 
 /* A position and a matrix of four columns, which takes four places. */
 static const char *const matrix_vertex =
@@ -126,13 +152,23 @@ static void test_attributes(struct gpu_share *share);
 static void test_integers(struct gpu_share *share);
 static void test_indices(struct gpu_share *share);
 static void test_replace(struct gpu_share *share);
+static void test_ranges(struct gpu_share *share);
 static void test_divisors(struct gpu_share *share);
 static void test_stencil(struct gpu_share *share);
 static void test_discard(struct gpu_share *share);
 static void test_submit(struct gpu_share *share);
+static uint64_t draw_spent(struct webgl_context *context, GLint first, GLsizei count);
+static void test_spread(struct gpu_share *share);
+static void test_many_draws(struct gpu_share *share);
+static void test_work(struct gpu_share *share);
+static void test_large_bytes(struct gpu_share *share);
 static void test_lost(struct gpu_share *share);
 static void test_initializers(struct gpu_share *share);
 static void test_extensions(struct gpu_share *share);
+static void test_spread_bound(struct gpu_share *share);
+static void test_present_failure(struct gpu_share *share);
+static void test_client_arrays(struct gpu_share *share);
+static void test_sampler_units(struct gpu_share *share);
 static void uniform_float(struct webgl_context *context, struct webgl_object *program, const char *name, GLfloat value);
 static int uniform_is_active(struct webgl_context *context, struct webgl_object *program, const char *name);
 
@@ -212,6 +248,44 @@ glDrawElementsInstanced(
 	real(mode, count, type, indices, instances);
 }
 
+/*
+ * glGenVertexArrays, which gives no name while no_vertex_array_name is set.
+ */
+void
+glGenVertexArrays(
+	GLsizei n,
+	GLuint *arrays)
+{
+	static void (*real)(GLsizei, GLuint *);
+
+	if (no_vertex_array_name)
+		return;
+
+	/* The library's own, found once. */
+	if (real == NULL)
+		real = (void (*)(GLsizei, GLuint *))dlsym(RTLD_NEXT, "glGenVertexArrays");
+	real(n, arrays);
+}
+
+/*
+ * glGenBuffers, which gives no name while no_buffer_name is set.
+ */
+void
+glGenBuffers(
+	GLsizei n,
+	GLuint *buffers)
+{
+	static void (*real)(GLsizei, GLuint *);
+
+	if (no_buffer_name)
+		return;
+
+	/* The library's own, found once. */
+	if (real == NULL)
+		real = (void (*)(GLsizei, GLuint *))dlsym(RTLD_NEXT, "glGenBuffers");
+	real(n, buffers);
+}
+
 /* Runs the checks and prints the count of those that failed. */
 int
 main(
@@ -270,13 +344,22 @@ main(
 	test_integers(share);
 	test_indices(share);
 	test_replace(share);
+	test_ranges(share);
 	test_divisors(share);
 	test_stencil(share);
 	test_discard(share);
 	test_submit(share);
+	test_spread(share);
+	test_many_draws(share);
+	test_work(share);
+	test_large_bytes(share);
 	test_lost(share);
 	test_initializers(share);
 	test_extensions(share);
+	test_spread_bound(share);
+	test_present_failure(share);
+	test_client_arrays(share);
+	test_sampler_units(share);
 
 	/* The end. */
 	gpu_share_close(share);
@@ -1274,6 +1357,125 @@ test_replace(
 	page_close(&page);
 }
 
+/* How many ranges of one buffer of indices are drawn: more than any one set of kept answers holds. */
+#define RANGES		12U
+
+/* A range of indices asked about before is checked again once the buffer's bytes change. */
+static void
+test_ranges(
+	struct gpu_share *share)
+{
+	static const uint16_t shorts[3] = { 0U, 1U, 2U };
+	static const uint16_t past[3] = { 0U, 1U, 3U };
+	static const uint16_t longer[4] = { 0U, 1U, 2U, 3U };
+	static const uint8_t typed[6] = { 0U, 1U, 2U, 0U, 1U, 2U };
+	static const uint16_t cuts[3] = { 0xffffU, 0xffffU, 0xffffU };
+	static const uint16_t three = 3U;
+	static const uint16_t two = 2U;
+	uint16_t many[RANGES * 3U];
+	struct page page;
+	unsigned range;
+	unsigned pass;
+	unsigned drawn;
+	unsigned turned_away;
+	int green;
+	int no;
+	int error;
+
+	error = page_open(share, 1U, 0, &page);
+	if (error != 0)
+		return;
+	(void)program_tint(page.context);
+	(void)triangle_make(page.context);
+
+	/* The same range twice, then an index of it rewritten in place. */
+	(void)elements_make(page.context, shorts, sizeof(shorts));
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+	check(drew_green(&page), "a range drawn once");
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+	check(drew_green(&page), "the range drawn again");
+	webgl_buffer_sub_data(page.context, GL_ELEMENT_ARRAY_BUFFER, 4, &three, sizeof(three));
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+	check(refused(&page, GL_INVALID_OPERATION), "a range drawn before, then rewritten past the vertices");
+	webgl_buffer_sub_data(page.context, GL_ELEMENT_ARRAY_BUFFER, 4, &two, sizeof(two));
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+	check(drew_green(&page), "the range rewritten back");
+
+	/* All of the buffer's bytes replaced. */
+	webgl_buffer_data(page.context, GL_ELEMENT_ARRAY_BUFFER, past, sizeof(past), GL_STATIC_DRAW);
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+	check(refused(&page, GL_INVALID_OPERATION), "a range drawn before, then the buffer filled anew");
+
+	/* The count and the type are parts of what a range is. */
+	(void)elements_make(page.context, longer, sizeof(longer));
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+	check(drew_green(&page), "the first three of four indices");
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 4, GL_UNSIGNED_SHORT, 0);
+	check(refused(&page, GL_INVALID_OPERATION), "all four of them");
+	(void)elements_make(page.context, typed, sizeof(typed));
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_BYTE, 0);
+	check(drew_green(&page), "three bytes as indices");
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+	check(refused(&page, GL_INVALID_OPERATION), "the same bytes as shorts");
+
+	/* Many ranges, one of them past the vertices, asked about twice over. */
+	for (range = 0U; range < RANGES; range++) {
+		many[range * 3U] = 0U;
+		many[range * 3U + 1U] = 1U;
+		many[range * 3U + 2U] = 2U;
+	}
+	many[5U * 3U + 2U] = 3U;
+	(void)elements_make(page.context, many, sizeof(many));
+	drawn = 0U;
+	turned_away = 0U;
+	for (pass = 0U; pass < 2U; pass++) {
+		for (range = 0U; range < RANGES; range++) {
+			begin(&page);
+			webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, (int64_t)(range * 6U));
+			if (range == 5U) {
+				no = refused(&page, GL_INVALID_OPERATION);
+				if (no)
+					turned_away++;
+			} else {
+				green = drew_green(&page);
+				if (green)
+					drawn++;
+			}
+		}
+	}
+	check(drawn == 2U * (RANGES - 1U), "twelve ranges drawn twice over");
+	check(turned_away == 2U, "the one past the vertices refused each time");
+	page_close(&page);
+
+	/* WebGL 2: a range of nothing but restart indices, then rewritten. */
+	error = page_open(share, 2U, 0, &page);
+	if (error != 0)
+		return;
+	(void)program_tint(page.context);
+	(void)triangle_make(page.context);
+	(void)elements_make(page.context, cuts, sizeof(cuts));
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+	check(quiet(&page), "restart indices only");
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+	check(quiet(&page), "restart indices only, again");
+	webgl_buffer_sub_data(page.context, GL_ELEMENT_ARRAY_BUFFER, 0, &three, sizeof(three));
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+	check(refused(&page, GL_INVALID_OPERATION), "one of them rewritten past the vertices");
+	page_close(&page);
+}
+
 /* How many elements of an array each divisor and number of instances need. */
 static void
 test_divisors(
@@ -1597,6 +1799,279 @@ test_submit(
 	page_close(&page);
 }
 
+/* What a draw of arrays adds to the bytes the recording holds, from an empty one. */
+static uint64_t
+draw_spent(
+	struct webgl_context *context,
+	GLint first,
+	GLsizei count)
+{
+	context->spent = 0U;
+	webgl_draw_arrays(context, GL_TRIANGLES, first, count);
+
+	/* Succeeded: the estimate. */
+	return context->spent;
+}
+
+/*
+ * An array that OpenGL ES may spread into its stream is counted by the
+ * elements the draw reaches, however few it draws; one of 32-bit floats is
+ * not.  Such draws without a present submit the recording.
+ */
+static void
+test_spread(
+	struct gpu_share *share)
+{
+	static const uint32_t far[3] = { 0U, 1U, SPREAD_VERTICES - 1U };
+	struct page page;
+	uint64_t plain;
+	uint64_t spent;
+	uint64_t before;
+	unsigned submits;
+	unsigned draw;
+	int error;
+
+	error = page_open(share, 2U, 0, &page);
+	if (error != 0)
+		return;
+	(void)program_tint(page.context);
+
+	/* Two arrays of floats: the same for three vertices anywhere. */
+	(void)array_make(page.context, 0U, 2, GL_FLOAT, 0, 0, NULL, (size_t)SPREAD_VERTICES * 8U);
+	(void)array_make(page.context, 1U, 4, GL_FLOAT, 0, 0, NULL, (size_t)SPREAD_VERTICES * 16U);
+	plain = draw_spent(page.context, 0, 3);
+	spent = draw_spent(page.context, SPREAD_VERTICES - 3, 3);
+	check(plain != 0U && spent == plain, "arrays of floats count no elements");
+
+	/* A tint of three bytes: every element up to the last vertex. */
+	(void)array_make(page.context, 1U, 3, GL_UNSIGNED_BYTE, 0, 0, NULL, (size_t)SPREAD_VERTICES * 3U);
+	spent = draw_spent(page.context, 0, 3);
+	check(spent == plain + 3U * 16U, "three elements of bytes");
+	spent = draw_spent(page.context, SPREAD_VERTICES - 3, 3);
+	check(spent == plain + (uint64_t)SPREAD_VERTICES * 16U, "the elements before the first vertex");
+
+	/* The largest index says how many. */
+	(void)elements_make(page.context, far, sizeof(far));
+	page.context->spent = 0U;
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_INT, 0);
+	check(page.context->spent == plain + (uint64_t)SPREAD_VERTICES * 16U, "the elements up to the largest index");
+
+	/* With a divisor of 1 or more, one an instance. */
+	webgl_vertex_attrib_divisor(page.context, 1U, 1U);
+	page.context->spent = 0U;
+	webgl_draw_arrays_instanced(page.context, GL_TRIANGLES, SPREAD_VERTICES - 3, 3, 5);
+	check(page.context->spent == plain + 5U * 16U, "an element an instance");
+	webgl_vertex_attrib_divisor(page.context, 1U, 0U);
+
+	/* Draws of three vertices without a present. */
+	page.context->spent = 0U;
+	submits = 0U;
+	for (draw = 0U; draw < SPREAD_DRAWS; draw++) {
+		before = page.context->spent;
+		webgl_draw_arrays(page.context, GL_TRIANGLES, SPREAD_VERTICES - 3, 3);
+		if (page.context->spent < before)
+			submits++;
+	}
+	check(submits >= 2U, "draws that spread much submit the recording");
+	check(webgl_get_error(page.context) == GL_NO_ERROR, "the spread draws run without an error");
+	page_close(&page);
+}
+
+/* Tens of thousands of draws of small meshes, floats and normalized bytes, are all taken, with few submits. */
+static void
+test_many_draws(
+	struct gpu_share *share)
+{
+	struct page page;
+	uint64_t before;
+	unsigned submits;
+	unsigned draw;
+	int error;
+
+	error = page_open(share, 1U, 0, &page);
+	if (error != 0)
+		return;
+	(void)program_tint(page.context);
+	(void)array_make(page.context, 0U, 2, GL_FLOAT, 0, 0, NULL, (size_t)SMALL_VERTICES * 8U);
+	(void)array_make(page.context, 1U, 4, GL_UNSIGNED_BYTE, 0, 0, NULL, (size_t)SMALL_VERTICES * 4U);
+
+	/* Each of the draws reaches OpenGL ES. */
+	page.calls = gles_draws;
+	submits = 0U;
+	for (draw = 0U; draw < SMALL_DRAWS; draw++) {
+		before = page.context->spent;
+		webgl_draw_arrays(page.context, GL_TRIANGLES, 0, SMALL_VERTICES);
+		if (page.context->spent < before)
+			submits++;
+	}
+	check(gles_draws == page.calls + SMALL_DRAWS, "every small draw is taken");
+	check(submits <= 2U, "the small draws submit seldom");
+	check(webgl_get_error(page.context) == GL_NO_ERROR, "the small draws run without an error");
+	page_close(&page);
+}
+
+/*
+ * Draws without a present submit the recording once its work is much: each
+ * draw counts the pixels it may write and 16 for each vertex, and a long run
+ * of whole draws of a large multisampled canvas is split without losing what
+ * was drawn.
+ */
+static void
+test_work(
+	struct gpu_share *share)
+{
+	struct page page;
+	struct webgl_attributes wanted;
+	unsigned char pixel[4];
+	uint64_t before;
+	unsigned submits;
+	unsigned draw;
+	int lost;
+	int right;
+	int error;
+
+	memset(&page, 0, sizeof(page));
+	memset(&wanted, 0, sizeof(wanted));
+	wanted.alpha = 1;
+	wanted.depth = 1;
+	wanted.antialias = 1;
+	wanted.premultiplied_alpha = 1;
+	wanted.preserve_drawing_buffer = 1;
+	error = webgl_session_open(share, share, "https://a.example", &page.session);
+	if (error != 0) {
+		check(0, "a session for the work");
+		return;
+	}
+	error = webgl_context_create(page.session, 1U, &wanted, LARGE_SIDE, LARGE_SIDE, &page.context);
+	if (error == 0)
+		error = webgl_context_begin(page.context);
+	if (error != 0) {
+		check(0, "a large context");
+		webgl_session_close(page.session);
+		return;
+	}
+	(void)program_tint(page.context);
+	(void)triangle_make(page.context);
+
+	/* A clear is an eighth of the pixels. */
+	page.context->work = 0U;
+	webgl_clear_color(page.context, 0.0f, 0.0f, 0.0f, 1.0f);
+	webgl_clear(page.context, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	check(page.context->work == 1024U * 1024U / 8U, "a clear's work");
+
+	/* The viewport, the scissor box and the vertices: 4 by 4, then 2 by 2 of one partly outside, then a box of 10 by 10. */
+	page.context->work = 0U;
+	webgl_viewport(page.context, 0, 0, 4, 4);
+	webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+	check(page.context->work == 16U + 3U * 16U, "a small viewport's work");
+	page.context->work = 0U;
+	webgl_viewport(page.context, -2, -2, 4, 4);
+	webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+	check(page.context->work == 4U + 3U * 16U, "a viewport partly outside");
+	page.context->work = 0U;
+	webgl_viewport(page.context, 0, 0, (GLsizei)LARGE_SIDE, (GLsizei)LARGE_SIDE);
+	webgl_enable(page.context, GL_SCISSOR_TEST);
+	webgl_scissor(page.context, 1000, 1000, 100, 100);
+	webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+	check(page.context->work == 24U * 24U + 3U * 16U, "a scissor box partly outside");
+	webgl_disable(page.context, GL_SCISSOR_TEST);
+
+	/* A depth of 0 written first, which the draws after the splits must still find. */
+	webgl_clear(page.context, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	webgl_enable(page.context, GL_DEPTH_TEST);
+	webgl_depth_range(page.context, 0.0f, 0.0f);
+	tint_current(page.context, 1U, 0.0f, 0.0f);
+	webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+	webgl_disable(page.context, GL_DEPTH_TEST);
+
+	/* A thousand whole draws: every fifth adds 1 of 255 of green.  The 64th draw of each run is past 2^26. */
+	webgl_enable(page.context, GL_BLEND);
+	webgl_blend_func(page.context, GL_ONE, GL_ONE);
+	page.context->work = 0U;
+	submits = 0U;
+	for (draw = 0U; draw < LARGE_DRAWS; draw++) {
+		tint_current(page.context, 1U, 0.0f, draw % 5U == 0U ? 1.0f / 255.0f : 0.0f);
+		before = page.context->work;
+		webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+		if (page.context->work < before)
+			submits++;
+	}
+	check(submits == LARGE_DRAWS / 64U, "the whole draws are split");
+
+	/* A red draw farther than the depth written first is refused by it, so the depth lasted the splits. */
+	webgl_disable(page.context, GL_BLEND);
+	webgl_enable(page.context, GL_DEPTH_TEST);
+	webgl_depth_range(page.context, 1.0f, 1.0f);
+	tint_current(page.context, 1U, 1.0f, 0.0f);
+	webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+
+	memset(pixel, 0x7f, sizeof(pixel));
+	webgl_read_pixels(page.context, (GLint)LARGE_SIDE / 2, (GLint)LARGE_SIDE / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel, sizeof(pixel), GL_UNSIGNED_BYTE);
+	right = pixel[0] == 0U && pixel[1] >= 199U && pixel[1] <= 201U && pixel[2] == 0U && pixel[3] == 255U;
+	if (!right)
+		printf("pixel %u %u %u %u\n", pixel[0], pixel[1], pixel[2], pixel[3]);
+	check(right, "every split draw and the depth are there");
+	lost = webgl_context_lost(page.context);
+	check(!lost, "the device is not lost");
+	check(webgl_get_error(page.context) == GL_NO_ERROR, "the whole draws run without an error");
+	page_close(&page);
+}
+
+/*
+ * A buffer or a texture larger than the most a recording holds is made again
+ * and again: each call is submitted at once, the next waits only for the one
+ * before it, and the context goes on drawing.
+ */
+static void
+test_large_bytes(
+	struct gpu_share *share)
+{
+	struct page page;
+	struct webgl_object *buffer;
+	struct webgl_object *texture;
+	struct webgl_bytes none;
+	unsigned round;
+	int error;
+	int lost;
+
+	error = page_open(share, 1U, 0, &page);
+	if (error != 0)
+		return;
+	(void)program_tint(page.context);
+	buffer = keep(webgl_create_buffer(page.context));
+	webgl_bind_buffer(page.context, GL_ARRAY_BUFFER, buffer);
+	webgl_vertex_attrib_pointer(page.context, 0U, 2, GL_FLOAT, GL_FALSE, 0, 0);
+	webgl_enable_vertex_attrib_array(page.context, 0U);
+	tint_current(page.context, 1U, 0.0f, 1.0f);
+
+	/* The same buffer made large again three times, drawn from each time. */
+	for (round = 0U; round < 3U; round++) {
+		begin(&page);
+		webgl_buffer_data_size(page.context, GL_ARRAY_BUFFER, (int64_t)LARGE_BYTES, GL_STATIC_DRAW);
+		check(page.context->spent == 0U, "a large buffer is submitted at once");
+		webgl_buffer_sub_data(page.context, GL_ARRAY_BUFFER, 0, triangle, TRIANGLE_BYTES);
+		page.calls = gles_draws;
+		webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+		check(drew_green(&page), "a draw from a large buffer");
+	}
+
+	/* A large texture, which the draws do not sample. */
+	if (page.context->limits.texture_size >= LARGE_TEXTURE_SIDE) {
+		texture = keep(webgl_create_texture(page.context));
+		webgl_bind_texture(page.context, GL_TEXTURE_2D, texture);
+		memset(&none, 0, sizeof(none));
+		webgl_tex_image_2d(page.context, GL_TEXTURE_2D, 0, GL_RGBA, LARGE_TEXTURE_SIDE, LARGE_TEXTURE_SIDE, 0, GL_RGBA, GL_UNSIGNED_BYTE, &none);
+		check(page.context->spent == 0U, "a large texture is submitted at once");
+		begin(&page);
+		webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+		check(drew_green(&page), "a draw after a large texture");
+	}
+
+	lost = webgl_context_lost(page.context);
+	check(!lost, "the large calls lose nothing");
+	page_close(&page);
+}
+
 /* A lost context draws nothing. */
 static void
 test_lost(
@@ -1842,5 +2317,185 @@ test_extensions(
 	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
 	check(drew_green(&page), "a vertex array draws from deleted buffers");
 	webgl_bind_vertex_array(page.context, NULL);
+	page_close(&page);
+}
+
+/*
+ * A draw may have OpenGL ES spread the arrays into 256 MiB at most, at 16
+ * bytes an element: at the most it is drawn, past it it is refused with
+ * OUT_OF_MEMORY and draws nothing.
+ */
+static void
+test_spread_bound(
+	struct gpu_share *share)
+{
+	static const float green[4] = { 0.0f, 1.0f, 0.0f, 1.0f };
+	static const int16_t corner[2] = { -1, -1 };
+	struct page page;
+	int error;
+
+	error = page_open(share, 1U, 0, &page);
+	if (error != 0)
+		return;
+	webgl_extension_enable(page.context, WEBGL_EXT_INSTANCED);
+	(void)program_tint(page.context);
+	(void)array_make(page.context, 0U, 2, GL_FLOAT, 0, 0, triangle, TRIANGLE_BYTES);
+	(void)array_make(page.context, 1U, 4, GL_FLOAT, 0, 0, green, sizeof(green));
+	webgl_vertex_attrib_divisor(page.context, 1U, 1U << 24);
+
+	/* 2^24 elements of the tint are 256 MiB; positions of floats are not spread. */
+	begin(&page);
+	webgl_draw_arrays_instanced(page.context, GL_POINTS, 0, 1, 1 << 24);
+	check(ran(&page), "256 MiB of spread arrays");
+
+	/* A position of shorts adds its one element, past the most. */
+	(void)array_make(page.context, 0U, 2, GL_SHORT, 0, 0, corner, sizeof(corner));
+	begin(&page);
+	webgl_draw_arrays_instanced(page.context, GL_POINTS, 0, 1, 1 << 24);
+	check(refused(&page, GL_OUT_OF_MEMORY), "16 bytes past the most");
+	begin(&page);
+	webgl_draw_arrays_instanced(page.context, GL_POINTS, 0, 1, (1 << 24) - 1);
+	check(ran(&page), "one element of the tint fewer, at the most again");
+	page_close(&page);
+}
+
+/*
+ * Without a name for the copy's vertex array or buffer a present fails with
+ * ENOMEM and leaves the page's default arrays as they were; once there are
+ * names again it succeeds.
+ */
+static void
+test_present_failure(
+	struct gpu_share *share)
+{
+	struct paint_shared_image *image;
+	struct webgl_object *positions;
+	struct page page;
+	GLint bound;
+	GLint size;
+	unsigned which;
+	int error;
+
+	for (which = 0U; which < 2U; which++) {
+		error = page_open(share, 2U, 0, &page);
+		if (error != 0)
+			return;
+		(void)program_tint(page.context);
+		positions = triangle_make(page.context);
+		begin(&page);
+		webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+		check(drew_green(&page), "a draw before the present");
+
+		/* The present without a name. */
+		no_vertex_array_name = which == 0U;
+		no_buffer_name = which == 1U;
+		error = webgl_context_present(page.context, &image);
+		no_vertex_array_name = 0;
+		no_buffer_name = 0;
+		check(error == ENOMEM, "a present without a name fails with ENOMEM");
+
+		/* Attribute 0 of the default arrays still reads the page's buffer. */
+		bound = 0;
+		size = 0;
+		glGetVertexAttribiv(0U, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &bound);
+		glGetVertexAttribiv(0U, GL_VERTEX_ATTRIB_ARRAY_SIZE, &size);
+		check((GLuint)bound == positions->name && size == 2, "the page's attribute 0 is as it was");
+		begin(&page);
+		webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+		check(drew_green(&page), "a draw after the failed present");
+
+		/* With names again. */
+		error = webgl_context_present(page.context, &image);
+		check(error == 0 && image != NULL, "the next present succeeds");
+		if (error == 0)
+			paint_shared_image_drop(image);
+		page_close(&page);
+	}
+}
+
+/* The OpenGL ES context of a page is made without client arrays: a draw that would read the program's memory is refused. */
+static void
+test_client_arrays(
+	struct gpu_share *share)
+{
+	struct page page;
+	GLenum recorded;
+	int error;
+
+	error = page_open(share, 1U, 0, &page);
+	if (error != 0)
+		return;
+	(void)program_tint(page.context);
+	(void)triangle_make(page.context);
+	begin(&page);
+	webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+	check(drew_green(&page), "a draw from a buffer");
+
+	/* Given straight to OpenGL ES, past the layer: an array of the program's memory. */
+	glBindBuffer(GL_ARRAY_BUFFER, 0U);
+	glVertexAttribPointer(0U, 2, GL_FLOAT, GL_FALSE, 0, triangle);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	recorded = glGetError();
+	check(recorded == GL_INVALID_OPERATION, "the context reads no client arrays");
+	page_close(&page);
+}
+
+/*
+ * A sampler array's units: all the values given must be units, those past the
+ * array's end too, and only the array's are written.  A unit the table has no
+ * place for is passed over by the check of a draw.
+ */
+static void
+test_sampler_units(
+	struct gpu_share *share)
+{
+	static const char *const names[] = { "position", NULL };
+	struct webgl_uniform_location *location;
+	struct webgl_object *program;
+	struct webgl_link *link;
+	struct page page;
+	GLint units[3];
+	GLint *kept;
+	unsigned index;
+	int error;
+
+	error = page_open(share, 1U, 0, &page);
+	if (error != 0)
+		return;
+	program = program_make(page.context, tint_vertex, sampler_fragment, names);
+	(void)triangle_make(page.context);
+	location = webgl_get_uniform_location(page.context, program, "maps[0]");
+	link = webgl_program_current_link(page.context);
+	kept = NULL;
+	for (index = 0U; link != NULL && index < link->uniform_count; index++) {
+		if (link->uniforms[index].units != NULL && link->uniforms[index].size == 2)
+			kept = link->uniforms[index].units;
+	}
+	if (location == NULL || kept == NULL) {
+		check(0, "an array of samplers");
+		webgl_uniform_location_free(location);
+		page_close(&page);
+		return;
+	}
+
+	/* Three values into two places: the third is checked and not written. */
+	units[0] = 1;
+	units[1] = 2;
+	units[2] = 3;
+	webgl_uniform_integers(page.context, "uniform1iv", location, 1U, 0, units, 3U);
+	check(webgl_get_error(page.context) == GL_NO_ERROR && kept[0] == 1 && kept[1] == 2, "the array's units are written");
+	units[0] = 4;
+	units[1] = 5;
+	units[2] = page.context->limits.combined_units;
+	webgl_uniform_integers(page.context, "uniform1iv", location, 1U, 0, units, 3U);
+	check(webgl_get_error(page.context) == GL_INVALID_VALUE && kept[0] == 1 && kept[1] == 2,
+	      "a value past the units among the extra ones writes nothing");
+	webgl_uniform_location_free(location);
+
+	/* A number in the table with no unit to it takes no part in the check of a draw. */
+	kept[1] = 1 << 20;
+	begin(&page);
+	webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+	check(ran(&page), "a unit past the table's end is passed over");
 	page_close(&page);
 }

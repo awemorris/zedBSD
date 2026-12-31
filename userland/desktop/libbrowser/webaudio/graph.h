@@ -9,7 +9,8 @@
  * The graph of Web Audio: nodes, the connections between them and the
  * computation of one quantum of sound.  It knows nothing of scripts or
  * devices.  The computation may run on one thread while another makes,
- * connects and releases nodes: every call takes the graph's one lock.
+ * connects and releases nodes: every call takes the graph's one lock, which
+ * the computation lets go only while a worklet node's runner runs.
  */
 
 #ifndef KEILAND_BROWSER_WEBAUDIO_GRAPH_H
@@ -43,6 +44,7 @@ enum webaudio_interpretation {
 struct webaudio_graph;
 struct webaudio_node;
 struct webaudio_kind;		/* what a kind of node is and does (node.h) */
+struct webaudio_runner;		/* who runs the worklet nodes (worklet.h) */
 
 /* A node that scales its input, and a source of one constant value. */
 extern const struct webaudio_kind webaudio_kind_gain;
@@ -91,6 +93,16 @@ int webaudio_graph_script_ready(struct webaudio_graph *graph);
 void webaudio_graph_script_filled(struct webaudio_graph *graph);
 void webaudio_graph_script_holds(struct webaudio_graph *graph, int holds);
 void webaudio_graph_each(struct webaudio_graph *graph, void (*visit)(struct webaudio_node *node, void *context), void *context);
+
+/*
+ * For the worklet nodes (worklet.c), with the graph's lock held: who runs
+ * them (nobody is a runner of no calls), the naming of it, and the noting
+ * that one was run in the quantum being computed.
+ */
+const struct webaudio_runner *webaudio_graph_runner(struct webaudio_graph *graph);
+void webaudio_graph_keep_runner(struct webaudio_graph *graph, const struct webaudio_runner *runner);
+int webaudio_graph_runner_gone(const struct webaudio_graph *graph);
+void webaudio_graph_worklet_ran(struct webaudio_graph *graph);
 
 /* Makes a node, held by the caller until webaudio_node_release. */
 int webaudio_node_create(struct webaudio_graph *graph, const struct webaudio_kind *kind, struct webaudio_node **node);

@@ -16,6 +16,9 @@
 
 #include "browser-webgpu-device-test.h"
 
+#include "webgpu/sampler.h"
+#include "webgpu/texture-object.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,6 +60,7 @@ static void check_order(void);
 static void check_pending(void);
 static void check_lost(void);
 static void check_holds(void);
+static void check_device_destroy(void);
 static void check_failures(void);
 static void check_buffer_memory(void);
 static void run_buffer_scenario(void);
@@ -79,6 +83,7 @@ test_buffer_cases(
 	check_pending();
 	check_lost();
 	check_holds();
+	check_device_destroy();
 	check_failures();
 	check_buffer_memory();
 }
@@ -819,7 +824,7 @@ check_lost(
 	test_check("done resolves", reply_is(1, WEBGPU_REPLY_DONE, WEBGPU_ERROR_NONE, 60) != 0);
 	test_check("the map is aborted", reply_is(2, WEBGPU_REPLY_MAPPED, WEBGPU_ERROR_INTERNAL, 61) != 0);
 	test_check("the later done resolves", reply_is(3, WEBGPU_REPLY_DONE, WEBGPU_ERROR_NONE, 62) != 0);
-	test_check("nothing waits", fixture.session.waits.count == 0 && buffer->state == WEBGPU_BUFFER_AVAILABLE);
+	test_check("nothing waits, and the buffer is destroyed with its device", fixture.session.waits.count == 0 && buffer->state == WEBGPU_BUFFER_DESTROYED);
 	test_forget_replies(&fixture);
 
 	/* A map or a done asked of a lost device is answered at once and raises nothing. */
@@ -884,6 +889,82 @@ check_holds(
 	test_check("the device is held", fixture.session.devices.count == 1);
 	test_close(&fixture);
 	test_check("the session's end frees the buffer and the device", fixture.null.alive == 0);
+}
+
+/*
+ * destroy() of a device gives back what its buffers, textures and query sets
+ * have on the GPU at once, while the page still holds them, also when the
+ * device was lost before; a loss that is not a destroy() keeps them.
+ */
+static void
+check_device_destroy(
+	void)
+{
+	struct webgpu_texture_descriptor texture_descriptor;
+	struct webgpu_query_set_descriptor query_descriptor;
+	struct webgpu_device *device;
+	struct webgpu_buffer *gone;
+	struct webgpu_buffer *buffer;
+	struct webgpu_buffer *mapped;
+	struct webgpu_texture *texture;
+	struct webgpu_query_set *query_set;
+	struct webgpu_object *object;
+	int lost_first;
+
+	/* Destroyed at once, then lost for another reason and destroyed after. */
+	for (lost_first = 0; lost_first < 2; lost_first++) {
+		device = open_device();
+		if (device == NULL)
+			return;
+
+		/* One released before the destroy, which is then no longer the device's. */
+		gone = make_buffer(device, 8, WEBGPU_BUFFER_COPY_DST, 0);
+		buffer = make_buffer(device, 8, WEBGPU_BUFFER_COPY_DST, 0);
+		mapped = make_buffer(device, 8, WEBGPU_BUFFER_COPY_SRC, 1);
+		object = webgpu_object_make(WEBGPU_KIND_TEXTURE);
+		texture = (struct webgpu_texture *)object;
+		object = webgpu_object_make(WEBGPU_KIND_QUERY_SET);
+		query_set = (struct webgpu_query_set *)object;
+		if (gone == NULL || buffer == NULL || mapped == NULL || texture == NULL || query_set == NULL)
+			return;
+
+		memset(&texture_descriptor, 0, sizeof(texture_descriptor));
+		texture_descriptor.shape.size.width = 4;
+		texture_descriptor.shape.size.height = 4;
+		texture_descriptor.shape.size.layers = 1;
+		texture_descriptor.shape.levels = 1;
+		texture_descriptor.shape.samples = 1;
+		texture_descriptor.shape.dimension = WEBGPU_DIMENSION_2D;
+		texture_descriptor.shape.format = WEBGPU_FORMAT_RGBA8UNORM;
+		texture_descriptor.shape.usage = WEBGPU_TEXTURE_COPY_DST;
+		webgpu_texture_create(device, texture, &texture_descriptor);
+		memset(&query_descriptor, 0, sizeof(query_descriptor));
+		query_descriptor.count = 4;
+		webgpu_query_set_create(device, query_set, &query_descriptor);
+		test_check("five things live on the GPU", fixture.null.alive == 5);
+		release_buffer(gone);
+		test_check("one released is gone", fixture.null.alive == 4);
+		test_forget_replies(&fixture);
+
+		if (lost_first != 0) {
+			webgpu_device_lose(device, 0, "lost");
+			test_check("a loss keeps what the page holds", fixture.null.alive == 4);
+		}
+
+		webgpu_device_lose(device, 1, "destroyed");
+		test_check("destroy() of the device gives everything back", fixture.null.alive == 0);
+		test_check("the buffers are destroyed", buffer->state == WEBGPU_BUFFER_DESTROYED && mapped->state == WEBGPU_BUFFER_DESTROYED);
+		test_check("so are the texture and the query set", texture->object.destroyed != 0 && query_set->object.destroyed != 0);
+		webgpu_device_lose(device, 1, "destroyed");
+		test_check("a second destroy() does nothing", fixture.null.alive == 0);
+
+		release_buffer(buffer);
+		release_buffer(mapped);
+		webgpu_object_release(&texture->object);
+		webgpu_object_release(&query_set->object);
+		release_device(device);
+		test_close(&fixture);
+	}
 }
 
 /* Checks each failure of the backend. */

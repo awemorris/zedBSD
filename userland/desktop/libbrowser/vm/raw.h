@@ -33,6 +33,14 @@
  * instance's counts are set before a function of it is made and never change.
  * The functions an instance names (functions[]) are functions this file made
  * (vm_raw_function_new) or VM_VALUE_EMPTY.
+ *
+ * A unit may have handlers (struct vm_handler), which catch what an
+ * instruction in their range threw, its calls among them, as JavaScript's do:
+ * the first one that covers the instruction puts the thrown value in its
+ * reference register and the frame goes on at its place.  A null a script
+ * threw is VM_VALUE_EMPTY there.  An error marked as one WebAssembly's code
+ * never catches (a trap's, a stack overflow's) passes every handler of these
+ * units.  A tag is a number of the instance's, below tag_count.
  */
 
 #ifndef KEILAND_BROWSER_VM_RAW_H
@@ -75,7 +83,8 @@ enum vm_raw_trap {
 	VM_RAW_TRAP_SIGNATURE,
 	VM_RAW_TRAP_CONVERSION,
 	VM_RAW_TRAP_REMAINDER,
-	VM_RAW_TRAP_NULL
+	VM_RAW_TRAP_NULL,
+	VM_RAW_TRAP_RETHROW_NULL
 };
 
 /* The operations, VM_RAW_<NAME>, from vm/raw-ops.inc; what each takes is there too. */
@@ -183,6 +192,7 @@ struct vm_raw_instance {
 	uint32_t table_count;
 	uint32_t element_count;
 	uint32_t data_count;
+	uint32_t tag_count;
 };
 
 /*

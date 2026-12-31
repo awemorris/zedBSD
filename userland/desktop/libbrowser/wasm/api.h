@@ -23,10 +23,17 @@
 #ifndef KEILAND_BROWSER_WASM_API_H
 #define KEILAND_BROWSER_WASM_API_H
 
+#include "wasm/compile-job.h"
 #include "wasm/instance.h"
 
-/* The most bytes a module of a script's may have: its reading and checking stop the page for that long. */
+/* The most bytes a module of a script's may have: what is compiled where it is asked for stops the page for that long. */
 #define WASM_API_MAX_BYTES	(64U * 1024U * 1024U)
+
+/*
+ * The fewest bytes that are compiled away from the page's thread: fewer take
+ * less than the way there and back.
+ */
+#define WASM_API_LATER_BYTES	(16U * 1024U)
 
 /* Tells whether the environment asks for the WebAssembly object (BROWSER_WASM=1); read once, any thread (api.c). */
 int wasm_api_wanted(void);
@@ -85,11 +92,26 @@ int wasm_api_allowed(struct vm_realm *realm, const char *who);
  */
 int wasm_api_compile(struct vm_realm *realm, const char *who, vm_value source, struct wasm_shared_module **shared);
 
+/* Throws the CompileError of what is wrong with a module's bytes: VM_THROWN, or an errno value (api-module.c). */
+int wasm_api_compile_error(struct vm_realm *realm, const char *who, const struct wasm_error *error);
+
+/*
+ * Ends what a compiling the host took (realm->compile_wasm_later) was for,
+ * once it is done: makes the Module, and the instance, and settles the
+ * promise.  request is the body the host was given, a slot the collector
+ * knows.  The host drops compiling after.  Returns 0, VM_TERMINATED or an
+ * errno value (api-async.c).
+ */
+int wasm_api_compiled(struct vm_realm *realm, struct wasm_compiling *compiling, const vm_value *request);
+
 /* Makes a Module object of a prototype, which takes the use of shared on success: 0, or an errno value (api-module.c). */
 int wasm_api_module_new(struct vm_realm *realm, struct wasm_shared_module *shared, struct vm_object *prototype, vm_value *result);
 
 /* Reports the module of a Module object, or NULL (api-module.c). */
 struct wasm_shared_module *wasm_api_module_of(vm_value value);
+
+/* A new Module object of the realm's own class, which shares the module of another (a slot): 0 or an errno value (api-module.c). */
+int wasm_api_module_copy(struct vm_realm *realm, struct wasm_shared_module *shared, vm_value *result);
 
 /* Throws an error of a kind of the engine's (enum vm_error_kind) with "<who>: <text>": VM_THROWN or ENOMEM (api.c). */
 int wasm_api_throw(struct vm_realm *realm, int kind, const char *who, const char *text);
@@ -109,7 +131,7 @@ vm_value wasm_api_function_inside(vm_value value);
 /* A function of WebAssembly's that calls a function of a script's, for an import; index is its number in the module (api-function.c). */
 int wasm_api_import_function(struct vm_realm *realm, uint32_t type_number, uint32_t index, const vm_value *callee, vm_value *result);
 
-/* The object scripts see of a memory's, a table's or a global's body, made the first time; body is a slot (api-instance.c). */
+/* The object scripts see of a memory's, a table's, a global's or a tag's body, made the first time; body is a slot (api-instance.c). */
 int wasm_api_store_object(struct vm_realm *realm, const vm_value *body, vm_value *result);
 
 /* Puts Instance on the namespace object, a slot the collector knows: 0, or an errno value (api-instance.c). */

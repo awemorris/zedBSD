@@ -12,6 +12,8 @@
 #ifndef KERN_HAL_RISCV64_CONS_H
 #define KERN_HAL_RISCV64_CONS_H
 
+struct drv_early_text;
+
 void
 riscv64_cons_putc(
 	int character);
@@ -22,6 +24,14 @@ riscv64_cons_redraw(
 
 void
 riscv64_cons_detach_screen(
+	void);
+
+void
+riscv64_cons_reveal_fatal(
+	void);
+
+const struct drv_early_text *
+riscv64_cons_early_text(
 	void);
 
 #endif

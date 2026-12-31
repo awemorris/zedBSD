@@ -132,6 +132,10 @@ struct test_view_row {
 	uint64_t number;
 	uint64_t group;
 	uint64_t creator;
+	char url[256];
+	char origin[OPENER_ORIGIN_MAX];
+	char coming_url[256];
+	char coming_origin[OPENER_ORIGIN_MAX];
 };
 
 /*
@@ -190,6 +194,8 @@ static void test_coop_cases(struct view_openers *openers, struct browser_view **
 static void test_coop_blank(struct browser_instance *instance, struct browser_view **views, struct test_view_probe *probes, unsigned short port, const char *name, const char *last, char expect);
 static void test_coop_at_once(struct browser_instance *instance, unsigned short port);
 static void test_view_policies(struct test_server *server, struct browser_instance *instance, struct browser_view **views, struct test_view_probe *probes);
+static void test_view_addressed(struct view_openers *openers, const char *name, const char *url, const char *origin, int passed);
+static void test_view_redirects(struct browser_instance *instance, struct browser_view **views, struct test_view_probe *probes, unsigned short port);
 
 /* Counts active rows in the instance's window registry under its lock (test-only static helper). */
 static size_t
@@ -435,16 +441,23 @@ test_view_row_at(
 		row->number = window->number;
 		row->group = window->group;
 		row->creator = window->creator;
+		if (window->url != NULL)
+			snprintf(row->url, sizeof(row->url), "%s", window->url);
+		snprintf(row->origin, sizeof(row->origin), "%s", window->shown.origin);
+		if (window->coming_url != NULL)
+			snprintf(row->coming_url, sizeof(row->coming_url), "%s", window->coming_url);
+		snprintf(row->coming_origin, sizeof(row->coming_origin), "%s", window->coming.origin);
 	}
 
 	wb_mutex_unlock(&openers->lock);
 }
 
-/* Puts every window into one group, as windows that opened one another are (they are made apart here). */
+/* Puts every window into one group, as windows the first one opened are (they are made apart here). */
 static void
 test_view_one_group(
 	struct view_openers *openers)
 {
+	const struct opener_window *first;
 	struct opener_window *window;
 	size_t index;
 
@@ -453,6 +466,10 @@ test_view_one_group(
 	for (index = 0U; index < openers->windows.count; index++) {
 		window = wb_vector_at(&openers->windows, index);
 		window->group = 1000U;
+		if (index > 0U) {
+			first = wb_vector_at(&openers->windows, 0U);
+			window->creator = first->number;
+		}
 	}
 
 	wb_mutex_unlock(&openers->lock);
@@ -1343,6 +1360,94 @@ test_view_policies(
 	    test_view_openers_count(openers));
 }
 
+/* Records whether the second window's row holds an address and its origin. */
+static void
+test_view_addressed(
+	struct view_openers *openers,
+	const char *name,
+	const char *url,
+	const char *origin,
+	int passed)
+{
+	struct test_view_row row;
+	int same_url;
+	int same_origin;
+
+	test_view_row_at(openers, 1U, &row);
+	same_url = strcmp(row.url, url) == 0;
+	same_origin = strcmp(row.origin, origin) == 0;
+	test_view_check(passed && same_url && same_origin, name, "url=%s origin=%s", row.url, row.origin);
+}
+
+/*
+ * The address the registry holds for a window that a redirect took elsewhere: the final one of a fetched page,
+ * with its own origin, and no address of another origin for a page read at once and published with the URL asked for.
+ */
+static void
+test_view_redirects(
+	struct browser_instance *instance,
+	struct browser_view **views,
+	struct test_view_probe *probes,
+	unsigned short port)
+{
+	struct view_openers *openers;
+	struct test_view_row row;
+	char here[64];
+	char there[64];
+	char url[96];
+	char page[96];
+	int error;
+	int ok;
+	int same_url;
+	int same_origin;
+
+	openers = instance->openers;
+	snprintf(here, sizeof(here), "http://127.0.0.1:%u", (unsigned)port);
+	snprintf(there, sizeof(there), "http://localhost:%u", (unsigned)port);
+
+	/* A fetched page: the redirect within the origin, and the one to another. */
+	error = test_view_make(instance, &probes[0], &views[0]);
+	test_view_check(error == 0, "redirect: create view 0", "error=%d", error);
+	error = test_view_make(instance, &probes[1], &views[1]);
+	test_view_check(error == 0, "redirect: create view 1", "error=%d", error);
+	ok = test_view_go_commit(views, probes, port, "hop-same") && test_view_wait_held(openers, views, 0);
+	snprintf(url, sizeof(url), "%s/b.html", here);
+	test_view_addressed(openers, "redirect: fetched within an origin", url, here, ok);
+	ok = test_view_go_commit(views, probes, port, "hop-cross") && test_view_wait_held(openers, views, 0);
+	snprintf(url, sizeof(url), "%s/b.html", there);
+	test_view_addressed(openers, "redirect: fetched to another origin", url, there, ok);
+
+	/* Published and not shown yet, the address already is the final one, with the origin it goes with. */
+	error = test_view_go(views[1], port, "hop-hold");
+	ok = error == 0 && test_view_wait_held(openers, views, 1);
+	test_view_row_at(openers, 1U, &row);
+	snprintf(page, sizeof(page), "%s/hold-script.html", there);
+	same_url = strcmp(row.coming_url, page) == 0;
+	same_origin = strcmp(row.coming_origin, there) == 0;
+	test_view_check(ok && same_url && same_origin, "redirect: published with the final address",
+	    "url=%s origin=%s", row.coming_url, row.coming_origin);
+	ok = test_view_wait_held(openers, views, 0);
+	test_view_pump_ms(views[0], views[1], 60);
+	test_view_addressed(openers, "redirect: shown with the final address", page, there, ok);
+	browser_view_destroy(views[1]);
+
+	/* A page read at once is published with the URL asked for: within its origin it moves to the final one. */
+	error = test_view_make_fetching(instance, &probes[1], &views[1], BROWSER_FETCH_AT_ONCE);
+	test_view_check(error == 0, "redirect: create a view read at once", "error=%d", error);
+	ok = test_view_go_commit(views, probes, port, "hop-same") && test_view_wait_held(openers, views, 0);
+	snprintf(url, sizeof(url), "%s/b.html", here);
+	test_view_addressed(openers, "redirect: read at once within an origin", url, here, ok);
+	browser_view_destroy(views[1]);
+
+	/* Taken to another origin, its address is not told: the registry holds the origin of the URL asked for. */
+	error = test_view_make_fetching(instance, &probes[1], &views[1], BROWSER_FETCH_AT_ONCE);
+	test_view_check(error == 0, "redirect: create a second view read at once", "error=%d", error);
+	ok = test_view_go_commit(views, probes, port, "hop-cross") && test_view_wait_held(openers, views, 0);
+	test_view_addressed(openers, "redirect: read at once to another origin", "about:blank", here, ok);
+	browser_view_destroy(views[1]);
+	browser_view_destroy(views[0]);
+}
+
 /* Writes a complete HTTP response to a connected socket and ignores peer reset. */
 static void
 test_server_write_all(
@@ -1386,7 +1491,11 @@ test_server_handle(
 		"HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nCache-Control: no-store\r\nContent-Length: 24\r\nConnection: close\r\n\r\n"
 		"PK\x03\x04 BROKEN-CONTENT-....";
 	char request[VIEW_SERVER_REQUEST_MAX];
+	char hop[VIEW_SERVER_REPLY_MAX];
 	const char *reply;
+	const char *found;
+	const char *host;
+	const char *target;
 	size_t length;
 	ssize_t got;
 	long long delay_ms;
@@ -1398,6 +1507,19 @@ test_server_handle(
 		return;
 	}
 	request[got] = '\0';
+
+	/* Redirects of one hop, to the same origin or to the other one, to a page or to one that waits for its script. */
+	found = strstr(request, "GET /hop-");
+	if (found != NULL) {
+		host = strncmp(found + 9, "cross", 5U) == 0 || strncmp(found + 9, "hold", 4U) == 0 ? "localhost" : "127.0.0.1";
+		target = strncmp(found + 9, "hold", 4U) == 0 ? "hold-script.html" : "b.html";
+		snprintf(hop, sizeof(hop),
+		    "HTTP/1.1 302 Found\r\nLocation: http://%s:%u/%s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+		    host, (unsigned)server->port, target);
+		test_server_write_all(client, hop, strlen(hop));
+		close(client);
+		return;
+	}
 
 	/* The pages of the policy checks are built from their query. */
 	if (strncmp(request, "GET /coop?", 10U) == 0) {
@@ -1630,6 +1752,9 @@ main(
 
 	/* The policies of the pages two windows show, and the numbers and groups they keep or lose. */
 	test_view_policies(&server, instance, views, probes);
+
+	/* The addresses the rows hold where redirects end. */
+	test_view_redirects(instance, views, probes, server.port);
 
 	/* Creates two own-thread views in the same instance. */
 	error = test_view_make(instance, &probes[0], &views[0]);
@@ -2006,6 +2131,15 @@ static void test_policy_pair(struct view_openers **openers, struct test_view_ctx
 static void test_policy_end(struct view_openers *openers, struct test_view_ctx *parent, struct test_view_ctx *child);
 static void test_internal_policy_matrix(void);
 static void test_internal_policy_cases(void);
+static void test_show_page(struct view_openers *openers, struct test_view_ctx *view, const char *origin, const char *url);
+static void test_asking_setup(struct view_openers **openers, struct test_view_ctx *a, struct test_view_ctx *b, uint64_t *number_a, uint64_t *number_b);
+static void test_asking_end(struct view_openers *openers, struct test_view_ctx *a, struct test_view_ctx *b, const char *name);
+static void test_asking_url(struct view_openers *openers, struct test_view_ctx *from, uint64_t number, const char *origin, int expect, const char *text, const char *name);
+static void test_internal_addresses(void);
+static void test_internal_opener_tie(void);
+static void test_internal_navigation_rights(void);
+static void test_internal_closing_rights(void);
+static void test_internal_closing_order(void);
 #endif
 
 #ifdef OPENER_TEST_ALLOC
@@ -2109,6 +2243,13 @@ main(
 
 	/* Runs the checks of what parting a window from its group does to its queues and limits. */
 	test_internal_policy_cases();
+
+	/* Runs the checks of what a window is told of another: its address, its opener, and whether it may be navigated or closed. */
+	test_internal_addresses();
+	test_internal_opener_tie();
+	test_internal_navigation_rights();
+	test_internal_closing_rights();
+	test_internal_closing_order();
 #else
 	/* Runs the full public registry unit test suite and 8-thread concurrency test. */
 	test_reservation_and_drop();
@@ -3033,6 +3174,7 @@ test_race_thread(
 	struct opener_parcel out;
 	uint32_t rng;
 	uint64_t reserved;
+	uint64_t opened;
 	uint64_t target;
 	unsigned round;
 	unsigned step;
@@ -3072,6 +3214,8 @@ test_race_thread(
 		}
 		opener_shown(shared->openers, ctx);
 
+		/* The last window this one reserved, which it may navigate. */
+		opened = 0U;
 		for (step = 0U; step < 12U; step++) {
 			uint32_t action;
 
@@ -3079,6 +3223,7 @@ test_race_thread(
 			if (action == 0U) {
 				error = opener_reserve(shared->openers, ctx, &reserved);
 				if (error == 0) {
+					opened = reserved;
 					test_race_remember(shared, reserved);
 					if ((test_prng_next(&rng) % 4U) == 0U)
 						opener_drop(shared->openers, reserved);
@@ -3086,7 +3231,14 @@ test_race_thread(
 					portable_atomic_fetch_add(&shared->unexpected_errors, 1, PORTABLE_RELAXED);
 				}
 			} else if (action == 1U || action == 2U) {
-				target = test_race_pick(shared, &rng);
+				/* A post goes to any window; a navigation to one this window opened, or to its opener. */
+				if (action == 1U) {
+					target = test_race_pick(shared, &rng);
+				} else {
+					target = opened;
+					if (target == 0U)
+						target = opener_read(shared->openers, ctx);
+				}
 				payload = calloc(1U, sizeof(*payload));
 				if (payload == NULL) {
 					portable_atomic_fetch_add(&shared->unexpected_errors, 1, PORTABLE_RELAXED);
@@ -4167,6 +4319,396 @@ test_internal_policy_cases(void)
 	test_policy_end(openers, &parent, &child);
 
 	test_release_probe = NULL;
+}
+
+/* Publishes a document of an origin at an address to a window, and shows it. */
+static void
+test_show_page(
+	struct view_openers *openers,
+	struct test_view_ctx *view,
+	const char *origin,
+	const char *url)
+{
+	struct opener_arrival arrival;
+
+	test_arrival_fill(&arrival, OPENER_POLICY_NONE, origin);
+	arrival.url = url;
+	opener_publish(openers, view, &arrival);
+	opener_shown(openers, view);
+}
+
+/*
+ * Makes window a showing a document of https://a.example and the window b it
+ * reserves and that joins it, which has shown no document.
+ */
+static void
+test_asking_setup(
+	struct view_openers **openers,
+	struct test_view_ctx *a,
+	struct test_view_ctx *b,
+	uint64_t *number_a,
+	uint64_t *number_b)
+{
+	struct opener_window row;
+
+	memset(a, 0, sizeof(*a));
+	memset(b, 0, sizeof(*b));
+	(void)view_openers_create(openers);
+	test_release_probe = *openers;
+	(void)opener_enter(*openers, 0U, test_fake_ring, a);
+	test_show_page(*openers, a, "https://a.example", "https://a.example/a");
+	test_openers_row(*openers, a, &row);
+	*number_a = row.number;
+	(void)opener_reserve(*openers, a, number_b);
+	(void)opener_enter(*openers, *number_b, test_fake_ring, b);
+}
+
+/* Takes both windows out, and checks that no row or byte is left. */
+static void
+test_asking_end(
+	struct view_openers *openers,
+	struct test_view_ctx *a,
+	struct test_view_ctx *b,
+	const char *name)
+{
+	size_t rows;
+	size_t bytes;
+
+	opener_leave(openers, b);
+	opener_leave(openers, a);
+	rows = test_openers_row_count(openers);
+	bytes = test_openers_total_bytes(openers);
+	test_check(rows == 0U && bytes == 0U, name, "rows=%zu bytes=%zu", rows, bytes);
+	test_release_probe = NULL;
+	view_openers_destroy(openers);
+}
+
+/* Reads a window's address from another and compares what comes. */
+static void
+test_asking_url(
+	struct view_openers *openers,
+	struct test_view_ctx *from,
+	uint64_t number,
+	const char *origin,
+	int expect,
+	const char *text,
+	const char *name)
+{
+	struct wb_buffer out;
+	const char *read;
+	int error;
+	int same;
+
+	wb_buffer_init(&out);
+	error = opener_url(openers, from, number, origin, &out);
+	read = "";
+	if (out.length != 0U)
+		read = wb_buffer_string(&out);
+	same = strcmp(read, text) == 0;
+	test_check(error == expect && same, name, "error=%d url=%s", error, read);
+	wb_buffer_release(&out);
+}
+
+/* The address a window is told of another, as the other's documents come and go. */
+static void
+test_internal_addresses(void)
+{
+	struct view_openers *openers;
+	struct test_view_ctx a;
+	struct test_view_ctx b;
+	struct test_view_ctx z;
+	struct opener_arrival arrival;
+	uint64_t number_a;
+	uint64_t number_b;
+	const char *origin;
+
+	origin = "https://a.example";
+	test_asking_setup(&openers, &a, &b, &number_a, &number_b);
+
+	/* A window that has shown nothing is at about:blank, of the origin of the one that reserved it. */
+	test_asking_url(openers, &a, number_b, origin, 0, "about:blank", "address: a reserved window is at about:blank");
+
+	/* A published document is not told before it is shown, and then only to its own origin. */
+	test_arrival_fill(&arrival, OPENER_POLICY_NONE, "https://b.example");
+	arrival.url = "https://b.example/x";
+	opener_publish(openers, &b, &arrival);
+	test_asking_url(openers, &a, number_b, origin, 0, "about:blank", "address: a published page is not told before it shows");
+	opener_shown(openers, &b);
+	test_asking_url(openers, &a, number_b, origin, EACCES, "", "address: another origin's page is not told");
+	test_asking_url(openers, &a, number_b, "", EACCES, "", "address: an empty origin is told nothing");
+	test_asking_url(openers, &a, number_b, NULL, EACCES, "", "address: no origin is told nothing");
+
+	/* A page of the same origin, and then the moves inside it. */
+	test_show_page(openers, &b, origin, "https://a.example/b");
+	test_asking_url(openers, &a, number_b, origin, 0, "https://a.example/b", "address: a page of the same origin is told");
+	opener_place(openers, &b, "https://a.example/b#x", 2U);
+	test_asking_url(openers, &a, number_b, origin, 0, "https://a.example/b#x", "address: a move inside the document is told");
+
+	/* A page lost before it showed leaves the earlier one. */
+	test_arrival_fill(&arrival, OPENER_POLICY_NONE, "https://c.example");
+	arrival.url = "https://c.example/c";
+	opener_publish(openers, &b, &arrival);
+	opener_lost(openers, &b, 1);
+	test_asking_url(openers, &a, number_b, origin, 0, "https://a.example/b#x", "address: a lost page leaves the earlier one");
+
+	/* A window of another group, and a number that names none. */
+	memset(&z, 0, sizeof(z));
+	(void)opener_enter(openers, 0U, test_fake_ring, &z);
+	test_show_page(openers, &z, origin, "https://a.example/z");
+	test_asking_url(openers, &z, number_b, origin, ENOENT, "", "address: another group sees no window");
+	test_asking_url(openers, &a, number_b + 1000U, origin, ENOENT, "", "address: a number of no window");
+	opener_leave(openers, &z);
+
+	/* An address that was not told cannot be read. */
+	test_show_page(openers, &a, origin, NULL);
+	test_asking_url(openers, &b, number_a, origin, ENOMEM, "", "address: a page whose address was not told");
+	test_asking_end(openers, &a, &b, "address: nothing is left");
+
+	/* The about:blank a window starts with changes its address, not its origin. */
+	test_asking_setup(&openers, &a, &b, &number_a, &number_b);
+	test_arrival_fill(&arrival, OPENER_POLICY_NONE, "");
+	arrival.blank = 1;
+	arrival.url = "about:blank#y";
+	opener_publish(openers, &b, &arrival);
+	opener_shown(openers, &b);
+	test_asking_url(openers, &a, number_b, origin, 0, "about:blank#y", "address: the first about:blank keeps the origin");
+	test_asking_end(openers, &a, &b, "address: nothing is left after about:blank");
+}
+
+/* The opener a window reads, and who may end that tie. */
+static void
+test_internal_opener_tie(void)
+{
+	struct view_openers *openers;
+	struct test_view_ctx a;
+	struct test_view_ctx b;
+	uint64_t number_a;
+	uint64_t number_b;
+	uint64_t read;
+	int error;
+	int mine;
+
+	/* A window reads its opener, and ends the tie itself. */
+	test_asking_setup(&openers, &a, &b, &number_a, &number_b);
+	read = opener_read(openers, &b);
+	error = opener_disown(openers, &b, 0U);
+	test_check(read == number_a && error == 0 && opener_read(openers, &b) == 0U, "opener: read and end its own", "read=%llu error=%d",
+	    (unsigned long long)read, error);
+	test_asking_end(openers, &a, &b, "opener: nothing is left");
+
+	/* A window whose opener left has none. */
+	test_asking_setup(&openers, &a, &b, &number_a, &number_b);
+	opener_leave(openers, &a);
+	read = opener_read(openers, &b);
+	test_check(read == 0U, "opener: a window whose opener left has none", "read=%llu", (unsigned long long)read);
+	test_asking_end(openers, &a, &b, "opener: nothing is left after the opener left");
+
+	/* The opener ends the tie of a window it opened while that shows no document of its own. */
+	test_asking_setup(&openers, &a, &b, &number_a, &number_b);
+	mine = opener_is_mine(openers, &a, number_b);
+	error = opener_disown(openers, &a, number_b);
+	test_check(mine == 1 && error == 0 && opener_is_mine(openers, &a, number_b) == 0 && opener_read(openers, &b) == 0U,
+	    "opener: the opener ends it while the window is blank", "mine=%d error=%d", mine, error);
+	test_asking_end(openers, &a, &b, "opener: nothing is left after ending it");
+
+	/* It may not once the window showed a document, and neither may a window that did not make it. */
+	test_asking_setup(&openers, &a, &b, &number_a, &number_b);
+	test_show_page(openers, &b, "https://b.example", "https://b.example/");
+	error = opener_disown(openers, &a, number_b);
+	test_check(error == EACCES && opener_is_mine(openers, &a, number_b) == 1, "opener: not after the window showed a document",
+	    "error=%d", error);
+	error = opener_disown(openers, &b, number_a);
+	test_check(error == EACCES, "opener: not for a window the caller did not make", "error=%d", error);
+	test_asking_end(openers, &a, &b, "opener: nothing is left after refusals");
+}
+
+/* Who may navigate whom: the maker, and the opened window its opener unless confined. */
+static void
+test_internal_navigation_rights(void)
+{
+	struct view_openers *openers;
+	struct test_view_ctx a;
+	struct test_view_ctx b;
+	struct test_view_ctx c;
+	struct test_token t[6];
+	struct opener_parcel parcel;
+	uint64_t number_a;
+	uint64_t number_b;
+	uint64_t number_c;
+	int error[6];
+	size_t i;
+
+	for (i = 0U; i < 6U; i++)
+		test_token_init(&t[i], (int)(1100U + i), 1);
+	test_asking_setup(&openers, &a, &b, &number_a, &number_b);
+	memset(&c, 0, sizeof(c));
+	(void)opener_reserve(openers, &a, &number_c);
+
+	/* The maker, the opened window, a sibling, and a confined opened window. */
+	parcel = test_make_parcel(&t[0], 8U);
+	error[0] = opener_send(openers, &a, number_b, &parcel);
+	parcel = test_make_parcel(&t[1], 8U);
+	error[1] = opener_send(openers, &b, number_a, &parcel);
+	parcel = test_make_parcel(&t[2], 8U);
+	error[2] = opener_send(openers, &b, number_c, &parcel);
+	parcel = test_make_parcel(&t[3], 8U);
+	parcel.confined = 1;
+	error[3] = opener_send(openers, &b, number_a, &parcel);
+	test_check(error[0] == 0 && error[1] == 0 && error[2] == EACCES && error[3] == EACCES,
+	    "navigate: maker and opened window, not a sibling or a confined one", "error=%d,%d,%d,%d",
+	    error[0], error[1], error[2], error[3]);
+
+	/* Without the tie the opened window may not, and the maker still may. */
+	(void)opener_disown(openers, &b, 0U);
+	parcel = test_make_parcel(&t[4], 8U);
+	error[4] = opener_send(openers, &b, number_a, &parcel);
+	parcel = test_make_parcel(&t[5], 8U);
+	error[5] = opener_send(openers, &a, number_b, &parcel);
+	test_check(error[4] == EACCES && error[5] == 0, "navigate: after the tie ends", "error=%d,%d", error[4], error[5]);
+	test_check(t[2].releases == 1 && t[3].releases == 1 && t[4].releases == 1 && t[0].releases == 1,
+	    "navigate: a refused or replaced payload is released once", "rel=%d,%d,%d,%d",
+	    t[2].releases, t[3].releases, t[4].releases, t[0].releases);
+	opener_drop(openers, number_c);
+	test_asking_end(openers, &a, &b, "navigate: nothing is left");
+}
+
+/* Who may ask a window to close, and which windows may be closed. */
+static void
+test_internal_closing_rights(void)
+{
+	struct view_openers *openers;
+	struct test_view_ctx a;
+	struct test_view_ctx b;
+	struct test_view_ctx c;
+	struct test_view_ctx z;
+	uint64_t number_a;
+	uint64_t number_b;
+	uint64_t number_c;
+	int error;
+	int second;
+
+	/* The maker, and the window itself. */
+	test_asking_setup(&openers, &a, &b, &number_a, &number_b);
+	error = opener_close(openers, &a, number_b, "https://x.example");
+	second = opener_closed(openers, &a, number_b);
+	test_check(error == 0 && second == 1, "close: the maker closes what it opened", "error=%d closed=%d", error, second);
+	test_asking_end(openers, &a, &b, "close: nothing is left after the maker");
+
+	test_asking_setup(&openers, &a, &b, &number_a, &number_b);
+	error = opener_close(openers, &b, 0U, "https://x.example");
+	test_check(error == 0 && opener_closed(openers, &a, number_b) == 1, "close: a window closes itself", "error=%d", error);
+	error = opener_close(openers, &a, number_b, "https://x.example");
+	test_check(error == 0, "close: asking again is no error", "error=%d", error);
+	test_asking_end(openers, &a, &b, "close: nothing is left after itself");
+
+	/* A window no script made closes only while its history has one entry. */
+	test_asking_setup(&openers, &a, &b, &number_a, &number_b);
+	opener_place(openers, &a, "https://a.example/a", 2U);
+	error = opener_close(openers, &b, number_a, "https://a.example");
+	test_check(error == EACCES && opener_closed(openers, &b, number_a) == 0, "close: not a window with history no script made",
+	    "error=%d", error);
+	opener_place(openers, &a, "https://a.example/a", 1U);
+	error = opener_close(openers, &b, number_a, "https://a.example");
+	test_check(error == 0, "close: a window with one entry", "error=%d", error);
+	test_asking_end(openers, &a, &b, "close: nothing is left after history");
+
+	/* A window that is neither maker nor opener closes by the origin the window shows. */
+	test_asking_setup(&openers, &a, &b, &number_a, &number_b);
+	memset(&c, 0, sizeof(c));
+	(void)opener_reserve(openers, &a, &number_c);
+	(void)opener_enter(openers, number_c, test_fake_ring, &c);
+	error = opener_close(openers, &c, number_b, "https://x.example");
+	second = opener_close(openers, &c, number_b, "https://a.example");
+	test_check(error == EACCES && second == 0, "close: a sibling by the origin shown", "other=%d same=%d", error, second);
+
+	/* A window of another group does not see it. */
+	memset(&z, 0, sizeof(z));
+	(void)opener_enter(openers, 0U, test_fake_ring, &z);
+	error = opener_close(openers, &z, number_b, "https://a.example");
+	test_check(error == ENOENT && opener_closed(openers, &z, number_b) == 1, "close: another group sees no window", "error=%d", error);
+	opener_leave(openers, &z);
+	opener_leave(openers, &c);
+	test_asking_end(openers, &a, &b, "close: nothing is left after the sibling");
+
+	/* A caller with no row, or a number of none. */
+	test_asking_setup(&openers, &a, &b, &number_a, &number_b);
+	error = opener_close(openers, &z, number_b, "https://a.example");
+	second = opener_close(openers, &a, number_b + 1000U, "https://a.example");
+	test_check(error == ENOENT && second == ENOENT && opener_closed(openers, &z, number_b) == 1 &&
+	    opener_closed(openers, &a, number_b + 1000U) == 1, "close: no caller and no window", "error=%d,%d", error, second);
+	test_asking_end(openers, &a, &b, "close: nothing is left at the end");
+}
+
+/* A window asked to close hears of it once, after the posts that came before. */
+static void
+test_internal_closing_order(void)
+{
+	struct view_openers *openers;
+	struct test_view_ctx a;
+	struct test_view_ctx b;
+	struct test_token t[4];
+	struct opener_parcel parcel;
+	struct opener_parcel out;
+	uint64_t number_a;
+	uint64_t number_b;
+	int early;
+	int first;
+	int second;
+	int took;
+	int rings;
+	int error;
+	size_t i;
+
+	/* Three posts before the asking and one after. */
+	for (i = 0U; i < 4U; i++)
+		test_token_init(&t[i], (int)(1200U + i), 1);
+	test_asking_setup(&openers, &a, &b, &number_a, &number_b);
+	test_show_page(openers, &b, "https://a.example", "https://a.example/b");
+	for (i = 0U; i < 3U; i++) {
+		parcel = test_make_parcel(&t[i], 8U);
+		(void)opener_post(openers, &a, number_b, &parcel);
+	}
+	(void)opener_close(openers, &a, number_b, "https://a.example");
+	parcel = test_make_parcel(&t[3], 8U);
+	(void)opener_post(openers, &a, number_b, &parcel);
+	test_check(opener_closed(openers, &a, number_b) == 1, "close order: closed at once for the asker", "closed=0");
+
+	took = 0;
+	early = opener_close_asked(openers, &b);
+	for (i = 0U; i < 3U; i++) {
+		early |= opener_close_asked(openers, &b);
+		if (opener_take(openers, &b, &out) == 1) {
+			out.release(out.payload);
+			took++;
+		}
+	}
+	first = opener_close_asked(openers, &b);
+	second = opener_close_asked(openers, &b);
+	test_check(early == 0 && took == 3 && first == 1 && second == 0, "close order: once, after the posts before it",
+	    "early=%d took=%d first=%d second=%d", early, took, first, second);
+	test_asking_end(openers, &a, &b, "close order: nothing is left");
+
+	/* A reserved window keeps the asking until a view joins it, under the same number. */
+	test_asking_setup(&openers, &a, &b, &number_a, &number_b);
+	opener_leave(openers, &b);
+	(void)opener_reserve(openers, &a, &number_b);
+	error = opener_close(openers, &a, number_b, "https://a.example");
+	first = opener_closed(openers, &a, number_b);
+	(void)opener_enter(openers, number_b, test_fake_ring, &b);
+	second = opener_closed(openers, &a, number_b);
+	took = opener_close_asked(openers, &b);
+	test_check(error == 0 && first == 1 && second == 1 && took == 1, "close order: a reserved window hears of it",
+	    "error=%d closed=%d,%d asked=%d", error, first, second, took);
+	test_asking_end(openers, &a, &b, "close order: nothing is left after a reservation");
+
+	/* A held window is woken, and hears of it without waiting. */
+	test_asking_setup(&openers, &a, &b, &number_a, &number_b);
+	rings = b.ring_count;
+	(void)opener_close(openers, &a, number_b, "https://a.example");
+	first = opener_close_asked(openers, &b);
+	test_check(b.ring_count == rings + 1 && first == 1, "close order: a held window is woken", "rings=%d asked=%d",
+	    b.ring_count - rings, first);
+	test_asking_end(openers, &a, &b, "close order: nothing is left at the end");
 }
 #endif
 

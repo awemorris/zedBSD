@@ -22,8 +22,20 @@
 /* The extension that imports another device's memory. */
 #define CONTEXT_SHARING		"GL_EXT_memory_object_fd"
 
-/* About the most bytes left in the recording before it is submitted. */
-#define CONTEXT_MOST_SPENT	(UINT64_C(256) << 20)
+/*
+ * About the most bytes left in the recording before it is submitted.  The old copies of up to two submits are still
+ * held while the next fills, so they take up to about three times this.
+ */
+#define CONTEXT_MOST_SPENT	(UINT64_C(128) << 20)
+
+/* About the most work, in pixels drawn, left in the recording before it is submitted: within the time a device may take. */
+#define CONTEXT_MOST_WORK	(UINT64_C(1) << 26)
+
+/* A name of OpenGL ES's list that an extension of the page needs, and its bit of device_extensions. */
+struct context_device_name {
+	const char *name;
+	unsigned bit;
+};
 
 /* The uses of the process's contexts, which order them (webgl_context_used). */
 static uint64_t context_uses;
@@ -35,6 +47,7 @@ static int context_egl_make(struct webgl_context *context);
 static int context_check_sharing(const struct webgl_context *context);
 static int context_extension_listed(const char *extensions, const char *name);
 static void context_attributes_give(struct webgl_context *context, const struct webgl_attributes *wanted);
+static void context_device_ask(struct webgl_context *context);
 static void context_limits_ask(struct webgl_context *context);
 static GLint context_limit_most(GLint limit, GLint most);
 
@@ -97,6 +110,7 @@ webgl_context_create(
 
 	/* What it is given of what was asked, and a drawing buffer for it. */
 	context_attributes_give(made, wanted);
+	context_device_ask(made);
 	context_limits_ask(made);
 	error = webgl_drawbuffer_make(made, width, height, &made->drawbuffer);
 	if (error != 0) {
@@ -324,6 +338,9 @@ void
 webgl_context_shown(
 	struct webgl_context *context)
 {
+	/* The picture went with the recording's submit, and its work with it. */
+	context->work = 0U;
+
 	/* A preserved buffer keeps what it has. */
 	context->drawn = 0;
 	if (!context->attributes.preserve_drawing_buffer)
@@ -341,24 +358,34 @@ webgl_context_drawn(
 }
 
 /*
- * Notes about how many bytes a call leaves in the recording.  OpenGL ES keeps
- * the old copies of the buffers and the streams of the draws until a submit,
- * so a page that draws without a present is submitted here.  The context is
- * current.  A device that is gone is recorded by the flush.
+ * Notes about how many bytes a call leaves in the recording and how much work,
+ * in pixels drawn, it gives the device.  OpenGL ES keeps the old copies of the
+ * buffers and the streams of the draws until a submit, and a device gives up on
+ * a submit that runs too long, so a page that draws without a present is
+ * submitted here.  The context is current.  A device that is gone is recorded
+ * by the submit.
  */
 void
 webgl_context_spend(
 	struct webgl_context *context,
-	uint64_t bytes)
+	uint64_t bytes,
+	uint64_t work)
 {
-	/* The recording holds that much more. */
+	uint64_t total;
+
+	/* The recording holds that much more, and that much more work, the sum held at the largest number. */
 	context->spent += bytes;
-	if (context->spent <= CONTEXT_MOST_SPENT)
+	total = context->work + work;
+	if (total < work)
+		total = UINT64_MAX;
+	context->work = total;
+	if (context->spent <= CONTEXT_MOST_SPENT && context->work <= CONTEXT_MOST_WORK)
 		return;
 
-	/* Submitted and waited for, which frees what it held. */
-	(void)webgl_session_flush(context->session);
+	/* Submitted without waiting; a submit waits only when the one before it still runs, which bounds what is held. */
+	(void)webgl_session_submit(context->session);
 	context->spent = 0U;
+	context->work = 0U;
 }
 
 /*
@@ -416,6 +443,7 @@ webgl_context_lose(
 	context->drawn = 0;
 	context->clear_due = 0;
 	context->spent = 0U;
+	context->work = 0U;
 	context->lost = 1;
 }
 
@@ -500,12 +528,16 @@ context_egl_end(
 	context->egl = EGL_NO_CONTEXT;
 }
 
-/* Makes the OpenGL ES context: ES 3 when the session has it (WebGL 1 falls back to ES 2).  0, ENOTSUP, ENOMEM or EIO. */
+/*
+ * Makes the OpenGL ES context: ES 3 when the session has it (WebGL 1 falls back
+ * to ES 2).  It is made without client arrays, so OpenGL ES reads a page's
+ * vertices and indices from buffer objects alone.  0, ENOTSUP, ENOMEM or EIO.
+ */
 static int
 context_egl_make(
 	struct webgl_context *context)
 {
-	EGLint attributes[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
+	EGLint attributes[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_CONTEXT_CLIENT_ARRAYS_ENABLED_ANGLE, EGL_FALSE, EGL_NONE };
 	struct webgl_session *session;
 	EGLint error;
 
@@ -637,6 +669,34 @@ context_attributes_give(
 		context->attributes.preserve_drawing_buffer = 1;
 }
 
+/* Reads once what the device's OpenGL ES lists that an extension of the page needs. */
+static void
+context_device_ask(
+	struct webgl_context *context)
+{
+	static const struct context_device_name names[] = {
+		{ "GL_EXT_texture_filter_anisotropic", WEBGL_DEVICE_ANISOTROPY },
+		{ "GL_OES_texture_float", WEBGL_DEVICE_FLOAT },
+		{ "GL_OES_texture_float_linear", WEBGL_DEVICE_FLOAT_LINEAR },
+		{ "GL_OES_texture_half_float", WEBGL_DEVICE_HALF },
+		{ "GL_OES_texture_half_float_linear", WEBGL_DEVICE_HALF_LINEAR }
+	};
+	const char *extensions;
+	size_t index;
+	int listed;
+
+	/* The list of the current context. */
+	extensions = (const char *)glGetString(GL_EXTENSIONS);
+
+	/* The bit of each name it lists. */
+	context->device_extensions = 0U;
+	for (index = 0U; index < sizeof(names) / sizeof(names[0]); index++) {
+		listed = context_extension_listed(extensions, names[index].name);
+		if (listed)
+			context->device_extensions |= names[index].bit;
+	}
+}
+
 /* Asks OpenGL ES for the limits once, holding the units and the attributes to what a page is told of. */
 static void
 context_limits_ask(
@@ -667,6 +727,10 @@ context_limits_ask(
 	glGetIntegerv(GL_SUBPIXEL_BITS, &limits->subpixel_bits);
 	glGetFloatv(GL_ALIASED_LINE_WIDTH_RANGE, limits->line_width_range);
 	glGetFloatv(GL_ALIASED_POINT_SIZE_RANGE, limits->point_size_range);
+
+	/* The most anisotropy, a name OpenGL ES knows only on a device that filters so. */
+	if ((context->device_extensions & WEBGL_DEVICE_ANISOTROPY) != 0U)
+		glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &limits->anisotropy);
 
 	/* The largest index a draw may name: OpenGL ES 2 names none, and more than 32 bits is all of them. */
 	limits->largest_index = UINT32_MAX;

@@ -2603,6 +2603,7 @@ editing_clamp(
 {
 	const struct layout_box *box;
 	struct layout_rect bounds;
+	layout_unit width;
 	int found;
 
 	/* Only a box that cuts what overflows it. */
@@ -2615,20 +2616,21 @@ editing_clamp(
 	if (!found)
 		return;
 
-	/* Into its box, the caret's height kept. */
+	/* Into its box, the caret's length kept (its thickness, a pixel, is not in the rectangle). */
+	width = rect->width > 0 ? rect->width : LAYOUT_UNIT;
 	if (rect->y + rect->height > bounds.y + bounds.height)
 		rect->y = bounds.y + bounds.height - rect->height;
 	if (rect->y < bounds.y)
 		rect->y = bounds.y;
-	if (rect->x > bounds.x + bounds.width - LAYOUT_UNIT)
-		rect->x = bounds.x + bounds.width - LAYOUT_UNIT;
+	if (rect->x > bounds.x + bounds.width - width)
+		rect->x = bounds.x + bounds.width - width;
 	if (rect->x < bounds.x)
 		rect->x = bounds.x;
 }
 
 /*
  * Draws the caret of a selection collapsed in the focused editing host, a
- * pixel wide in the caret's color (ink when given and that color shows), cut
+ * pixel wide (in a vertical line a pixel tall) in the caret's color (ink when given and that color shows), cut
  * as its element is.
  */
 static int
@@ -2711,6 +2713,12 @@ editing_paint_caret(
 			if (box->style->direction == CSS_DIRECTION_RTL)
 				rect.x -= width;
 		}
+	}
+
+	/* In a vertical line it lies across the line. */
+	if (rect.width > 0) {
+		width = rect.width;
+		rect.height = LAYOUT_UNIT;
 	}
 
 	/* The line itself. */

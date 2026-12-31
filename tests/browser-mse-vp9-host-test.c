@@ -19,8 +19,8 @@
 #include "page/mse.h"
 #include "base/thread.h"
 #include "userland/desktop/libmedia/media-private.h"
-#include "userland/desktop/libmedia/video/vkvideo-runtime.h"
 #include "userland/tests/browser-threads/threads-posix.h"
+#include "tests/browser-vp9-fake-runtime.h"
 
 #include <errno.h>
 #include <math.h>
@@ -38,20 +38,6 @@
 
 #define CHECK(condition)	check((condition) != 0, __LINE__, #condition)
 #define CHECK_EQ(got, want)	check_equal((long long)(got), (long long)(want), __LINE__, #got)
-
-/* The fake runtime of one context. */
-struct vkvideo_runtime {
-	uint32_t ticket;
-};
-
-/* What the fake device is asked to do, and what it saw. */
-static int fake_open_problem;
-static unsigned fake_open_limit;	/* the opens that succeed before fake_open_problem (0: every one fails when it is set) */
-static unsigned fake_opens;
-static unsigned fake_closes;
-static unsigned fake_submits;
-static unsigned fake_failures_at[2];	/* the submits (from 1) whose finish reports the device stopped */
-static int fake_limits_problem;
 
 /* What the engine told the sink, which plays at once. */
 static uint64_t sink_written;
@@ -213,13 +199,7 @@ load(
 static void
 fake_reset(void)
 {
-	fake_open_problem = 0;
-	fake_open_limit = 0U;
-	fake_opens = 0U;
-	fake_closes = 0U;
-	fake_submits = 0U;
-	fake_failures_at[0] = 0U;
-	fake_failures_at[1] = 0U;
+	memset(&vp9_fake, 0, sizeof(vp9_fake));
 	sink_written = 0U;
 }
 
@@ -443,7 +423,7 @@ test_sizes(void)
 	media_engine_close(engine);
 	mse_source_set_engine(source, NULL);
 	mse_source_destroy(source);
-	CHECK_EQ(fake_closes, fake_opens);
+	CHECK_EQ(vp9_fake.closes, vp9_fake.opens);
 }
 
 /* The video's decoder is busy or there is no device while the sound opens: the engine fails with that reason. */
@@ -462,7 +442,7 @@ test_open_refused(void)
 
 	for (which = 0U; which < 2U; which++) {
 		fake_reset();
-		fake_open_problem = problems[which];
+		vp9_fake.open_problem = problems[which];
 		source = make_source(names, offsets, 1U, &buffer);
 		engine = open_engine(source, MEDIA_SOUND, &sound);
 		if (engine == NULL)
@@ -474,7 +454,7 @@ test_open_refused(void)
 		media_engine_close(engine);
 		mse_source_set_engine(source, NULL);
 		mse_source_destroy(source);
-		CHECK_EQ(fake_opens, 0);
+		CHECK_EQ(vp9_fake.opens, 0);
 	}
 }
 
@@ -494,7 +474,7 @@ test_stopped(void)
 	 * key frame (the sixth) are lost, so 2 + 5 + 10 pictures come.
 	 */
 	fake_reset();
-	fake_failures_at[0] = 3U;
+	vp9_fake.failures_at[0] = 3U;
 	source = make_source(names, offsets, 2U, &buffer);
 	engine = open_engine(source, 0U, NULL);
 	if (engine == NULL)
@@ -506,16 +486,16 @@ test_stopped(void)
 	CHECK_EQ(run.taken, 17);
 
 	/* The opening's probe, the small frames' context, its replacement after the stop, and the large frames' one. */
-	CHECK_EQ(fake_opens, 4);
+	CHECK_EQ(vp9_fake.opens, 4);
 	media_engine_close(engine);
 	mse_source_set_engine(source, NULL);
 	mse_source_destroy(source);
-	CHECK_EQ(fake_closes, fake_opens);
+	CHECK_EQ(vp9_fake.closes, vp9_fake.opens);
 
 	/* Twice in one decoder: the third decode, and the next key frame's, the fourth. */
 	fake_reset();
-	fake_failures_at[0] = 3U;
-	fake_failures_at[1] = 4U;
+	vp9_fake.failures_at[0] = 3U;
+	vp9_fake.failures_at[1] = 4U;
 	source = make_source(names, offsets, 1U, &buffer);
 	engine = open_engine(source, 0U, NULL);
 	if (engine == NULL)
@@ -527,7 +507,7 @@ test_stopped(void)
 	media_engine_close(engine);
 	mse_source_set_engine(source, NULL);
 	mse_source_destroy(source);
-	CHECK_EQ(fake_closes, fake_opens);
+	CHECK_EQ(vp9_fake.closes, vp9_fake.opens);
 }
 
 /* The context of the new size cannot be opened: the engine fails. */
@@ -542,9 +522,9 @@ test_switch_refused(void)
 	struct run run;
 
 	fake_reset();
-	fake_open_problem = MEDIA_PROBLEM_BUSY;
+	vp9_fake.open_problem = MEDIA_PROBLEM_BUSY;
 	/* The opening's probe and the small frames' context succeed. */
-	fake_open_limit = 2U;
+	vp9_fake.open_limit = 2U;
 	source = make_source(names, offsets, 2U, &buffer);
 	engine = open_engine(source, 0U, NULL);
 	if (engine == NULL)
@@ -557,7 +537,7 @@ test_switch_refused(void)
 	media_engine_close(engine);
 	mse_source_set_engine(source, NULL);
 	mse_source_destroy(source);
-	CHECK_EQ(fake_closes, fake_opens);
+	CHECK_EQ(vp9_fake.closes, vp9_fake.opens);
 }
 
 /* What media_codec_hardware answers. */
@@ -569,7 +549,7 @@ test_hardware(void)
 	int error;
 
 	fake_reset();
-	fake_limits_problem = 0;
+	vp9_fake.limits_problem = 0;
 	width = 1U;
 	height = 1U;
 	error = media_codec_hardware(MEDIA_CODEC_VP9, &width, &height);
@@ -578,7 +558,7 @@ test_hardware(void)
 	CHECK_EQ(height, 2304);
 
 	/* A device without VP9: the problem, and no size. */
-	fake_limits_problem = MEDIA_PROBLEM_DEVICE;
+	vp9_fake.limits_problem = MEDIA_PROBLEM_DEVICE;
 	error = media_codec_hardware(MEDIA_CODEC_VP9, &width, &height);
 	CHECK_EQ(error, MEDIA_PROBLEM_DEVICE);
 	CHECK_EQ(width, 0);
@@ -587,286 +567,10 @@ test_hardware(void)
 	/* Somewhere to put the answer, and only VP9 asked. */
 	CHECK_EQ(media_codec_hardware(MEDIA_CODEC_VP9, NULL, &height), EINVAL);
 	CHECK_EQ(media_codec_hardware(MEDIA_CODEC_VP9, &width, NULL), EINVAL);
-	fake_limits_problem = 0;
+	vp9_fake.limits_problem = 0;
 	width = 1U;
 	height = 1U;
 	CHECK_EQ(media_codec_hardware(MEDIA_CODEC_H264, &width, &height), ENOTSUP);
 	CHECK_EQ(width, 0);
 	CHECK_EQ(height, 0);
-}
-
-/*
- * The entry points of the Vulkan Video runtime, as the test has them: only
- * VP9 contexts are made, which paint their pictures.
- */
-int
-media_vkvideo_vp9_limits(
-	uint32_t *width,
-	uint32_t *height)
-{
-	*width = 0U;
-	*height = 0U;
-	if (fake_limits_problem != 0)
-		return fake_limits_problem;
-	*width = 4096U;
-	*height = 2304U;
-
-	/* Succeeded: the fake device's limits. */
-	return 0;
-}
-
-int
-media_vkvideo_runtime_open(
-	const StdVideoH264SequenceParameterSet *sps,
-	unsigned reorder,
-	unsigned hold,
-	struct vkvideo_runtime **runtime)
-{
-	(void)sps;
-	(void)reorder;
-	(void)hold;
-	*runtime = NULL;
-
-	/* No H.264 device. */
-	return MEDIA_PROBLEM_DEVICE;
-}
-
-int
-media_vkvideo_runtime_open_h265(
-	const struct vkvideo_shape *shape,
-	unsigned reorder,
-	unsigned hold,
-	struct vkvideo_runtime **runtime)
-{
-	(void)shape;
-	(void)reorder;
-	(void)hold;
-	*runtime = NULL;
-
-	/* No H.265 device. */
-	return MEDIA_PROBLEM_DEVICE;
-}
-
-int
-media_vkvideo_runtime_open_vp9(
-	const struct vkvideo_shape *shape,
-	unsigned hold,
-	struct vkvideo_runtime **runtime)
-{
-	struct vkvideo_runtime *video;
-
-	(void)shape;
-	(void)hold;
-	*runtime = NULL;
-	if (fake_open_problem != 0 && fake_opens >= fake_open_limit)
-		return fake_open_problem;
-	video = calloc(1U, sizeof(*video));
-	if (video == NULL)
-		return ENOMEM;
-	fake_opens++;
-	*runtime = video;
-
-	/* Succeeded: a context. */
-	return 0;
-}
-
-int
-media_vkvideo_runtime_parameters(
-	struct vkvideo_runtime *video,
-	const struct h264_stream *stream)
-{
-	(void)video;
-	(void)stream;
-
-	/* No H.264. */
-	return EINVAL;
-}
-
-int
-media_vkvideo_runtime_parameters_h265(
-	struct vkvideo_runtime *video,
-	const VkVideoDecodeH265SessionParametersAddInfoKHR *add)
-{
-	(void)video;
-	(void)add;
-
-	/* No H.265. */
-	return EINVAL;
-}
-
-int
-media_vkvideo_runtime_reserve(
-	struct vkvideo_runtime *video)
-{
-	(void)video;
-
-	/* Room for one. */
-	return 0;
-}
-
-int
-media_vkvideo_runtime_submit(
-	struct vkvideo_runtime *video,
-	const struct h264_stream *stream,
-	const struct h264_picture *picture,
-	const struct h264_dpb_plan *plan,
-	int64_t time_us,
-	struct media_picture *output,
-	uint32_t *ticket)
-{
-	(void)video;
-	(void)stream;
-	(void)picture;
-	(void)plan;
-	(void)time_us;
-	(void)output;
-	(void)ticket;
-
-	/* No H.264. */
-	return EINVAL;
-}
-
-int
-media_vkvideo_runtime_submit_h265(
-	struct vkvideo_runtime *video,
-	const struct vkvideo_job *job,
-	struct media_picture *output,
-	uint32_t *ticket)
-{
-	(void)video;
-	(void)job;
-	(void)output;
-	(void)ticket;
-
-	/* No H.265. */
-	return EINVAL;
-}
-
-int
-media_vkvideo_runtime_submit_vp9(
-	struct vkvideo_runtime *video,
-	const struct vkvideo_job *job,
-	struct media_picture *output,
-	uint32_t *ticket)
-{
-	(void)job;
-	fake_submits++;
-
-	/* A plain grey picture. */
-	memset(output->luma, 0x80, (size_t)output->pitch * output->height);
-	memset(output->chroma, 0x80, (size_t)output->pitch * ((output->height + 1U) / 2U));
-	video->ticket++;
-	*ticket = video->ticket;
-
-	/* Succeeded: submitted. */
-	return 0;
-}
-
-int
-media_vkvideo_runtime_finish(
-	struct vkvideo_runtime *video,
-	uint32_t ticket)
-{
-	(void)video;
-	(void)ticket;
-
-	/* The device stops at the decodes chosen. */
-	if (fake_submits == fake_failures_at[0] || fake_submits == fake_failures_at[1])
-		return EIO;
-
-	/* Succeeded: decoded. */
-	return 0;
-}
-
-void
-media_vkvideo_runtime_discard(
-	struct vkvideo_runtime *video)
-{
-	(void)video;
-}
-
-uint32_t
-media_vkvideo_runtime_busy(
-	const struct vkvideo_runtime *video)
-{
-	(void)video;
-
-	/* No picture is held on a GPU. */
-	return 0U;
-}
-
-uint32_t
-media_vkvideo_runtime_slots(
-	const struct vkvideo_runtime *video)
-{
-	(void)video;
-
-	/* The references and the written picture. */
-	return 9U;
-}
-
-uint32_t
-media_vkvideo_runtime_flights(
-	const struct vkvideo_runtime *video)
-{
-	(void)video;
-
-	/* One at a time. */
-	return 1U;
-}
-
-int
-media_vkvideo_runtime_skips_failed(
-	const struct vkvideo_runtime *video)
-{
-	(void)video;
-
-	/* Never. */
-	return 0;
-}
-
-int
-media_vkvideo_runtime_gpu(
-	const struct vkvideo_runtime *video)
-{
-	(void)video;
-
-	/* Pictures are in the CPU's memory. */
-	return 0;
-}
-
-unsigned
-media_vkvideo_runtime_hold(
-	const struct vkvideo_runtime *video)
-{
-	(void)video;
-
-	/* None held. */
-	return 0U;
-}
-
-void
-media_vkvideo_runtime_close(
-	struct vkvideo_runtime *video)
-{
-	if (video == NULL)
-		return;
-	fake_closes++;
-	free(video);
-}
-
-void
-media_vkvideo_runtime_reset(
-	struct vkvideo_runtime *video)
-{
-	(void)video;
-}
-
-void
-media_vkvideo_runtime_unseen(
-	struct vkvideo_runtime *video,
-	int64_t before_us)
-{
-	(void)video;
-	(void)before_us;
 }

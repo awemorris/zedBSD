@@ -64,6 +64,7 @@
 #include "view/clipboard.h"
 #include "view/frames.h"
 #include "view/locks.h"
+#include "view/opener.h"
 #include "view/ports.h"
 #include "view/worker.h"
 #include "view/front.h"
@@ -71,6 +72,7 @@
 #include "page/page.h"
 #include "bind/internal.h"
 #include "bind/webgl.h"
+#include "bind/webgpu.h"
 #include "base/base.h"
 #include "base/os-time.h"
 #include "base/stats.h"
@@ -436,7 +438,7 @@ struct view_cluster {
  * documents (the pages it has shown) and text_done (the last text entry it
  * ran or dropped).  Under the frames' lock too: text (what the view's text
  * input is told of its field).  text_sent is the view's agent's holder's.
- * ending is set under the frames' lock (read through portable_atomic).
+ * ending is set under the frames' lock (read through portable_atomic, or plain under that lock).
  * unload_asked is the view's
  * agent's holder's; unload_answered is under its own lock, and answered is
  * broadcast with it when the frame answered a beforeunload.  refs counts the frame's holders
@@ -660,12 +662,22 @@ struct view_remotes {
 	struct view_text_state shown;
 	uint64_t shown_frame;
 	uint32_t text_changes;
+	/*
+	 * Shared user activation timestamps on the monotonic clock, each only moving
+	 * forward (0: never, under lock): the latest activation given by a frame of
+	 * another agent, and the latest consumption by any window of this view.
+	 */
+	uint64_t activation_given_ns;
+	uint64_t activation_used_ns;
 };
 
 static int remote_post(void *context, struct bind_window *from, int kind, uint64_t frame, struct bind_tape *tape, const char *target_origin, const char *origin);
 static int remote_navigate(void *context, struct bind_window *from, int kind, uint64_t frame, const char *url, int replace);
 static int remote_info(void *context, int kind, uint64_t frame, int what);
 static int remote_history(void *context, struct bind_window *from, int op, uint64_t frame, uint32_t a, uint32_t b);
+static int remotes_activation(struct view_remotes *remotes, const struct view_remote *giver, int op, uint64_t now, uint64_t *given, uint64_t *used);
+static int remote_activation(void *context, int op, uint64_t now, uint64_t *given, uint64_t *used);
+static int child_activation(void *context, int op, uint64_t now, uint64_t *given, uint64_t *used);
 static uint64_t remote_frame_number(void *context, const struct dom_element *element);
 static int child_post(void *context, struct bind_window *from, int kind, uint64_t frame, struct bind_tape *tape, const char *target_origin, const char *origin);
 static int child_navigate(void *context, struct bind_window *from, int kind, uint64_t frame, const char *url, int replace);
@@ -825,6 +837,14 @@ static int remote_navigate_self(struct view_remote *remote, const char *url, int
 static int remote_up_post(struct remote_up *up, const struct bind_post *post);
 static int remote_navigate_own(struct view_remote *remote, const char *url);
 static char *remote_strdup(const char *text, size_t length);
+static int remote_opener_post(struct view_remotes *remotes, struct bind_window *from, uint64_t number, struct bind_tape *tape, const char *target_origin, const char *origin);
+static int remote_navigation_fill(struct bind_window *from, const char *url, int replace, struct remote_up *up);
+static void remote_opener_free(void *payload);
+static int remote_opener_navigate(struct view_remotes *remotes, struct bind_window *from, uint64_t number, const char *url, int replace);
+static const char *remote_opener_origin(const struct bind_window *from);
+static int remote_opener_arrive(struct page *page, const struct remote_up *up);
+static size_t remote_tape_weight(const struct bind_tape *tape);
+static int remote_opener_ask(void *context, struct bind_window *from, int op, uint64_t number, struct wb_buffer *text, uint64_t *answer);
 static int remote_authenticator_available(void *context);
 static int remote_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
 static void remote_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
@@ -895,7 +915,9 @@ const struct bind_remote_calls view_remote_parent_calls = {
 	NULL,
 	remote_history,
 	remote_locks,
-	remote_fullscreen_state
+	remote_fullscreen_state,
+	remote_activation,
+	remote_opener_ask
 };
 
 /* How the window of a frame's page reaches its parent and its top. */
@@ -918,7 +940,8 @@ static const struct bind_remote_calls remote_child_calls = {
 	child_local,
 	child_history,
 	child_locks,
-	remote_fullscreen_state
+	remote_fullscreen_state,
+	child_activation
 };
 
 /* Where the messages of the message ports that cross agents go once their end is at home (ports.h). */
@@ -3472,7 +3495,7 @@ view_remotes_stop(
 	return 0;
 }
 
-/* postMessage of a window of the view's agent to the frame an iframe shows (its proxy's). */
+/* postMessage of a window of the view's agent to the frame an iframe shows (its proxy's), or to the window of another view. */
 static int
 remote_post(
 	void *context,
@@ -3490,8 +3513,14 @@ remote_post(
 	struct page *page;
 	int error;
 
-	/* The entry: the tape is the frame's from now on. */
+	/* A window of another view takes it through the instance's registry. */
 	remotes = view_frames_remotes(context);
+	if (kind == BIND_REMOTE_OPENER) {
+		error = remote_opener_post(remotes, from, frame, tape, target_origin, origin);
+		return error;
+	}
+
+	/* The entry: the tape is the frame's from now on. */
 	memset(&entry, 0, sizeof(entry));
 	entry.kind = REMOTE_ENTRY_MESSAGE;
 	entry.tape = *tape;
@@ -3547,7 +3576,10 @@ remote_post(
 	return error;
 }
 
-/* A window of the view's agent navigates the frame an iframe shows (its proxy's location): its parent loads the URL into the iframe. */
+/*
+ * A window of the view's agent navigates the frame an iframe shows (its proxy's location): its parent loads the URL into
+ * the iframe.  Or it navigates the window of another view.
+ */
 static int
 remote_navigate(
 	void *context,
@@ -3566,8 +3598,14 @@ remote_navigate(
 	char *rules;
 	int error;
 
-	/* The frame (the view's agent is held: its element and page are the caller's to read). */
+	/* A window of another view takes it through the instance's registry. */
 	remotes = view_frames_remotes(context);
+	if (kind == BIND_REMOTE_OPENER) {
+		error = remote_opener_navigate(remotes, from, frame, url, replace);
+		return error;
+	}
+
+	/* The frame (the view's agent is held: its element and page are the caller's to read). */
 	if (kind != BIND_REMOTE_CHILD)
 		return ENOENT;
 	wb_mutex_lock(&remotes->lock);
@@ -3822,10 +3860,7 @@ child_navigate(
 	int replace)
 {
 	struct view_remote *remote;
-	struct bind_post *post;
 	struct remote_up up;
-	struct wb_buffer referrer;
-	int ruled;
 	int error;
 
 	UNUSED_PARAMETER(frame);
@@ -3835,31 +3870,67 @@ child_navigate(
 	if (kind != BIND_REMOTE_PARENT && kind != BIND_REMOTE_TOP)
 		return ENOENT;
 
-	/* What a form posts now goes with it; a body that cannot be used navigates nowhere. */
-	if (!bind_form_post_take(from, url, &post))
+	/* What the entry carries of the navigation; a form's body that cannot be used navigates nowhere. */
+	error = remote_navigation_fill(from, url, replace, &up);
+	if (error == ECANCELED)
 		return 0;
-	memset(&up, 0, sizeof(up));
-	up.kind = REMOTE_UP_NAVIGATE;
+	if (error != 0)
+		return error;
+
+	/* Hands it to the view's queue. */
 	up.target = kind;
-	up.replace = replace;
-	bind_tape_init(&up.tape);
-	up.url = remote_strdup(url, strlen(url));
-	up.origin = remote_strdup(bind_window_origin(from)->text, strlen(bind_window_origin(from)->text));
+	return remote_up(remote, &up);
+}
+
+/*
+ * Fills an entry with a navigation a window asks another to make to url: the
+ * referrer, the initiator's origin, the rules it carries and what a form of
+ * the window's posts there (which is taken from it now).  Reports 0,
+ * ECANCELED when the form's post cannot go to url (nothing is navigated
+ * then), or ENOMEM; the entry holds nothing after either.
+ */
+static int
+remote_navigation_fill(
+	struct bind_window *from,
+	const char *url,
+	int replace,
+	struct remote_up *up)
+{
+	struct bind_post *post;
+	struct wb_buffer referrer;
+	int taken;
+	int ruled;
+	int error;
+
+	/* What a form posts now goes with it; a body that cannot be used navigates nowhere. */
+	memset(up, 0, sizeof(*up));
+	bind_tape_init(&up->tape);
+	taken = bind_form_post_take(from, url, &post);
+	if (!taken)
+		return ECANCELED;
+
+	/* The navigation: where it goes, and who asks. */
+	up->kind = REMOTE_UP_NAVIGATE;
+	up->replace = replace;
+	up->url = remote_strdup(url, strlen(url));
+	up->origin = remote_strdup(bind_window_origin(from)->text, strlen(bind_window_origin(from)->text));
 	wb_buffer_init(&referrer);
 	error = bind_window_referrer_url(from, &referrer);
-	up.referrer = error == 0 ? remote_strdup(wb_buffer_string(&referrer), referrer.length) : NULL;
+	up->referrer = error == 0 ? remote_strdup(wb_buffer_string(&referrer), referrer.length) : NULL;
 	wb_buffer_release(&referrer);
-	up.referrer_policy = from->navigation_referrer_policy != 0 ? from->navigation_referrer_policy : bind_window_referrer_policy(from);
+	up->referrer_policy = from->navigation_referrer_policy != 0 ? from->navigation_referrer_policy : bind_window_referrer_policy(from);
 
 	/* What it carries of the asking document, which the entry holds, and what it posts. */
-	ruled = bind_navigation_rules(from, url, &up.rules);
-	error = remote_up_post(&up, post);
+	ruled = bind_navigation_rules(from, url, &up->rules);
+	error = remote_up_post(up, post);
 	free(post);
-	if (error != 0 || ruled != 0 || up.url == NULL || up.origin == NULL || up.referrer == NULL) {
-		remote_up_free(&up);
+	if (error != 0 || ruled != 0 || up->url == NULL || up->origin == NULL || up->referrer == NULL) {
+		remote_up_free(up);
 		return ENOMEM;
 	}
-	return remote_up(remote, &up);
+
+	/* Succeeded: the entry holds the navigation. */
+	return 0;
 }
 
 /* A frame's window names itself (window.name): its element keeps the name, which the frame's next documents are given. */
@@ -4349,6 +4420,95 @@ child_frame_number(
 	UNUSED_PARAMETER(context);
 	UNUSED_PARAMETER(element);
 	return 0;
+}
+
+/*
+ * Gives, reads or takes the view's shared user activation across its agents.  A frame that is ending (giver, NULL for
+ * the view's own agent) gives and takes none.  USE takes the activation of the time *given, and returns 1 when the view has used
+ * up none at that time or later, 0 otherwise; GIVE and READ return 0.
+ */
+static int
+remotes_activation(
+	struct view_remotes *remotes,
+	const struct view_remote *giver,
+	int op,
+	uint64_t now,
+	uint64_t *given,
+	uint64_t *used)
+{
+	int taken;
+
+	/* Changes or samples the two times as one step among the view's agents. */
+	wb_mutex_lock(&remotes->lock);
+
+	taken = 0;
+	if (op == BIND_REMOTE_ACTIVATION_GIVE) {
+		/* A frame that has ended tells nothing; its page is gone, or going. */
+		if (giver == NULL || !giver->ending) {
+			if (now > remotes->activation_given_ns)
+				remotes->activation_given_ns = now;
+		}
+	} else if (op == BIND_REMOTE_ACTIVATION_USE) {
+		/* Takes the activation unless the view used one up at its time or later; a frame that has ended takes none. */
+		if ((giver == NULL || !giver->ending) && *given > remotes->activation_used_ns) {
+			taken = 1;
+			if (now > remotes->activation_used_ns)
+				remotes->activation_used_ns = now;
+		}
+	} else if (op == BIND_REMOTE_ACTIVATION_READ) {
+		/* Copies out what the caller asked for. */
+		if (given != NULL)
+			*given = remotes->activation_given_ns;
+		if (used != NULL)
+			*used = remotes->activation_used_ns;
+	}
+
+	wb_mutex_unlock(&remotes->lock);
+
+	/* Succeeded: tells whether a USE took the activation. */
+	return taken;
+}
+
+/* Shares a view's user activation for windows of the view's agent. */
+static int
+remote_activation(
+	void *context,
+	int op,
+	uint64_t now,
+	uint64_t *given,
+	uint64_t *used)
+{
+	struct view_remotes *remotes;
+	int taken;
+
+	/* Resolves the view's remote registry from the view_frames context. */
+	remotes = view_frames_remotes(context);
+	if (remotes == NULL)
+		return 0;
+	taken = remotes_activation(remotes, NULL, op, now, given, used);
+
+	/* Succeeded: tells whether a USE took the activation. */
+	return taken;
+}
+
+/* Shares a view's user activation for a frame of another agent. */
+static int
+child_activation(
+	void *context,
+	int op,
+	uint64_t now,
+	uint64_t *given,
+	uint64_t *used)
+{
+	struct view_remote *remote;
+	int taken;
+
+	/* Resolves the view's remote registry from the child frame context. */
+	remote = context;
+	taken = remotes_activation(remote->remotes, remote, op, now, given, used);
+
+	/* Succeeded: tells whether a USE took the activation. */
+	return taken;
 }
 
 /* Makes a pair of message ports' ends for a window of the view's agent or of a frame (the frames' lock taken here). */
@@ -6243,6 +6403,7 @@ cluster_publish(
 	uint64_t now;
 	size_t requests;
 	size_t index;
+	int compiling;
 	int watched;
 
 	/* An animation frame that waits for a present: the present wakes the thread, and a settle sees work within a frame. */
@@ -6270,8 +6431,15 @@ cluster_publish(
 		if (remote->frame_waits && remotes->presents != remote->presents_seen)
 			cluster->rung = 1;
 
-		/* A script that came and is being prepared is waited for as its request was. */
-		if (remote->own != NULL && page_scripts_preparing(remote->own))
+		/* A script that came and is being prepared is waited for as its request was, and so is a promise of WebGPU. */
+		if (remote->own != NULL && (page_scripts_preparing(remote->own) || bind_webgpu_busy(remote->own)))
+			requests++;
+
+		/* So is a module that compiles. */
+		compiling = 0;
+		if (remote->own != NULL)
+			compiling = bind_wasm_busy(remote->own);
+		if (compiling)
 			requests++;
 	}
 	cluster->due_ns = settle_ns;
@@ -6787,10 +6955,12 @@ remote_round_page(
 			error = page_images_checkpoint(remote->own);
 		(void)error;
 
-		/* The media's engines: their states and the pictures due; the news of the audio contexts; and the WebGL contexts let go. */
+		/* The media's engines: their states and the pictures due; the news of the audio contexts; the WebGL contexts let go; and WebGPU's answers. */
 		page_media_process(remote->own);
 		bind_web_audio_process(remote->own);
 		bind_webgl_process(remote->own->heap);
+		bind_wasm_process(remote->own);
+		bind_webgpu_process(remote->own->heap);
 	}
 
 	/* What a layout or a scroll brought under the mouse hears of it. */
@@ -9723,6 +9893,311 @@ remote_strdup(
 	memcpy(copy, text, length);
 	copy[length] = '\0';
 	return copy;
+}
+
+/*
+ * postMessage of a top-level window to the window of another view: the message, which carries no message port, is queued
+ * in that window's row of the registry (the tape is the callee's, released on either outcome).  Reports 0, ENOENT (no
+ * such window for the sender), ENOBUFS (its queue is full) or ENOMEM.
+ */
+static int
+remote_opener_post(
+	struct view_remotes *remotes,
+	struct bind_window *from,
+	uint64_t number,
+	struct bind_tape *tape,
+	const char *target_origin,
+	const char *origin)
+{
+	struct view_openers *openers;
+	struct remote_up *up;
+	struct opener_parcel parcel;
+	uint64_t bytes;
+	int error;
+
+	/* Only the view's own top-level window reaches the windows of other views. */
+	openers = view_openers_for(remotes->view, from);
+	if (openers == NULL) {
+		bind_tape_release(tape);
+		bind_tape_init(tape);
+		return ENOENT;
+	}
+
+	/* The message, as the queue keeps it: the tape is its own from now on. */
+	up = calloc(1, sizeof(*up));
+	if (up == NULL) {
+		bind_tape_release(tape);
+		bind_tape_init(tape);
+		return ENOMEM;
+	}
+	up->kind = REMOTE_UP_MESSAGE;
+	up->tape = *tape;
+	bind_tape_init(tape);
+
+	/* The sender's origin, and the one the message may go to. */
+	up->origin = remote_strdup(origin, strlen(origin));
+	if (up->origin == NULL) {
+		remote_opener_free(up);
+		return ENOMEM;
+	}
+	up->target_origin = remote_strdup(target_origin, strlen(target_origin));
+	if (up->target_origin == NULL) {
+		remote_opener_free(up);
+		return ENOMEM;
+	}
+
+	/* What the registry counts of it against the window's queue. */
+	bytes = (uint64_t)remote_tape_weight(&up->tape) + (uint64_t)strlen(up->origin) + (uint64_t)strlen(up->target_origin);
+	if (bytes > (uint64_t)SIZE_MAX)
+		bytes = (uint64_t)SIZE_MAX;
+	memset(&parcel, 0, sizeof(parcel));
+	parcel.bytes = (size_t)bytes;
+	parcel.payload = up;
+	parcel.release = remote_opener_free;
+
+	/* The registry owns the payload now, whether it takes it or not. */
+	error = opener_post(openers, remotes->frames, number, &parcel);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the message is queued for the window. */
+	return 0;
+}
+
+/*
+ * A top-level window navigates the window of another view: the navigation, with what it carries of the asking document,
+ * is left in that window's row of the registry, which judges who may move it (a newer one replaces one not taken yet).
+ * Reports 0, ENOENT, EACCES, ENOBUFS or ENOMEM; a form's body that cannot go to url navigates nowhere (0).
+ */
+static int
+remote_opener_navigate(
+	struct view_remotes *remotes,
+	struct bind_window *from,
+	uint64_t number,
+	const char *url,
+	int replace)
+{
+	struct view_openers *openers;
+	struct remote_up *up;
+	struct opener_parcel parcel;
+	uint64_t bytes;
+	int error;
+
+	/* Only the view's own top-level window reaches the windows of other views. */
+	openers = view_openers_for(remotes->view, from);
+	if (openers == NULL)
+		return ENOENT;
+
+	/* The navigation, as the registry keeps it. */
+	up = calloc(1, sizeof(*up));
+	if (up == NULL)
+		return ENOMEM;
+	error = remote_navigation_fill(from, url, replace, up);
+	if (error != 0) {
+		free(up);
+		if (error == ECANCELED)
+			return 0;
+		return error;
+	}
+
+	/* What the registry counts of it, and whether its document may navigate no window but those it opened. */
+	bytes = (uint64_t)strlen(up->url) + (uint64_t)strlen(up->origin) + (uint64_t)strlen(up->referrer) + (uint64_t)up->body_length;
+	if (bytes > (uint64_t)SIZE_MAX)
+		bytes = (uint64_t)SIZE_MAX;
+	memset(&parcel, 0, sizeof(parcel));
+	parcel.bytes = (size_t)bytes;
+	parcel.confined = (from->sandbox & BIND_SANDBOX_NAVIGATION) != 0U;
+	parcel.payload = up;
+	parcel.release = remote_opener_free;
+
+	/* The registry owns the payload now, whether it takes it or not. */
+	error = opener_send(openers, remotes->frames, number, &parcel);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the navigation waits for the window. */
+	return 0;
+}
+
+/* The origin of a window as the registry compares it: a web origin's text, "file:", else an empty one (equal to none). */
+static const char *
+remote_opener_origin(
+	const struct bind_window *from)
+{
+	const struct bind_origin *origin;
+
+	/* The kind of the document's origin. */
+	origin = bind_window_origin(from);
+	if (origin->kind == BIND_ORIGIN_TUPLE)
+		return origin->text;
+	if (origin->kind == BIND_ORIGIN_FILE)
+		return "file:";
+
+	/* Succeeded: an opaque origin. */
+	return "";
+}
+
+/* Navigates the page's window as a navigation another view's window left says (the task of the page is running). */
+static int
+remote_opener_arrive(
+	struct page *page,
+	const struct remote_up *up)
+{
+	struct bind_origin initiator;
+	struct bind_post *post;
+	int done;
+	int error;
+
+	/* The asking document's origin, and what a form posts. */
+	remote_initiator(up->origin, &initiator);
+	post = NULL;
+	if (up->method != NULL) {
+		post = bind_post_create(up->content_type, up->body, up->body_length);
+		if (post == NULL)
+			return ENOMEM;
+	}
+
+	/* A move to a fragment of the document loads nothing. */
+	error = 0;
+	done = 0;
+	if (post == NULL)
+		done = remote_top_fragment(page->window, up, &error);
+	if (!done)
+		error = bind_window_request_navigation(page->window, &initiator, up->referrer, up->referrer_policy, up->url, up->replace, up->rules, post);
+	free(post);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the window is on its way. */
+	return 0;
+}
+
+/* Lets go of a parcel's payload, a queued entry with no frame (any thread). */
+static void
+remote_opener_free(
+	void *payload)
+{
+	struct remote_up *up;
+
+	/* Its strings and tape, then the entry. */
+	up = payload;
+	remote_up_free(up);
+	free(up);
+}
+
+/* The bytes a tape holds: its items, their strings, blocks and pictures, at most SIZE_MAX. */
+static size_t
+remote_tape_weight(
+	const struct bind_tape *tape)
+{
+	const struct bind_tape_item *item;
+	uint64_t weight;
+	size_t index;
+
+	/* Each item, and what it holds outside itself. */
+	weight = 0U;
+	for (index = 0; index < tape->items.count; index++) {
+		item = wb_vector_at(&tape->items, index);
+		weight += sizeof(*item);
+		if (item->units != NULL)
+			weight += (uint64_t)item->length * 2U;
+		if (item->type == BIND_TAPE_BYTES && item->bytes != NULL)
+			weight += (uint64_t)item->length;
+		if (item->bitmap != NULL)
+			weight += (uint64_t)item->bitmap->width * (uint64_t)item->bitmap->height * 4U;
+	}
+
+	/* Saturated at the largest size. */
+	if (weight > (uint64_t)SIZE_MAX)
+		return SIZE_MAX;
+
+	/* Succeeded: the bytes. */
+	return (size_t)weight;
+}
+
+/* What a top-level window of the view asks of the window of another view a number names (op, a BIND_OPENER_). */
+static int
+remote_opener_ask(
+	void *context,
+	struct bind_window *from,
+	int op,
+	uint64_t number,
+	struct wb_buffer *text,
+	uint64_t *answer)
+{
+	struct view_remotes *remotes;
+	struct view_openers *openers;
+	int error;
+
+	/* Only the view's own top-level window reaches them. */
+	remotes = view_frames_remotes(context);
+	openers = view_openers_for(remotes->view, from);
+	if (openers == NULL)
+		return ENOENT;
+
+	/* The registry's answer. */
+	error = 0;
+	switch (op) {
+	case BIND_OPENER_CLOSED:
+		*answer = (uint64_t)opener_closed(openers, remotes->frames, number);
+		break;
+	case BIND_OPENER_MINE:
+		*answer = (uint64_t)opener_is_mine(openers, remotes->frames, number);
+		break;
+	case BIND_OPENER_READ:
+		*answer = opener_read(openers, remotes->frames);
+		break;
+	case BIND_OPENER_DISOWN:
+		error = opener_disown(openers, remotes->frames, number);
+		break;
+	case BIND_OPENER_CLOSE:
+		error = opener_close(openers, remotes->frames, number, remote_opener_origin(from));
+		break;
+	case BIND_OPENER_URL:
+		error = opener_url(openers, remotes->frames, number, remote_opener_origin(from), text);
+		break;
+	default:
+		error = ENOENT;
+		break;
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: answered. */
+	return 0;
+}
+
+/* Runs one parcel of the registry as a task of the page. */
+void
+view_remotes_opener(
+	struct page *page,
+	struct opener_parcel *parcel)
+{
+	struct remote_up *up;
+	struct vm_agent *agent;
+	struct bind_remote_source source;
+
+	/* A parcel that carries nothing asks nothing of the page. */
+	up = parcel->payload;
+	if (up == NULL)
+		return;
+
+	/* The task of the page's window. */
+	agent = vm_heap_agent(page->heap);
+	vm_agent_task_begin(agent);
+
+	/* A message, whose source is the sender's window as the registry numbers it (a failure drops this one alone). */
+	if (parcel->kind == OPENER_PARCEL_POST) {
+		memset(&source, 0, sizeof(source));
+		source.kind = BIND_REMOTE_OPENER;
+		source.number = parcel->sender;
+		(void)bind_remote_deliver(page->window, &up->tape, up->origin, up->target_origin, &source);
+	} else {
+		/* A navigation another window left for this one (a failure leaves the window where it is). */
+		(void)remote_opener_arrive(page, up);
+	}
+
+	vm_agent_task_end(agent);
 }
 
 /* The registry of locks of the windows of the view's agent: ENOENT before the view is told of. */

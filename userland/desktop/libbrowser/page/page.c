@@ -28,6 +28,7 @@
 #include "bind/internal.h"
 #include "bind/webauthn-core.h"
 #include "bind/webgl.h"
+#include "bind/webgpu.h"
 #include "canvas/canvas.h"
 #include "html/encoding.h"
 #include "net/net.h"
@@ -1029,9 +1030,13 @@ page_destroy(
 	/* A change of the cookies would wake a page that is going: its watch ends first. */
 	page_cookie_unwatch(page);
 
-	/* Nor do its audio contexts and its WebGL contexts, which end. */
+	/* Nor do its audio contexts, its WebGL contexts and its WebGPU runs, which end. */
 	bind_web_audio_leave(page);
 	bind_webgl_leave(page);
+	bind_webgpu_leave(page);
+
+	/* Modules that compile for its scripts would wake a page that is going: they are let go. */
+	bind_wasm_leave(page);
 
 	/* The input a request for files waits for is no root either, and the program hears that the request is over. */
 	page_files_abandon(page);
@@ -2873,6 +2878,11 @@ page_load_worker(
 
 	/* An empty document: a worker has none its script could see. */
 	error = page_load_document(page, (const unsigned char *)"", 0, "text/html", 9);
+	if (error != 0)
+		return error;
+
+	/* A worker is given no WebGPU yet (bind/webgpu.c). */
+	error = bind_webgpu_hide(page->window);
 	if (error != 0)
 		return error;
 
@@ -6625,6 +6635,8 @@ page_animations_name(
 	int pseudo)
 {
 	struct css_animation animation;
+	double duration;
+	int progress;
 	int count;
 	int index;
 	int sent;
@@ -6636,8 +6648,11 @@ page_animations_name(
 		css_animation_at(style, index, &animation);
 		if (animation.name == NULL || animation.duration < 0.0f || !css_engine_has_keyframes(scope->css, style->animation_tree, animation.name))
 			continue;
+		/* One on a scroll timeline has no duration of its own: its events follow the timeline's samples. */
+		progress = css_motions_clock_progress(scope->motions, element, pseudo, index);
+		duration = progress ? -1.0 : (double)animation.duration * 1000.0;
 		bind_animation_sync(scope->window, (sent == 0 && element->animation_left ? 4 : 1) + (animation.paused ? 8 : 0) + (pseudo << 4), element,
-		    animation.name, (double)animation.delay * 1000.0, (double)animation.duration * 1000.0, (double)animation.iterations,
+		    animation.name, (double)animation.delay * 1000.0, duration, (double)animation.iterations,
 		    css_motions_clock_serial(scope->motions, element, pseudo, index));
 		sent = 1;
 	}
@@ -9345,6 +9360,39 @@ page_script_animation(
 	else
 		page->motions_none = page->motions_told = 0;
 	return window != NULL ? bind_rendering_request(window) : 0;
+}
+
+/*
+ * Holds an element's animation a script gave it at another time (seconds) of its progress timeline; 1 when it shows another value
+ * (the element's style is computed again at the next layout).
+ */
+int
+page_script_animation_time(
+	void *context,
+	struct dom_element *element,
+	uint32_t id,
+	double current,
+	int edge)
+{
+	struct css_motions *motions;
+	struct bind_window *frames;
+	struct page *page;
+
+	/* A frame's document keeps it in its window's table (none made: it has no animation). */
+	page = page_of_document(context, element->node.document);
+	motions = page->motions;
+	frames = page_frame_window(element->node.document);
+	if (frames != NULL)
+		motions = frames->motions_state != NULL ? frames->motions_state->motions : NULL;
+	if (motions == NULL)
+		return 0;
+	if (!css_motions_scripted_time(motions, element, id, current, edge))
+		return 0;
+
+	/* The next frame of a frame's document lays it out again. */
+	if (frames != NULL && frames->motions_state != NULL)
+		frames->motions_state->wake = 1;
+	return 1;
 }
 
 /*

@@ -284,7 +284,7 @@ int webgpu_run_error(VkResult result);
 void webgpu_run_formats(VkPhysicalDevice physical, struct webgpu_run_formats *formats);
 VkFormat webgpu_run_format(const struct webgpu_run *run, enum webgpu_format format);
 
-/* The memory (run-memory.c). */
+/* The memory (run-memory.c).  webgpu_memory_take may send the batch being recorded to get back memory that waits. */
 int webgpu_memory_take(struct webgpu_run *run, const VkMemoryRequirements *requirements, enum webgpu_memory_kind kind, struct webgpu_memory *memory);
 void webgpu_memory_give(struct webgpu_run *run, struct webgpu_memory *memory);
 void webgpu_memory_close(struct webgpu_run *run);
@@ -311,12 +311,14 @@ int webgpu_run_staging(struct webgpu_run *run, VkDeviceSize size, VkDeviceSize a
 int webgpu_run_staging_flush(struct webgpu_run *run);
 void webgpu_run_staging_reclaim(struct webgpu_run *run);
 uint64_t webgpu_run_staging_held(const struct webgpu_run *run);
+int webgpu_run_staging_holds_single(const struct webgpu_run *run);
 void webgpu_run_staging_close(struct webgpu_run *run);
 
 /* What waits to be destroyed (run-retire.c).  A handle is given as a uint64_t; the memory, when given, is taken over. */
 void webgpu_run_retire(struct webgpu_run *run, enum webgpu_retired kind, uint64_t handle, struct webgpu_memory *memory);
 void webgpu_run_retire_set(struct webgpu_run *run, VkDescriptorPool pool, VkDescriptorSet set);
 void webgpu_run_retire_reclaim(struct webgpu_run *run);
+int webgpu_run_retire_holds_memory(const struct webgpu_run *run);
 void webgpu_run_retire_close(struct webgpu_run *run);
 
 /*

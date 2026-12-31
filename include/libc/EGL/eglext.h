@@ -1523,6 +1523,19 @@ EGLAPI struct wl_buffer *EGLAPIENTRY eglCreateWaylandBufferFromImageWL (EGLDispl
 #endif
 #endif /* EGL_WL_create_wayland_buffer_from_image */
 
+#ifndef EGL_ANGLE_create_context_client_arrays
+#define EGL_ANGLE_create_context_client_arrays 1
+/*
+ * A boolean attribute of eglCreateContext, EGL_TRUE when not given: with
+ * EGL_FALSE a draw of the context reads vertices and indices from buffer
+ * objects alone.
+ *
+ * Value referenced: ANGLE extension EGL_ANGLE_create_context_client_arrays
+ * (EGL_CONTEXT_CLIENT_ARRAYS_ENABLED_ANGLE)
+ */
+#define EGL_CONTEXT_CLIENT_ARRAYS_ENABLED_ANGLE	0x3452
+#endif /* EGL_ANGLE_create_context_client_arrays */
+
 #ifndef EGL_ZEDBSD_display_key
 #define EGL_ZEDBSD_display_key 1
 /* A surfaceless display of its own for each key: its Vulkan instance and device are shared with no other key's. */

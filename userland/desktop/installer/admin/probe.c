@@ -16,6 +16,7 @@
 
 #include "layout.h"
 
+#include "userland/base/common/esp-path.h"
 #include "userland/base/common/sha256.h"
 #include "userland/base/diskpart/table.h"
 
@@ -509,9 +510,15 @@ probe_mark_swaps(
 }
 
 /*
- * Marks the ESP the loader came from (the kernel keeps its selector,
- * UUID= or PARTUUID=), which makes its disk live, and reports whether
- * there was one: a start through the UEFI loader.
+ * Reports whether the UEFI loader started the system, and marks the ESP it
+ * came from (the kernel keeps its selector, UUID= or PARTUUID=), which makes
+ * the ESP's disk live.
+ *
+ * Only the UEFI loader tells the kernel how many boot configurations it
+ * found, at least one, whatever partition table its medium has.  The
+ * selector alone does not tell the firmware: it is the word "unavailable",
+ * not an empty string, both after a BIOS start and after a UEFI start from
+ * an MBR medium.
  */
 static void
 probe_mark_firmware(
@@ -519,8 +526,10 @@ probe_mark_firmware(
 	int *uefi)
 {
 	static const int name[2] = { CTL_KERN, KERN_BOOT_FIRMWARE };
+	static const int matches_name[2] = { CTL_KERN, KERN_BOOT_CONFIG_MATCHES };
 	char selector[PROBE_SELECTOR_MAX];
 	struct probe_device *device;
+	uint64_t matches;
 	const char *value;
 	size_t length;
 	unsigned i;
@@ -529,15 +538,21 @@ probe_mark_firmware(
 	int uuid_diff;
 	int error;
 
-	/* The selector, empty when no UEFI loader gave one. */
+	/* The configurations the UEFI loader found, none when another loader started the system. */
 	*uefi = 0;
+	matches = 0U;
+	length = sizeof(matches);
+	error = sysctl(matches_name, 2, &matches, &length, NULL, 0);
+	if (error == 0 && matches != 0U)
+		*uefi = 1;
+
+	/* The selector, which names no device when the loader gave none. */
 	length = sizeof(selector);
 	memset(selector, 0, sizeof(selector));
 	error = sysctl(name, 2, selector, &length, NULL, 0);
-	if (error != 0 || selector[0] == '\0')
+	if (error != 0)
 		return;
 	selector[sizeof(selector) - 1U] = '\0';
-	*uefi = 1;
 
 	/* The device the selector names. */
 	for (i = 0; i < scan->count; i++) {
@@ -669,22 +684,30 @@ probe_answer_text(
 	return "unknown";
 }
 
-/* Reports whether a path is under a mounted FAT. */
+/*
+ * Reports whether a path is under a mounted FAT, whatever the case of its
+ * names, which another system may have written.
+ */
 static enum probe_answer
 probe_file_answer(
 	const char *root,
 	const char *path)
 {
-	char full[256];
-	struct stat status;
+	char found[256];
+	int root_fd;
 	int error;
 
-	/* The path under the mount point. */
-	snprintf(full, sizeof(full), "%s/%s", root, path);
-	error = lstat(full, &status);
+	/* The mount point, which the search starts from. */
+	root_fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (root_fd < 0)
+		return PROBE_UNKNOWN;
+
+	/* Looks for the path; the descriptor is closed at once, so that the FAT can be unmounted. */
+	error = esp_path_find(root_fd, path, found, sizeof(found));
+	close(root_fd);
 	if (error == 0)
 		return PROBE_YES;
-	if (errno == ENOENT || errno == ENOTDIR)
+	if (error == ENOENT || error == ENOTDIR)
 		return PROBE_NO;
 
 	/* Neither is known. */

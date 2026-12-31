@@ -113,6 +113,9 @@ struct webgl_limits {
 
 	/* The largest index a draw of an indexed buffer may name. */
 	uint32_t largest_index;
+
+	/* The most anisotropy a texture takes, on a device that filters so. */
+	GLfloat anisotropy;
 };
 
 /* The GL name of an object that went, to be deleted when its context is next used, with the bytes counted for it. */
@@ -121,6 +124,13 @@ struct webgl_dead {
 	GLuint name;
 	uint64_t bytes;
 };
+
+/* The bits of device_extensions: anisotropic filtering, float and half float textures and their linear filtering. */
+#define WEBGL_DEVICE_ANISOTROPY		0x01U
+#define WEBGL_DEVICE_FLOAT		0x02U
+#define WEBGL_DEVICE_FLOAT_LINEAR	0x04U
+#define WEBGL_DEVICE_HALF		0x08U
+#define WEBGL_DEVICE_HALF_LINEAR	0x10U
 
 /* The most levels a texture has (a side of 16384), and the faces. */
 #define WEBGL_LEVELS	15
@@ -207,10 +217,24 @@ enum webgl_buffer_type {
 	WEBGL_BUFFER_OTHER
 };
 
+/* How many ranges of a buffer of indices have their largest index kept. */
+#define WEBGL_RANGES		8
+
+/* A range of indices whose largest is known, until the buffer's bytes change. */
+struct webgl_range {
+	GLenum type;
+	int restarts;		/* the type's largest index restarted a primitive */
+	int none;		/* every index of it restarts */
+	uint32_t count;
+	uint32_t largest;
+	uint64_t offset;
+};
+
 /*
  * A buffer.  copy is the layer's own copy of the bytes of a buffer of
  * indices (NULL for others and for no bytes), which a draw reads to know the
- * vertices it reaches; it always equals what OpenGL ES was given.
+ * vertices it reaches; it always equals what OpenGL ES was given.  The
+ * ranges drawn last keep what was read, the oldest giving way.
  */
 struct webgl_buffer {
 	struct webgl_object object;
@@ -219,6 +243,9 @@ struct webgl_buffer {
 	GLenum usage;
 	unsigned char *copy;
 	uint64_t taken;		/* the bytes counted for the store and the copy (memory.c) */
+	struct webgl_range ranges[WEBGL_RANGES];
+	unsigned range_count;
+	unsigned range_next;
 };
 
 /* One vertex attribute's array.  buffer holds its object. */
@@ -402,12 +429,28 @@ struct webgl_context {
 	/* Whether WebGL 1's extension of the minimum and maximum blend equations is on. */
 	int blend_minmax;
 
+	/* Whether WebGL 1's extension of anisotropic filtering, and that of the renderer's names, are on. */
+	int anisotropic;
+	int renderer_info;
+
+	/* Whether WebGL 1's extensions of float and half float textures, and those of their linear filtering, are on. */
+	int float_textures;
+	int float_linear;
+	int half_textures;
+	int half_linear;
+
+	/* What the device's OpenGL ES lists that an extension of the page needs (WEBGL_DEVICE_*), read once when the context is made. */
+	unsigned device_extensions;
+
 	/* The units whose texture a draw has taken off OpenGL ES (samplers.c), a bit each; 0 between calls. */
 	uint32_t hidden_2d;
 	uint32_t hidden_cube;
 
 	/* About how many bytes the calls left in the recording since it was last submitted (webgl_context_spend). */
 	uint64_t spent;
+
+	/* About how much work, in pixels drawn, they give the device (webgl_context_spend). */
+	uint64_t work;
 
 	/*
 	 * The bytes of GPU memory counted for the context, those of names that
@@ -669,8 +712,8 @@ int webgl_context_begin(struct webgl_context *context);
 /* Notes that the drawing buffer was written, so the next present makes a picture. */
 void webgl_context_drawn(struct webgl_context *context);
 
-/* Notes about how many bytes a call leaves in the recording; past the most it may hold, the recording is submitted and waited for (context.c). */
-void webgl_context_spend(struct webgl_context *context, uint64_t bytes);
+/* Notes the bytes a call leaves in the recording and its work in pixels; past either limit the recording is submitted without waiting (context.c). */
+void webgl_context_spend(struct webgl_context *context, uint64_t bytes, uint64_t work);
 
 /*
  * The GPU memory of WebGL (memory.c): take counts bytes before they are
@@ -684,12 +727,15 @@ void webgl_memory_give(struct webgl_context *context, uint64_t bytes);
 uint64_t webgl_memory_held(void);
 void webgl_memory_refused(struct webgl_context *context, const char *function, const char *message);
 
+/* The bytes OpenGL ES keeps of a texel of a type, 4, 8 or 16 (texture-pixels.c). */
+uint64_t webgl_texel_kept(GLenum type);
+
 /*
  * A texture's count of memory (texture.c): bytes_with is what it would hold
  * with a level of a size, reserve counts that many before OpenGL ES is given
  * the level (0 or ENOMEM), and settle gives back what the levels do not use.
  */
-uint64_t webgl_texture_bytes_with(const struct webgl_texture *texture, GLenum target, GLint level, GLsizei width, GLsizei height);
+uint64_t webgl_texture_bytes_with(const struct webgl_texture *texture, GLenum target, GLint level, GLsizei width, GLsizei height, GLenum type);
 int webgl_texture_reserve(struct webgl_context *context, struct webgl_texture *texture, uint64_t bytes);
 void webgl_texture_settle(struct webgl_context *context, struct webgl_texture *texture);
 

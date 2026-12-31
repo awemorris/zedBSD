@@ -58,12 +58,15 @@
     function cost(s) { return (s.host ? s.units : s.del.length + s.ins.length) + OVERHEAD; }
     function typeOf(e) { return NAME(e) === 'textarea' ? 'textarea' : INPUT_TYPE(e); }
     function clearRedos() { while (size(redos) > 0) total -= cost(pop(redos)); }
-    // Lets go of the entries of elements out of the document, so that they are not kept alive.
+    // Whether an entry's element is in the document and has been since the entry's first edit: one taken out has nothing to
+    // undo or redo, should it come back (as in Chromium).
+    function stayed(s) { return CONNECTED(s.element) && native.removals(s.element) === s.removals; }
+    // Lets go of the entries of elements that left the document, so that they are not kept alive.
     function sweep() {
       var rest = list(), i, s;
       for (i = undos.head; i < undos.items.length; i++) {
         s = undos.items[i];
-        if (CONNECTED(s.element)) push(rest, s);
+        if (stayed(s)) push(rest, s);
         else total -= cost(s);
       }
       undos = rest;
@@ -102,7 +105,8 @@
       if (open && s !== null && s === top(undos) && s.element === element && s.serial === serial && s.type === type) joined = join(s, kind, at, removed, inserted);
       if (!joined) {
         sweep();
-        s = { __proto__: null, element: element, type: type, serial: serial, at: at, del: removed, ins: inserted, start: start, end: end, backward: backward, last: kind };
+        s = { __proto__: null, element: element, type: type, serial: serial, at: at, del: removed, ins: inserted, start: start, end: end, backward: backward, last: kind,
+              removals: native.removals(element) };
         push(undos, s);
         total += cost(s);
         opened = s;
@@ -194,9 +198,10 @@
         return;
       }
       clearRedos();
-      if (s === null || !s.host || s !== top(undos) || s.element !== frame.host || !goesOn(s, kind, flag)) {
+      if (s === null || !s.host || s !== top(undos) || s.element !== frame.host || !stayed(s) || !goesOn(s, kind, flag)) {
         sweep();
-        s = { __proto__: null, host: true, element: frame.host, ops: list(), before: frame.before, after: null, typed: false, last: kind, units: 0 };
+        s = { __proto__: null, host: true, element: frame.host, ops: list(), before: frame.before, after: null, typed: false, last: kind, units: 0,
+              removals: native.removals(frame.host) };
         push(undos, s);
         total += cost(s);
       }
@@ -297,12 +302,12 @@
       }
     }
 
-    // The element whose edit the next undo (redo: the next redo) takes, or null.  An entry whose element left the document, or
-    // whose control became another type of one, is gone.
+    // The element whose edit the next undo (redo: the next redo) takes, or null.  An entry whose element left the document,
+    // even one that came back, or whose control became another type of one, is gone.
     UNDO.next = function (document, redo) {
       var l = redo ? redos : undos, s;
       while ((s = top(l)) !== null) {
-        if (CONNECTED(s.element) && OWNER(s.element) === document && (s.host || typeOf(s.element) === s.type)) return s.element;
+        if (stayed(s) && OWNER(s.element) === document && (s.host || typeOf(s.element) === s.type)) return s.element;
         total -= cost(s);
         if (opened === s) opened = null;
         pop(l);
@@ -312,7 +317,7 @@
     // Takes the next edit back (redo: makes it again) and moves it to the other list; the element, or null when another came next.
     UNDO.restore = function (element, redo) {
       var l = redo ? redos : undos, s = top(l), caret;
-      if (s === null || s.element !== element) return null;
+      if (s === null || s.element !== element || !stayed(s)) return null;
       pop(l);
       push(redo ? undos : redos, s);
       opened = null;

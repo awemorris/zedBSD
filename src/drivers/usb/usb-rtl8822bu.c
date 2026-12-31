@@ -2230,26 +2230,27 @@ rtl8822bu_board_read(
 	if (error == 0) {
 		/* Process each remaining element. */
 		for (path = 0U; path < board->chip.rf_path_count; path++) {
-			kern_logf("usb-rtl8822bu: efuse path=%u "
-				   "cck=%02x/%02x/%02x/%02x "
-				   "bw40=%02x/%02x/%02x/%02x ofdm-diff=%d "
-				   "w52=%02x/%02x ofdm-diff-5g=%d "
-				   "rfe=%u plan=%02x country=%c%c\n",
-				   path, board->tx_power_2g[path].cck_base[0],
-				   board->tx_power_2g[path].cck_base[1],
-				   board->tx_power_2g[path].cck_base[2],
-				   board->tx_power_2g[path].cck_base[3],
-				   board->tx_power_2g[path].bw40_base[0],
-				   board->tx_power_2g[path].bw40_base[1],
-				   board->tx_power_2g[path].bw40_base[2],
-				   board->tx_power_2g[path].bw40_base[3],
-				   (int)board->tx_power_2g[path].ofdm_diff,
-				   board->tx_power_5g[path].bw40_base[0],
-				   board->tx_power_5g[path].bw40_base[1],
-				   (int)board->tx_power_5g[path].ofdm_diff,
-				   board->rfe_option, board->channel_plan,
-				   board->country_code[0],
-				   board->country_code[1]);
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+					"usb-rtl8822bu: efuse path=%u "
+					"cck=%02x/%02x/%02x/%02x "
+					"bw40=%02x/%02x/%02x/%02x ofdm-diff=%d "
+					"w52=%02x/%02x ofdm-diff-5g=%d "
+					"rfe=%u plan=%02x country=%c%c\n",
+					path, board->tx_power_2g[path].cck_base[0],
+					board->tx_power_2g[path].cck_base[1],
+					board->tx_power_2g[path].cck_base[2],
+					board->tx_power_2g[path].cck_base[3],
+					board->tx_power_2g[path].bw40_base[0],
+					board->tx_power_2g[path].bw40_base[1],
+					board->tx_power_2g[path].bw40_base[2],
+					board->tx_power_2g[path].bw40_base[3],
+					(int)board->tx_power_2g[path].ofdm_diff,
+					board->tx_power_5g[path].bw40_base[0],
+					board->tx_power_5g[path].bw40_base[1],
+					(int)board->tx_power_5g[path].ofdm_diff,
+					board->rfe_option, board->channel_plan,
+					board->country_code[0],
+					board->country_code[1]);
 		}
 	}
 
@@ -4687,12 +4688,13 @@ rtl8822bu_rx_report(
 			subtype = frame_control & 0x00fcU;
 			if (subtype == 0x00b0U || subtype == 0x0010U ||
 			    subtype == 0x00a0U || subtype == 0x00c0U) {
-				kern_logf("usb-rtl8822bu: rx-management "
-					   "subtype=%02x length=%u rssi=%d "
-					   "rejected=%d\n",
-					   subtype >> 4,
-					   (unsigned)packet->payload_length,
-					   packet->rssi_dbm, error);
+				kern_logf_debug(KERN_LOG_CLASS_NET,
+						"usb-rtl8822bu: rx-management "
+						"subtype=%02x length=%u rssi=%d "
+						"rejected=%d\n",
+						subtype >> 4,
+						(unsigned)packet->payload_length,
+						packet->rssi_dbm, error);
 			}
 		}
 
@@ -4729,16 +4731,17 @@ rtl8822bu_rx_report(
 		 * frame from one the firmware dropped without airing.
 		 */
 		if (!key_installed) {
-			kern_logf("usb-rtl8822bu: tx-report generation=%llu "
-				   "cookie=%llu acknowledged=%d error=%d "
-				   "status=%02x "
-				   "verdict=%d\n",
-				   (unsigned long long)
-					   classified.connection_generation,
-				   (unsigned long long)classified.cookie,
-				   classified.tx_error == 0,
-				   classified.tx_error,
-				   classified.tx_report_status, error);
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+					"usb-rtl8822bu: tx-report generation=%llu "
+					"cookie=%llu acknowledged=%d error=%d "
+					"status=%02x "
+					"verdict=%d\n",
+					(unsigned long long)
+						classified.connection_generation,
+					(unsigned long long)classified.cookie,
+					classified.tx_error == 0,
+					classified.tx_error,
+					classified.tx_report_status, error);
 		}
 
 #endif
@@ -4800,15 +4803,16 @@ rtl8822bu_rx_report(
 #if RTL8822BU_TRACE
 		/* Handles the connect stage frame condition. */
 		if (connect_stage_frame) {
-			kern_logf("usb-rtl8822bu: rx-management subtype=%02x "
-				   "length=%u rssi=%d generation=%llu "
-				   "verdict=%d\n",
-				   subtype >> 4,
-				   (unsigned)packet->payload_length,
-				   packet->rssi_dbm,
-				   (unsigned long long)
-					   classified.connection_generation,
-				   error);
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+					"usb-rtl8822bu: rx-management subtype=%02x "
+					"length=%u rssi=%d generation=%llu "
+					"verdict=%d\n",
+					subtype >> 4,
+					(unsigned)packet->payload_length,
+					packet->rssi_dbm,
+					(unsigned long long)
+						classified.connection_generation,
+					error);
 		}
 
 #endif
@@ -4857,18 +4861,20 @@ rtl8822bu_rx_report(
 	if (phy_sample) {
 		/* Handles the phy info availability. */
 		if (packet->phy_info != NULL && packet->phy_info_length >= 8U) {
-			kern_logf("usb-rtl8822bu: phy-sample rssi=%d "
-				   "bytes=%02x%02x%02x%02x%02x%02x%02x%02x\n",
-				   packet->rssi_dbm, packet->phy_info[0],
-				   packet->phy_info[1], packet->phy_info[2],
-				   packet->phy_info[3], packet->phy_info[4],
-				   packet->phy_info[5], packet->phy_info[6],
-				   packet->phy_info[7]);
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+					"usb-rtl8822bu: phy-sample rssi=%d "
+					"bytes=%02x%02x%02x%02x%02x%02x%02x%02x\n",
+					packet->rssi_dbm, packet->phy_info[0],
+					packet->phy_info[1], packet->phy_info[2],
+					packet->phy_info[3], packet->phy_info[4],
+					packet->phy_info[5], packet->phy_info[6],
+					packet->phy_info[7]);
 		} else {
-			kern_logf("usb-rtl8822bu: phy-sample rssi=%d "
-				   "length=%u\n",
-				   packet->rssi_dbm,
-				   (unsigned)packet->phy_info_length);
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+					"usb-rtl8822bu: phy-sample rssi=%d "
+					"length=%u\n",
+					packet->rssi_dbm,
+					(unsigned)packet->phy_info_length);
 		}
 	}
 
@@ -5350,15 +5356,16 @@ rtl8822bu_connect_start(
 #if RTL8822BU_TRACE
 	/* Checks the operation status. */
 	if (error == 0) {
-		kern_logf("usb-rtl8822bu: connect generation=%llu prepared "
-			   "channel-ticks=%llu security-ticks=%llu "
-			   "remaining=%llu\n",
-			   (unsigned long long)generation,
-			   (unsigned long long)(channel_finished - started),
-			   (unsigned long long)(stopped - channel_finished),
-			   (unsigned long long)(stopped < deadline
-							? deadline - stopped
-							: 0U));
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+				"usb-rtl8822bu: connect generation=%llu prepared "
+				"channel-ticks=%llu security-ticks=%llu "
+				"remaining=%llu\n",
+				(unsigned long long)generation,
+				(unsigned long long)(channel_finished - started),
+				(unsigned long long)(stopped - channel_finished),
+				(unsigned long long)(stopped < deadline
+					? deadline - stopped
+					: 0U));
 	} else if (error != EBUSY) {
 #else
 
@@ -7698,10 +7705,11 @@ rtl8822bu_recovery_tx_snapshot(
 	 */
 	for (index = 0U; index < sizeof(registers) / sizeof(registers[0]);
 	     index++) {
-		kern_logf("usb-rtl8822bu: recovery-tx reg=%04x width=%u "
-			   "value=%08x error=%d\n",
-			   (unsigned)registers[index], (unsigned)widths[index],
-			   (unsigned)values[index], errors[index]);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+				"usb-rtl8822bu: recovery-tx reg=%04x width=%u "
+				"value=%08x error=%d\n",
+				(unsigned)registers[index], (unsigned)widths[index],
+				(unsigned)values[index], errors[index]);
 	}
 }
 
@@ -7773,11 +7781,12 @@ rtl8822bu_runtime_recover(
 		   "rx-errors=%u control-errors=%u tx-tombstones=%u\n",
 		   reason, recovery_channel, recovery_rx_errors,
 		   recovery_control_errors, recovery_tx_tombstones);
-	kern_logf("usb-rtl8822bu: recovery-rx completions=%u c2h=%u "
-		   "frames=%u last-length=%u last-c2h=%02x\n",
-		   recovery_rx_completions, recovery_rx_c2h_packets,
-		   recovery_rx_frame_packets, recovery_rx_last_length,
-		   recovery_rx_last_c2h_id);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"usb-rtl8822bu: recovery-rx completions=%u c2h=%u "
+			"frames=%u last-length=%u last-c2h=%02x\n",
+			recovery_rx_completions, recovery_rx_c2h_packets,
+			recovery_rx_frame_packets, recovery_rx_last_length,
+			recovery_rx_last_c2h_id);
 	rtl8822bu_recovery_tx_snapshot(adapter);
 
 	/* Handles the net device availability. */

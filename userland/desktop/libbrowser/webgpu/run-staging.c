@@ -207,6 +207,23 @@ webgpu_run_staging_held(
 	return held;
 }
 
+/* Tells whether an unfinished batch holds a large place's buffer, which is destroyed when the batch is over. */
+int
+webgpu_run_staging_holds_single(
+	const struct webgpu_run *run)
+{
+	const struct webgpu_staging_chunk *chunk;
+
+	/* Each buffer, until one of those. */
+	for (chunk = run->chunks; chunk != NULL; chunk = chunk->next) {
+		if (chunk->single && chunk->serial > run->completed)
+			return 1;
+	}
+
+	/* None is held. */
+	return 0;
+}
+
 /* Destroys every staging buffer; the batches are over or the device is lost. */
 void
 webgpu_run_staging_close(

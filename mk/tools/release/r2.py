@@ -7,12 +7,15 @@ import hashlib
 import hmac
 import json
 import os
+import random
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 
 DEFAULT_ENDPOINT = "https://feed805b419c4c174a5118a4df81e2b6.r2.cloudflarestorage.com"
 DEFAULT_BUCKET = "zedbsd-releases"
@@ -23,10 +26,21 @@ PART_SIZE = 32 * 1024 * 1024
 # How many of the newest nightlies and of the newest UAT releases stay; the older ones are deleted.
 # A tag of another form (an official release) is never deleted.
 KEEP_PER_KIND = 2
+
+# How often the update of releases.json is tried again when another run changed it in between.
+UPDATE_TRIES = 20
+
+# Two releases can be made at the same time.  The files of the one that is still uploading are in the bucket
+# before releases.json names it, so files younger than this are left for a later run.
+PRUNE_MIN_AGE = datetime.timedelta(minutes=15)
 TAG_KINDS = (
     ("nightly", re.compile(r"nightly-[0-9]+")),
     ("uat", re.compile(r"r[0-9]+-uat-[0-9]+(-acc)?")),
 )
+
+
+class ChangedError(RuntimeError):
+    """The object is no longer the one that was read, so it was not written."""
 
 
 def sign(key: bytes, msg: str) -> bytes:
@@ -106,20 +120,27 @@ class R2Client:
                 return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read()
         except urllib.error.HTTPError as err:
             err_body = err.read().decode("utf-8", errors="replace")
+            # 412: the condition of the write does not hold.  409: another write of the object was under way.
+            if method == "PUT" and err.code in (409, 412):
+                raise ChangedError(f"S3 {method} {canonical_uri}: {err.code}") from err
             raise RuntimeError(f"S3 {method} {canonical_uri}?{query} failed: {err.code} {err_body}") from err
 
-    def get_object_optional(self, key: str) -> bytes | None:
+    def get_object_optional(self, key: str) -> tuple[bytes, str] | None:
+        """The object with its ETag, or None when there is no such object."""
         try:
-            _, _, data = self._request("GET", key)
-            return data
+            _, headers, data = self._request("GET", key)
         except RuntimeError as err:
             if " 404 " in str(err) or "NoSuchKey" in str(err):
                 return None
             raise
+        etag = headers.get("etag", "")
+        if not etag:
+            raise RuntimeError(f"Missing ETag for {key}")
+        return data, etag
 
-    def list_keys(self, prefix: str) -> list[str]:
-        """The keys of every object under a prefix."""
-        keys: list[str] = []
+    def list_objects(self, prefix: str) -> list[tuple[str, datetime.datetime]]:
+        """The key and the time of the upload of every object under a prefix."""
+        objects: list[tuple[str, datetime.datetime]] = []
         token = ""
         while True:
             # The signature wants the query's names in order.
@@ -129,9 +150,14 @@ class R2Client:
             _, _, data = self._request("GET", "", query=query)
             root = ET.fromstring(data)
             ns = root.tag.split("}", 1)[0] + "}" if root.tag.startswith("{") else ""
-            keys += [el.text for el in root.findall(f"{ns}Contents/{ns}Key") if el.text]
+            for el in root.findall(f"{ns}Contents"):
+                key = el.findtext(f"{ns}Key")
+                modified = el.findtext(f"{ns}LastModified")
+                if not key or not modified:
+                    raise RuntimeError("Missing Key or LastModified in a listing")
+                objects.append((key, datetime.datetime.fromisoformat(modified.replace("Z", "+00:00"))))
             if root.findtext(f"{ns}IsTruncated") != "true":
-                return keys
+                return objects
             token = root.findtext(f"{ns}NextContinuationToken") or ""
             if not token:
                 raise RuntimeError("Missing NextContinuationToken in a truncated listing")
@@ -139,8 +165,18 @@ class R2Client:
     def delete_object(self, key: str) -> None:
         self._request("DELETE", key)
 
-    def put_bytes(self, key: str, data: bytes, content_type: str = "application/octet-stream", cache_control: str | None = None) -> None:
-        extra = {"cache-control": cache_control} if cache_control else None
+    def put_bytes(
+        self,
+        key: str,
+        data: bytes,
+        content_type: str = "application/octet-stream",
+        cache_control: str | None = None,
+        condition: dict[str, str] | None = None,
+    ) -> None:
+        """Write an object; with a condition (If-Match or If-None-Match) ChangedError tells that it does not hold."""
+        extra = dict(condition or {})
+        if cache_control:
+            extra["cache-control"] = cache_control
         self._request("PUT", key, body=data, content_type=content_type, extra_headers=extra)
 
     def upload_file(self, path: str, key: str, content_type: str = "application/octet-stream") -> tuple[int, str]:
@@ -230,6 +266,25 @@ def tag_kind(tag: str) -> str | None:
     return None
 
 
+def tag_order(tag: str) -> tuple[int, ...]:
+    """The numbers of a nightly's or a UAT release's tag, which grow with the commits that were built.
+
+    The time of a release does not order them: two builds can end in the other order than their commits.
+    """
+    return tuple(int(number) for number in re.findall(r"[0-9]+", tag))
+
+
+def commit_time(text: str) -> str:
+    """An ISO 8601 time with an offset, in the form of releases.json, which sysinst compares as text."""
+    try:
+        moment = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError as err:
+        raise argparse.ArgumentTypeError(f"not an ISO 8601 time: {text!r}") from err
+    if moment.tzinfo is None:
+        raise argparse.ArgumentTypeError(f"the time has no offset: {text!r}")
+    return moment.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def official_nightlies(github: list[dict]) -> set[str]:
     """The nightlies that were made official releases, from the list of `gh release list --json`.
 
@@ -240,42 +295,70 @@ def official_nightlies(github: list[dict]) -> set[str]:
 
 def newest_releases(releases: list[dict], official: set[str]) -> list[dict]:
     """The releases that stay, newest first: the newest of each kind, the official ones and every other one."""
-    counts: dict[str, int] = {}
-    kept = []
-    for release in sorted(releases, key=lambda r: r.get("published_at", ""), reverse=True):
-        tag = release.get("tag_name", "")
-        kind = tag_kind(tag)
-        if kind is not None and tag not in official:
-            counts[kind] = counts.get(kind, 0) + 1
-            if counts[kind] > KEEP_PER_KIND:
-                continue
-        kept.append(release)
-    return kept
+    old: set[str] = set()
+    for kind, _ in TAG_KINDS:
+        tags = {r.get("tag_name", "") for r in releases} - official
+        ordered = sorted((tag for tag in tags if tag_kind(tag) == kind), key=tag_order, reverse=True)
+        old.update(ordered[KEEP_PER_KIND:])
+    ordered_releases = sorted(releases, key=lambda r: r.get("published_at", ""), reverse=True)
+    return [release for release in ordered_releases if release.get("tag_name", "") not in old]
 
 
-def old_release_keys(keys: list[str], releases: list[dict], official: set[str]) -> list[str]:
-    """The keys under releases/ of the nightlies and UAT releases that neither stay nor are official."""
+def old_release_keys(
+    objects: list[tuple[str, datetime.datetime]], releases: list[dict], official: set[str], now: datetime.datetime
+) -> list[str]:
+    """The keys under releases/ of the nightlies and UAT releases that neither stay nor are official.
+
+    The files of a release uploaded within PRUNE_MIN_AGE are not among them: it may not be in releases.json yet.
+    """
     named = {release.get("tag_name") for release in releases} | official
-    old = []
-    for key in keys:
+    unnamed: dict[str, list[tuple[str, datetime.datetime]]] = {}
+    for key, modified in objects:
         parts = key.split("/", 2)
         if len(parts) != 3 or parts[0] != "releases":
             continue
         if tag_kind(parts[1]) is not None and parts[1] not in named:
-            old.append(key)
+            unnamed.setdefault(parts[1], []).append((key, modified))
+    old = []
+    for files in unnamed.values():
+        if now - max(modified for _, modified in files) >= PRUNE_MIN_AGE:
+            old += [key for key, _ in files]
     return old
 
 
-def read_releases(client: R2Client) -> list[dict]:
-    raw = client.get_object_optional("releases.json")
+def read_releases(client: R2Client) -> tuple[list[dict], dict[str, str]]:
+    """The releases of releases.json, and the condition under which it is still the one that was read."""
+    found = client.get_object_optional("releases.json")
+    if found is None:
+        return [], {"if-none-match": "*"}
+    raw, etag = found
     releases = json.loads(raw.decode("utf-8")) if raw else []
-    return releases if isinstance(releases, list) else []
+    return releases if isinstance(releases, list) else [], {"if-match": etag}
 
 
-def write_releases(client: R2Client, releases: list[dict]) -> None:
-    payload = json.dumps(releases, indent=2).encode("utf-8")
-    client.put_bytes("releases.json", payload, content_type="application/json", cache_control="max-age=60")
-    print(f"Updated {client.public_url}/releases.json ({len(releases)} releases)")
+def update_releases(client: R2Client, change: Callable[[list[dict]], list[dict]]) -> list[dict]:
+    """Write what change makes of releases.json's releases, and return it.
+
+    Another run can write the list between the read and the write.  The write is refused then, and change is
+    applied to the new list, so that no run loses the release of another.
+    """
+    for _ in range(UPDATE_TRIES):
+        before, condition = read_releases(client)
+        releases = change(before)
+        if releases == before:
+            return releases
+        payload = json.dumps(releases, indent=2).encode("utf-8")
+        try:
+            client.put_bytes(
+                "releases.json", payload, content_type="application/json", cache_control="max-age=60", condition=condition
+            )
+        except ChangedError:
+            print("releases.json was changed by another run; reading it again", flush=True)
+            time.sleep(random.uniform(0.2, 2.0))
+            continue
+        print(f"Updated {client.public_url}/releases.json ({len(releases)} releases)")
+        return releases
+    raise SystemExit("error: releases.json was changed by other runs each time; it was not written")
 
 
 def cmd_prune(args: argparse.Namespace) -> int:
@@ -285,20 +368,25 @@ def cmd_prune(args: argparse.Namespace) -> int:
         raise SystemExit("error: the GitHub list names no release; nothing is deleted")
     official = official_nightlies(github)
     client = build_client(args)
-    before = read_releases(client)
-    releases = newest_releases(before, official)
-    if not releases:
-        raise SystemExit("error: releases.json names no release; nothing is deleted")
-    old = old_release_keys(client.list_keys("releases/"), releases, official)
+
+    def without_old(before: list[dict]) -> list[dict]:
+        releases = newest_releases(before, official)
+        if not releases:
+            raise SystemExit("error: releases.json names no release; nothing is deleted")
+        return releases
+
+    # The list first, so that it never names a file that is gone.
+    if args.dry_run:
+        releases = without_old(read_releases(client)[0])
+    else:
+        releases = update_releases(client, without_old)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    old = old_release_keys(client.list_objects("releases/"), releases, official, now)
     print("Keeping: " + " ".join(release["tag_name"] for release in releases))
     if args.dry_run:
         for key in old:
             print(f"Would delete {key}")
         return 0
-
-    # The list first, so that it never names a file that is gone.
-    if releases != before:
-        write_releases(client, releases)
     for key in old:
         client.delete_object(key)
         print(f"Deleted {key}", flush=True)
@@ -333,7 +421,6 @@ def cmd_publish_release(args: argparse.Namespace) -> int:
             }
         )
 
-    releases = read_releases(client)
     entry = {
         "tag_name": args.tag,
         "name": args.name or args.tag,
@@ -342,10 +429,14 @@ def cmd_publish_release(args: argparse.Namespace) -> int:
         "prerelease": bool(args.prerelease),
         "assets": assets,
     }
-    releases = [r for r in releases if r.get("tag_name") != args.tag]
-    releases.append(entry)
-    releases.sort(key=lambda r: r.get("published_at", ""), reverse=True)
-    write_releases(client, releases)
+
+    def with_entry(before: list[dict]) -> list[dict]:
+        releases = [r for r in before if r.get("tag_name") != args.tag]
+        releases.append(entry)
+        releases.sort(key=lambda r: r.get("published_at", ""), reverse=True)
+        return releases
+
+    update_releases(client, with_entry)
     return 0
 
 
@@ -361,7 +452,14 @@ def main() -> int:
     p_rel = sub.add_parser("publish-release", help="Upload release assets and update releases.json")
     p_rel.add_argument("--tag", required=True)
     p_rel.add_argument("--name", default="")
-    p_rel.add_argument("--published-at", default=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    p_rel.add_argument(
+        "--commit-time",
+        dest="published_at",
+        type=commit_time,
+        required=True,
+        help="The time of the commit that was built (git log -1 --format=%%cI), written as published_at: "
+        "sysinst takes the release with the latest one as the newest",
+    )
     p_rel.add_argument("--prerelease", action="store_true")
     p_rel.add_argument("files", nargs="+")
     p_rel.set_defaults(func=cmd_publish_release)

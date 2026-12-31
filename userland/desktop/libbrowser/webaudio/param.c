@@ -492,7 +492,7 @@ webaudio_param_write(
 	if (error == 0) {
 		param->value = value;
 		param->read = param_clamp(param->info, value);
-		param->computed = webaudio_graph_position(param->node->graph);
+		param->computed = webaudio_graph_next(param->node->graph);
 	}
 
 	webaudio_graph_unlock(param->node->graph);
@@ -515,6 +515,7 @@ webaudio_param_read(
 	struct webaudio_param *param)
 {
 	uint64_t position;
+	uint64_t next;
 	double rate;
 	double time;
 	double scheduled;
@@ -522,9 +523,10 @@ webaudio_param_read(
 
 	webaudio_graph_lock(param->node->graph);
 
-	/* Before any quantum, and after a quantum that computed it, the value kept holds. */
+	/* Before any quantum, and after or in a quantum that computed it, the value kept holds. */
 	position = webaudio_graph_position(param->node->graph);
-	if (position == 0 || param->computed == position) {
+	next = webaudio_graph_next(param->node->graph);
+	if (position == 0 || param->computed == position || param->computed == next) {
 		value = param->read;
 	} else {
 		/* Nobody computed it: the schedule says, at the start of the last quantum. */
@@ -556,15 +558,15 @@ webaudio_param_set_rate(
 }
 
 /*
- * Finds a node's parameter by its place in the kind's list, or NULL.
+ * Finds a node's parameter by its place in the node's list, or NULL.
  */
 struct webaudio_param *
 webaudio_node_param(
 	struct webaudio_node *node,
 	uint32_t index)
 {
-	/* The kind has so many parameters. */
-	if (index >= node->kind->param_count)
+	/* The node has so many parameters. */
+	if (index >= node->param_count)
 		return NULL;
 
 	/* Gives the node's own. */
@@ -638,7 +640,7 @@ param_add_locked(
 	ramp = param_is_ramp(event->type);
 	if (ramp) {
 		rate = webaudio_graph_rate(param->node->graph);
-		position = webaudio_graph_position(param->node->graph);
+		position = webaudio_graph_next(param->node->graph);
 		now = (double)position / rate;
 		value = (float)param_value_at(param, now);
 		if (now > event->time)
@@ -1072,7 +1074,7 @@ param_value_at(
 	return value;
 }
 
-/* The current time of the graph, the start of the next quantum. */
+/* The current time of the graph, the start of the next quantum not yet being computed. */
 static double
 param_now(
 	const struct webaudio_param *param)
@@ -1081,7 +1083,7 @@ param_now(
 	double rate;
 
 	rate = webaudio_graph_rate(param->node->graph);
-	position = webaudio_graph_position(param->node->graph);
+	position = webaudio_graph_next(param->node->graph);
 
 	/* Reports the time. */
 	return (double)position / rate;

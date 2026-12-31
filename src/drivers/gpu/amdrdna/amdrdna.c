@@ -404,7 +404,7 @@ amdrdna_keep(
 		    amdrdna_stage_name(device->failed_stage),
 		    device->failed_error);
 	} else {
-		amdrdna_mark("kept %s; stages up to %s run now", device->chip, amdrdna_stage_name(target));
+		amdrdna_note("kept %s; stages up to %s run now", device->chip, amdrdna_stage_name(target));
 	}
 
 	/* Succeeded: the function is kept. */
@@ -565,7 +565,7 @@ amdrdna_run_stage(
 		break;
 	case AMDRDNA_STAGE_A5C:
 		/* The queue resets are armed by A5 and A9; the stage says so and passes. */
-		amdrdna_mark("A5c ok queue resets: graphics through the scheduler, compute with the waves killed; resets so far %u",
+		amdrdna_note("A5c ok queue resets: graphics through the scheduler, compute with the waves killed; resets so far %u",
 		    (unsigned)device->spaces.resets);
 		error = 0;
 		break;

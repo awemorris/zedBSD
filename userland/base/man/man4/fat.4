@@ -38,9 +38,24 @@ and the disk layer report for a volume (see
 is
 .BR vfat .
 .PP
-A short name is compared without regard to case.
-On a FAT32 volume, creating a name that differs from an existing one only in
-case fails with
+Names are compared without regard to case, as the format defines.
+A FAT32 volume keeps and shows the spelling a name was made with, and the same
+file is found in every other one; a FAT12 or FAT16 volume shows its names in
+lower case.
+Creating a name that differs from an existing one only in case fails with
+.BR EEXIST ,
+and a file renamed onto such a name replaces it and takes its spelling.
+A rename that changes only the case of the own name of a file or a directory
+gives it the new spelling on a FAT32 volume, and needs permission to write the
+directory it is in; on a FAT12 or FAT16 volume, which keeps no spelling, it
+succeeds and changes nothing.
+.PP
+Another system can have left two names on a FAT32 volume that differ only in
+case.
+Each is found by its own spelling.
+Any other spelling could mean either, and finds neither: using it fails with
+.BR ENOENT ,
+and creating it with
 .BR EEXIST .
 .PP
 FAT keeps no owner and no permission bits.

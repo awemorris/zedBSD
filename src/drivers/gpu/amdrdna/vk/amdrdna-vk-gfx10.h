@@ -476,9 +476,9 @@
 #define AMDRDNA_PM4_DRAW_FROM_MEMORY		0U
 
 /*
- * The colour target's fields: the layout's format in bits 6:2 (32 is 4,
- * 8, 8, 8, 8 is 10, 32, 32 is 11, 16, 16, 16, 16 is 12, 32, 32, 32, 32 is
- * 14), number type in 10:8 (unorm 0, snorm 1, uint 4, sint 5, sRGB 6,
+ * The colour target's fields: the layout's format in bits 6:2 (16 is 2,
+ * 32 is 4, 16, 16 is 5, 8, 8, 8, 8 is 10, 32, 32 is 11, 16, 16, 16, 16 is
+ * 12, 32, 32, 32, 32 is 14), number type in 10:8 (unorm 0, snorm 1, uint 4, sint 5, sRGB 6,
  * float 7), component swap in 12:11 (standard 0, alternate 1), blend clamp
  * 15, blend bypass 16, simple float 17 and round mode 18; the size's
  * height less one in 13:0 and width less one in 27:14; the surface's
@@ -489,13 +489,16 @@
  * (CB_COLOR0_INFO: FORMAT, NUMBER_TYPE, COMP_SWAP, BLEND_CLAMP,
  * BLEND_BYPASS, SIMPLE_FLOAT, ROUND_MODE; CB_COLOR0_ATTRIB2: MIP0_HEIGHT,
  * MIP0_WIDTH; CB_COLOR0_ATTRIB3: COLOR_SW_MODE, RESOURCE_TYPE,
- * RESOURCE_LEVEL; the enums ColorFormat: COLOR_32 4, COLOR_8_8_8_8 10,
- * COLOR_32_32 11, COLOR_16_16_16_16 12, COLOR_32_32_32_32 14,
+ * RESOURCE_LEVEL; the enums ColorFormat: COLOR_16 2, COLOR_32 4,
+ * COLOR_16_16 5, COLOR_8_8_8_8 10, COLOR_32_32 11, COLOR_16_16_16_16 12,
+ * COLOR_32_32_32_32 14,
  * SurfaceNumber: NUMBER_UNORM 0, NUMBER_SNORM 1, NUMBER_UINT 4,
  * NUMBER_SINT 5, NUMBER_SRGB 6, NUMBER_FLOAT 7, SurfaceSwap: SWAP_STD 0,
  * SWAP_ALT 1).
  */
+#define AMDRDNA_CX_TARGET_FORMAT_16		(2U << 2)
 #define AMDRDNA_CX_TARGET_FORMAT_32		(4U << 2)
+#define AMDRDNA_CX_TARGET_FORMAT_16_16		(5U << 2)
 #define AMDRDNA_CX_TARGET_FORMAT_8888		(10U << 2)
 #define AMDRDNA_CX_TARGET_FORMAT_32_32		(11U << 2)
 #define AMDRDNA_CX_TARGET_FORMAT_16_16_16_16	(12U << 2)

@@ -44,7 +44,10 @@ struct kern_text_observer {
 	struct wait_queue *queue;
 };
 
-/* Light grey on black, the default text attribute on every board. */
+/*
+ * The default text attribute on every board: light grey on black, or dark
+ * characters on white where a framebuffer console draws on white paper.
+ */
 #define KERN_TEXT_ATTRIB_NORMAL	0x07U
 
 /*
@@ -52,6 +55,8 @@ struct kern_text_observer {
  *
  * Null pixels with zero bytes queries geometry. Successful rendering writes
  * tightly packed BGRA8888 pixels with zero alpha; stride is reported in bytes.
+ * The image is the console's whole screen, margins included, at the size its
+ * characters are drawn at once.
  * The destination remains caller-owned and no framebuffer MMIO is read.
  */
 struct kern_text_snapshot {
@@ -60,6 +65,8 @@ struct kern_text_snapshot {
 	unsigned width;
 	unsigned height;
 	unsigned stride;
+	/* The pixel row just below the last row of text; 0 when the board does not say (the whole height). */
+	unsigned text_bottom;
 };
 
 /*
@@ -189,8 +196,9 @@ struct kern_text_ops {
 	 * surface surface (the screen a display driver reports as the one it
 	 * scans out now).  It acts only when the face the console drew on
 	 * before it left (kern_text_surface_same()) is that surface: it maps
-	 * the surface again, makes all of it black, draws the cells and the
-	 * cursor it kept (a quiet console only the black), and draws on it
+	 * the surface again, paints all of it (the paper's colour, or black
+	 * for a quiet console), draws the cells and the cursor it kept (a
+	 * quiet console draws none), and draws on it
 	 * from then on.  A console that has not left changes nothing and
 	 * returns 0.
 	 *

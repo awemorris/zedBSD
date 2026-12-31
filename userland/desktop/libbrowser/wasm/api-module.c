@@ -38,7 +38,7 @@ struct wasm_module_body {
 };
 
 /* The names a script is told the kinds of what a module imports and exports by, by enum wasm_kind. */
-static const char *const module_kind_names[] = { "function", "table", "memory", "global" };
+static const char *const module_kind_names[] = { "function", "table", "memory", "global", "tag" };
 
 static void module_finalize(struct vm_heap *heap, struct vm_native *native);
 static size_t module_external(const struct vm_native *native);
@@ -48,7 +48,6 @@ static int module_exports(struct vm_realm *realm, vm_value this_value, const vm_
 static int module_imports(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int module_custom_sections(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int api_read(struct vm_realm *realm, const char *who, vm_value source, struct wasm_module **module, struct wasm_error *error);
-static int api_compile_error(struct vm_realm *realm, const char *who, const struct wasm_error *error);
 static int api_argument_module(struct vm_realm *realm, const char *who, const vm_value *args, unsigned count, struct wasm_shared_module **shared);
 static int api_describe(struct vm_realm *realm, const struct wasm_module *module, int imports, vm_value *result);
 static int api_describe_one(struct vm_realm *realm, const struct wasm_module *module, const vm_value *item, const struct wasm_span *from, const struct wasm_span *name, enum wasm_kind kind);
@@ -174,7 +173,7 @@ wasm_api_compile(
 	/* Reads and checks it; a module that does not compile is a CompileError. */
 	status = api_read(realm, who, source, &module, &error);
 	if (status == EINVAL) {
-		status = api_compile_error(realm, who, &error);
+		status = wasm_api_compile_error(realm, who, &error);
 		return status;
 	}
 	if (status != 0)
@@ -189,6 +188,34 @@ wasm_api_compile(
 
 	/* Succeeded: the caller holds the use. */
 	return 0;
+}
+
+/*
+ * Throws the CompileError of what is wrong with a module's bytes, with the
+ * offset when it has one.  who heads the message.  Returns VM_THROWN or an
+ * errno value.
+ */
+int
+wasm_api_compile_error(
+	struct vm_realm *realm,
+	const char *who,
+	const struct wasm_error *error)
+{
+	char text[API_TEXT_ROOM];
+	int status;
+
+	/* An error at no place of the bytes is told as it is. */
+	if (error->offset == API_NO_OFFSET) {
+		status = wasm_api_throw(realm, VM_ERROR_WASM_COMPILE, who, error->text);
+		return status;
+	}
+
+	/* The others end with where it is. */
+	snprintf(text, sizeof(text), "%s @+%u", error->text, (unsigned)error->offset);
+	status = wasm_api_throw(realm, VM_ERROR_WASM_COMPILE, who, text);
+
+	/* Reports the throw. */
+	return status;
 }
 
 /*
@@ -262,6 +289,42 @@ wasm_api_module_of(
 
 	/* Reports the module the body holds. */
 	return body->shared;
+}
+
+/*
+ * Makes a Module object of the realm's own class, which shares the module of
+ * another.
+ *
+ * Returns 0 with the object, or an errno value.  The object takes a use of its
+ * own; the caller's stays the caller's.
+ */
+int
+wasm_api_module_copy(
+	struct vm_realm *realm,
+	struct wasm_shared_module *shared,
+	vm_value *result)
+{
+	struct vm_object *prototype;
+	int status;
+
+	/* A realm that has not read its WebAssembly object makes the prototype now. */
+	status = wasm_api_intrinsic(realm, VM_INTRINSIC_WASM_MODULE_PROTOTYPE);
+	if (status != 0)
+		return status;
+
+	/* A script may have taken Module away before its prototype was made. */
+	prototype = realm->intrinsics[VM_INTRINSIC_WASM_MODULE_PROTOTYPE];
+	if (prototype == NULL)
+		return EINVAL;
+
+	/* The object takes a use, which is given back when it cannot be made. */
+	wasm_shared_module_keep(shared);
+	status = wasm_api_module_new(realm, shared, prototype, result);
+	if (status != 0)
+		wasm_shared_module_release(shared);
+
+	/* Succeeded, or the error of the making. */
+	return status;
 }
 
 /* Frees what a dead Module body owns: its bytes are no longer counted and its use is given back. */
@@ -576,30 +639,6 @@ api_read(
 	/* Succeeded: the caller has the module. */
 	*module = made;
 	return 0;
-}
-
-/* Throws the CompileError of what is wrong with a module's bytes, with the offset when it has one. */
-static int
-api_compile_error(
-	struct vm_realm *realm,
-	const char *who,
-	const struct wasm_error *error)
-{
-	char text[API_TEXT_ROOM];
-	int status;
-
-	/* An error at no place of the bytes is told as it is. */
-	if (error->offset == API_NO_OFFSET) {
-		status = wasm_api_throw(realm, VM_ERROR_WASM_COMPILE, who, error->text);
-		return status;
-	}
-
-	/* The others end with where it is. */
-	snprintf(text, sizeof(text), "%s @+%u", error->text, (unsigned)error->offset);
-	status = wasm_api_throw(realm, VM_ERROR_WASM_COMPILE, who, text);
-
-	/* Reports the throw. */
-	return status;
 }
 
 /* Takes the module of a static function's first argument, which a TypeError refuses when it is no Module. */

@@ -56,6 +56,12 @@ enum webgl_extension {
 	WEBGL_EXT_INSTANCED,
 	WEBGL_EXT_DERIVATIVES,
 	WEBGL_EXT_MINMAX,
+	WEBGL_EXT_ANISOTROPIC,
+	WEBGL_EXT_RENDERER_INFO,
+	WEBGL_EXT_FLOAT,
+	WEBGL_EXT_FLOAT_LINEAR,
+	WEBGL_EXT_HALF_FLOAT,
+	WEBGL_EXT_HALF_FLOAT_LINEAR,
 	WEBGL_EXTENSIONS
 };
 
@@ -175,6 +181,10 @@ void webgl_extension_expired(struct webgl_context *context, const char *function
 #define WEBGL_UNPACK_PREMULTIPLY_ALPHA		0x9241U
 #define WEBGL_UNPACK_COLORSPACE_CONVERSION	0x9243U
 #define WEBGL_BROWSER_DEFAULT			0x9244U
+
+/* The names of WEBGL_debug_renderer_info's strings. */
+#define WEBGL_UNMASKED_VENDOR		0x9245U
+#define WEBGL_UNMASKED_RENDERER		0x9246U
 
 /* What kinds of object a page makes. */
 enum webgl_kind {
@@ -440,6 +450,10 @@ void webgl_active_texture(struct webgl_context *context, GLenum unit);
 void webgl_bind_texture(struct webgl_context *context, GLenum target, struct webgl_object *texture);
 void webgl_tex_parameter(struct webgl_context *context, const char *function, GLenum target, GLenum parameter, GLint value);
 void webgl_get_tex_parameter(struct webgl_context *context, GLenum target, GLenum parameter, struct webgl_value *value);
+
+/* The one float parameter of a texture, the anisotropy; every other name goes through the integer calls above. */
+void webgl_tex_parameter_anisotropy(struct webgl_context *context, GLenum target, GLfloat value);
+int webgl_get_tex_parameter_anisotropy(struct webgl_context *context, GLenum target, GLfloat *value);
 void webgl_tex_image_2d(struct webgl_context *context, GLenum target, GLint level, GLint internal_format, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const struct webgl_bytes *bytes);
 void webgl_tex_sub_image_2d(struct webgl_context *context, GLenum target, GLint level, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, const struct webgl_bytes *bytes);
 void webgl_generate_mipmap(struct webgl_context *context, GLenum target);

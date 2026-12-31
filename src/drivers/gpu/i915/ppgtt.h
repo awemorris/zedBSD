@@ -21,7 +21,8 @@
  *       The private address space of one GPU session.  Its tables are
  *       single pages from the page manager written through the direct map,
  *       and the LLC keeps the table walks coherent with those stores.
- *       Ranges come from a bump allocator and are never reused.
+ *       Ranges come from a bump allocator; one given back is handed out
+ *       again for an object of its size.
  *
  * Facts both are built on:
  *   - four levels for 48 bits, so the top level is 3 and the top table
@@ -144,11 +145,22 @@ struct i915_ppgtt_page {
 };
 
 /*
+ * One range of a session PPGTT given back, whose tables stand for the next
+ * object of its size.  The space owns it, in no order.
+ */
+struct i915_ppgtt_range {
+	uint64_t va;
+	uint64_t bytes;
+	struct i915_ppgtt_range *next;
+};
+
+/*
  * One session's private 48-bit address space.
  *
  * The scratch chain (page, table, directory, directory pointer) backs every
- * range no object occupies.  Ranges are handed out by a bump allocator and
- * never reused within the lifetime of the space.
+ * range no object occupies.  A range is one of its size given back, else it
+ * comes from above every range handed out so far; so the tables, which stay
+ * until the space goes, are not one more for each object ever mapped.
  */
 struct i915_ppgtt {
 	/* The top table and the scratch chain with each level's scratch entry. */
@@ -160,7 +172,8 @@ struct i915_ppgtt {
 	struct i915_ppgtt_page *pages;
 	unsigned page_count;
 
-	/* The next range the bump allocator hands out. */
+	/* The ranges given back, and where the space was never handed out from. */
+	struct i915_ppgtt_range *free_ranges;
 	uint64_t next_va;
 
 	/* Nonzero between a successful create and destroy. */
@@ -200,6 +213,7 @@ int drv_i915_gt_ppgtt_insert_scratch(struct i915_gt_ppgtt *pp, uint64_t offset);
 int drv_i915_ppgtt_create(struct i915_ppgtt *vm);
 void drv_i915_ppgtt_destroy(struct i915_ppgtt *vm);
 int drv_i915_ppgtt_va_alloc(struct i915_ppgtt *vm, uint64_t bytes, uint64_t *va);
+void drv_i915_ppgtt_va_free(struct i915_ppgtt *vm, uint64_t va, uint64_t bytes);
 int drv_i915_ppgtt_insert(struct i915_ppgtt *vm, uint64_t va, uint64_t physical, unsigned pages);
 int drv_i915_ppgtt_insert_uncached(struct i915_ppgtt *vm, uint64_t va, uint64_t physical, unsigned pages);
 int drv_i915_ppgtt_clear(struct i915_ppgtt *vm, uint64_t va, unsigned pages);

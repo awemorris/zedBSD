@@ -90,6 +90,12 @@ enum task_target {
  */
 #define TASK_SYNC_BYTES		(16U * 1024U * 1024U)
 
+/*
+ * How long the last sync of a copy takes to be taken as slow, in the
+ * milliseconds of fm_ops_clock.
+ */
+#define TASK_SYNC_SLOW_MS	30000U
+
 /* The largest list of extended attribute names, and the largest value, a copy carries. */
 #define TASK_XATTR_NAMES	4096U
 #define TASK_XATTR_VALUE	65536U
@@ -133,6 +139,7 @@ static int task_aside_step(const struct fm_task *task, const struct fm_step *ste
 static void task_drop_record(const struct fm_task *task, const struct fm_step *step);
 static int task_copy_follows(const struct fm_task *task, const struct fm_step *step);
 static int task_copy_chunk(struct fm_task *task, struct fm_step *step, uint64_t deadline);
+static int task_copy_settle(struct fm_task *task, struct fm_step *step, const char *kept);
 static void task_copy_xattrs(int in, int out);
 static void task_copy_close(struct fm_task *task, int keep);
 static void task_fail(struct fm_task *task, size_t owner, int error, const char *path);
@@ -3385,6 +3392,10 @@ task_copy_chunk(
 	if (step->moved != 0)
 		kept = step->source;
 
+	/* A copy written whole, waiting only for its sync, goes on there. */
+	if (task->copy_settling != 0)
+		return task_copy_settle(task, step, kept);
+
 	/* A buffer for the chunks. */
 	buffer = malloc(FM_TASK_CHUNK);
 	if (buffer == NULL) {
@@ -3466,13 +3477,43 @@ task_copy_chunk(
 		return 0;
 	}
 
+	/* The copy is written: what is left is to put it on the disk and close it. */
+	return task_copy_settle(task, step, kept);
+}
+
+/*
+ * Syncs a copy written whole and closes it (0, the step done or failed), or
+ * gives the slice back to sync it again (1).
+ */
+static int
+task_copy_settle(
+	struct fm_task *task,
+	struct fm_step *step,
+	const char *kept)
+{
+	uint64_t before;
+	uint64_t after;
+	int status;
+
 	/* A move's copy is on the disk before its source can go, a replacement's before the old item can. */
 	if (step->moved != 0 || step->staged != 0) {
+		before = fm_ops_clock();
 		status = fsync(task->copy_out);
 		if (status != 0) {
 			task_fail(task, step->owner, errno, kept);
 			task_copy_close(task, 0);
 			return 0;
+		}
+
+		/*
+		 * A file system that sends to a server may answer 0 while bytes
+		 * are still on their way; an answer that came soon says that they
+		 * arrived.
+		 */
+		after = fm_ops_clock();
+		if (after - before >= TASK_SYNC_SLOW_MS) {
+			task->copy_settling = 1;
+			return 1;
 		}
 	}
 
@@ -3547,6 +3588,7 @@ task_copy_close(
 	int error;
 
 	task->cloud_fetching = 0;
+	task->copy_settling = 0;
 
 	/* No copy is open. */
 	if (task->copy_in < 0)

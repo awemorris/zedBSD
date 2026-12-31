@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: W; src: url(web.ttf); }
+@font-face { font-family: J; src: url(kana.ttf); }
+body { margin: 0; background: #fff; }
+#h { position: absolute; left: 20px; top: 20px; width: 120px; height: 120px; font: 16px/24px W; color: #00f; caret-color: #f00; outline: 0; text-rendering: geometricPrecision; }
+</style>
+<div id="h" contenteditable></div>
+<script>
+// F2 shows the next case: its writing mode, content, and the caret's node (T the first text, L the last, D the first
+// element, B the text in the last element, H the host) and offset.  The console says its name, or "end".
+var h = document.getElementById('h'), cases = [], at = 0;
+['vertical-rl', 'vertical-lr', 'sideways-lr', 'sideways-rl', 'horizontal-tb'].forEach(function (mode) {
+  [['abcd', 'T', 0], ['abcd', 'T', 2], ['abcd', 'T', 4], ['ab<br>cd', 'L', 0], ['ab<br>cd', 'L', 2], ['ab<br><br>', 'H', 2], ['', 'H', 0],
+   ['<div><br></div>', 'D', 0], ['a<b style="font-size:32px">bc</b>', 'B', 1], ['abcdefghijklmnopq', 'T', 14]].forEach(function (one) { cases.push([mode].concat(one)); });
+});
+cases.push(['vertical-rl', '<b style="font:16px J">日本語</b>', 'D', 0]);
+cases.push(['vertical-rl', '<b style="font:16px J">日本語</b>', 'B', 2]);
+cases.push(['vertical-rl', '<img style="width:30px;height:20px">', 'H', 0]);
+cases.push(['vertical-lr', '<img style="width:30px;height:20px">', 'H', 0]);
+function next() {
+  var one = cases[at++], node;
+  if (!one) return 'end';
+  h.style.writingMode = one[0];
+  h.innerHTML = one[1];
+  h.focus();
+  node = { T: h.firstChild, L: h.lastChild, D: h.firstChild, B: h.lastChild && h.lastChild.firstChild, H: h }[one[2]];
+  getSelection().collapse(node, one[3]);
+  return one.join(' ');
+}
+addEventListener('keydown', function (e) { if (e.key === 'F2') { e.preventDefault(); console.log(next()); } });
+</script>

@@ -235,7 +235,9 @@ buffer_stream(
 		if (chunk->frame != state->frame && chunk->frame > state->done)
 			continue;
 		start = (chunk->used + alignment - 1U) / alignment * alignment;
-		if (start + size <= chunk->size)
+
+		/* The room left is taken away, so that no sum can wrap. */
+		if (start <= chunk->size && size <= chunk->size - start)
 			break;
 	}
 
@@ -315,7 +317,8 @@ gles_throw_away(
 
 /*
  * Puts a set of Vulkan objects aside until the frame being recorded is
- * done (without memory for the entry, the device waits and they go now).
+ * done.  Without memory for the entry they are never freed: the frame being
+ * recorded may use them, and no wait covers what is not submitted yet.
  */
 void
 gles_garbage_keep(
@@ -328,16 +331,14 @@ gles_garbage_keep(
 	if (objects->buffer == VK_NULL_HANDLE && objects->image == VK_NULL_HANDLE && objects->view == VK_NULL_HANDLE &&
 	    objects->memory == VK_NULL_HANDLE && objects->pipeline == VK_NULL_HANDLE && objects->layout == VK_NULL_HANDLE &&
 	    objects->set_layout == VK_NULL_HANDLE && objects->modules[0] == VK_NULL_HANDLE && objects->modules[1] == VK_NULL_HANDLE &&
-	    objects->modules[2] == VK_NULL_HANDLE && objects->pass == VK_NULL_HANDLE && objects->framebuffer == VK_NULL_HANDLE)
+	    objects->modules[2] == VK_NULL_HANDLE && objects->pass == VK_NULL_HANDLE && objects->framebuffer == VK_NULL_HANDLE &&
+	    objects->sampler == VK_NULL_HANDLE)
 		return;
 
-	/* The entry. */
+	/* The entry; without it the objects are left as they are. */
 	garbage = malloc(sizeof(*garbage));
-	if (garbage == NULL) {
-		(void)vkDeviceWaitIdle(state->device);
-		gles_garbage_destroy(state, objects);
+	if (garbage == NULL)
 		return;
-	}
 
 	/* Succeeded: waiting for the frame being recorded (and those before it) to be done. */
 	*garbage = *objects;
@@ -363,6 +364,12 @@ gles_garbage_destroy(
 	kept = buffer_spare_keep(state, objects);
 	if (kept)
 		return;
+
+	/* A sampler the cache gave up no longer counts against the context's samplers. */
+	if (objects->sampler != VK_NULL_HANDLE) {
+		vkDestroySampler(device, objects->sampler, NULL);
+		state->sampler_waiting--;
+	}
 
 	/* Views before images, objects before their memory. */
 	if (objects->buffer_view != VK_NULL_HANDLE)
@@ -1022,6 +1029,7 @@ timed_buffer_data(
 	}
 
 	/* Succeeded: they replace the old ones (what the device wrote too), and the device copy is stale. */
+	gles_buffer_ranges_forget(buffer);
 	if (!buffer->on_device)
 		free(buffer->data);
 	buffer->on_device = 0;
@@ -1233,6 +1241,9 @@ timed_map_buffer_range(
 	if (status != 0)
 		return NULL;
 
+	/* Those bytes may differ from what a draw read before. */
+	gles_buffer_ranges_forget(buffer);
+
 	/* A mapping to write bytes in a device copy this frame reads moves them to the CPU first (ws101-p017). */
 	if ((access & GL_MAP_WRITE_BIT) != 0U) {
 		status = gles_buffer_writable(gles_state(context), buffer);
@@ -1443,6 +1454,9 @@ glCopyBufferSubData(
 		status = gles_buffer_fetch(context, destination);
 	if (status != 0)
 		return;
+
+	/* The source's bytes may differ from what a draw read before (the destination's are forgotten as it is made writable). */
+	gles_buffer_ranges_forget(source);
 
 	/* A destination in a device copy this frame reads moves to the CPU first (ws101-p017). */
 	status = gles_buffer_writable(gles_state(context), destination);
@@ -2216,6 +2230,9 @@ gles_buffer_writable(
 {
 	unsigned char *bytes;
 
+	/* The caller writes the bytes: no range of indices read before holds. */
+	gles_buffer_ranges_forget(buffer);
+
 	/* Bytes on the CPU, or a copy no frame still to finish reads, are written in place. */
 	if (!buffer->on_device || state == NULL || buffer->used <= state->done)
 		return 0;
@@ -2229,6 +2246,19 @@ gles_buffer_writable(
 	buffer->data = bytes;
 	buffer->on_device = 0;
 	return 0;
+}
+
+/*
+ * Forgets the largest indices kept of a buffer's ranges: its bytes change,
+ * or are read back from the device.
+ */
+void
+gles_buffer_ranges_forget(
+	struct gles_buffer *buffer)
+{
+	/* No range is kept. */
+	buffer->range_count = 0U;
+	buffer->range_next = 0U;
 }
 
 /*
@@ -2405,6 +2435,7 @@ buffer_data_on_device(
 	}
 
 	/* The old bytes and copy go (a frame that read the copy keeps it). */
+	gles_buffer_ranges_forget(buffer);
 	if (!buffer->on_device)
 		free(buffer->data);
 	buffer_throw_copy_away(state, buffer);

@@ -110,8 +110,10 @@ struct whole_known {
  * What the drivers do not take: no texture in a compute shader and no storage
  * image (nvrtx), no SampleMask input or output (VideoCore), no SampleId input
  * and no Sample interpolation (all but Mali), no barrier in a loop some
- * invocations may not enter (nvrtx), and what PowerVR's compiler refuses
- * (composites of more than 16 scalars, storage images, gather, sample mask).
+ * invocations may not enter (nvrtx), no array of more than 256 scalars in the
+ * invocation's own memory, which the validation's cases at the language's byte
+ * limit have, and what PowerVR's compiler refuses (composites of more than 16
+ * scalars, storage images, gather, sample mask).
  */
 static const struct whole_known whole_known_refusals[] = {
 	{ "PowerVR", EMIT_POWERVR_REFUSED },
@@ -128,7 +130,12 @@ static const struct whole_known whole_known_refusals[] = {
 	{ "amdrdna", "variable in a storage class that is not lowered" },
 	{ "amdrdna", "decoration that is not interpreted" },
 	{ "GHCI", "variable in a storage class that is not lowered" },
-	{ "GHCI", "decoration that is not interpreted" }
+	{ "GHCI", "decoration that is not interpreted" },
+	{ "VideoCore", "null constant of a type not made of scalars" },
+	{ "i915", "null constant of a type not made of scalars" },
+	{ "nvrtx", "null constant of a type not made of scalars" },
+	{ "amdrdna", "null constant of a type not made of scalars" },
+	{ "GHCI", "null constant of a type not made of scalars" }
 };
 
 /* The turns of one run's counted loops, the constant counting code starts from. */

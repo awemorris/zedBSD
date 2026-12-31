@@ -45,6 +45,7 @@
 #include "base/thread.h"
 #include "bind/internal.h"
 #include "bind/webgl.h"
+#include "bind/webgpu.h"
 #include "canvas/canvas-log.h"
 #include "gpu/share.h"
 #include "net/net.h"
@@ -460,6 +461,8 @@ struct browser_view {
 	uint8_t history_marks[VIEW_HISTORY_MAX];
 	size_t history_count;
 	size_t history_index;
+	/* The view begins with about:blank for a page that reaches it, whose place the next document takes (until one did). */
+	int blank_begin;
 	/* How many times the view came to a new entry of its history (browser_view_visit). */
 	uint64_t visits;
 	layout_unit scroll_y;
@@ -527,6 +530,8 @@ struct browser_view {
 	uint64_t pending_starter;
 	/* navigation_scripted of the navigation started last, which marks the step it leaves once its page arrives. */
 	int leaving_scripted;
+	/* navigation_program of the navigation started last: a push or a replace of the program's own makes no view transition. */
+	int leaving_program;
 	/* Whether it is one that asks the server again rather than taking the kept response (a reload, or a refresh of the location itself). */
 	int navigation_revalidate;
 	/* Whether the navigation being started loads the page shown again (the new page takes its scroll), and the load in flight's. */
@@ -888,6 +893,7 @@ static void view_script_navigation_of(struct browser_view *view, struct page *pa
 static void view_parse_navigation(struct browser_view *view);
 static void view_end_loader(struct browser_view *view);
 static void view_script_open(struct browser_view *view);
+static void view_blank_step(const struct browser_view *view, int *step, size_t *history_index);
 static void view_script_fullscreen(struct browser_view *view);
 static void view_fullscreen_left(struct browser_view *view);
 static int view_start_request(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator, const char *method, const char *content_type, const unsigned char *body, size_t body_length);
@@ -971,9 +977,11 @@ static void view_shown_timers(struct browser_view *view);
 static int view_shown_timeout(const struct browser_view *view);
 static void view_opener_origin(const char *location, struct page_opener *opener);
 static void view_opener_note(struct browser_view *view, const char *headers, size_t length, const char *url, int redirects, int hops, int origin_changes);
-static void view_opener_publish(struct browser_view *view, struct page *page);
+static int view_opener_url(const char *location, struct wb_buffer *out);
+static void view_opener_publish(struct browser_view *view, struct page *page, const char *location);
 static void view_opener_shown(struct browser_view *view);
-static void view_page_swap(struct browser_view *view, struct page *next, int type);
+static void view_opener_place(struct browser_view *view);
+static struct page_transition_carried *view_page_swap(struct browser_view *view, struct page *next, int type);
 static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length, struct wb_buffer *pdf);
 static int view_update(struct browser_view *view);
 static int view_update_page(struct browser_view *view);
@@ -1265,6 +1273,9 @@ browser_view_create(
 	if (made->fetch == BROWSER_FETCH_AT_ONCE) {
 		instance->view_count++;
 		*view = made;
+
+		/* A view of the caller's thread has no place in the window registry, so the number is given back. */
+		browser_open_drop(instance, options->window_number);
 		return 0;
 	}
 
@@ -1281,7 +1292,33 @@ browser_view_create(
 	/* Succeeded: the view has no page yet, and its instance cannot be destroyed while it lives. */
 	instance->view_count++;
 	*view = made;
+
+	/* A view of the caller's thread has no place in the window registry, so the number is given back. */
+	browser_open_drop(instance, options->window_number);
 	return 0;
+}
+
+/* Gives back the number of a request for a new window no view was made with (opener_drop ignores one not reserved any more). */
+void
+browser_open_drop(
+	struct browser_instance *instance,
+	uint64_t window_number)
+{
+	int error;
+
+	/* No number: nothing to give back, and no instance is made for it. */
+	if (window_number == 0U)
+		return;
+
+	/* The instance of the view that asked, or the process's default one. */
+	if (instance == NULL) {
+		error = wb_instance_default(&instance);
+		if (error != 0)
+			return;
+	}
+
+	/* The reserved row goes; one a view took stays. */
+	opener_drop(instance->openers, window_number);
 }
 
 /*
@@ -2467,6 +2504,11 @@ browser_view_timeout(
 			timeout = media;
 	}
 
+	/* A view transition carried to the page not revealed in time. */
+	media = page_transition_timeout(view->page);
+	if (media >= 0 && (timeout < 0 || media < timeout))
+		timeout = media;
+
 	/* The rooms kept for the next scenes, once nothing moves. */
 	media = paint_scene_spare_timeout(view->scene);
 	if (media >= 0 && (timeout < 0 || media < timeout))
@@ -2671,6 +2713,10 @@ view_process_round(
 	/* The page's clock first: the loader's callbacks read it. */
 	view_page_time_sync(view);
 
+	/* A view transition carried to the page not revealed in time: the page shows as it is. */
+	if (view->page != NULL && page_transition_expire(view->page))
+		view_redraw(view);
+
 	/* The loader's news: the callbacks of the requests that ended, for a while (the rest at the next call). */
 	view->dispatch_left = 0;
 	if (view->loader != NULL) {
@@ -2756,6 +2802,8 @@ view_process_round(
 	page_media_process(view->page);
 	bind_web_audio_process(view->page);
 	bind_webgl_process(view->page->heap);
+	bind_wasm_process(view->page);
+	bind_webgpu_process(view->page->heap);
 	view_front_unit_end(phase);
 
 	/* A navigation the scripts asked for (a location, a form's submit, a link they clicked) goes like a followed link, from the URL they gave the page; a new window or a full screen they asked for goes to the program. */
@@ -7937,6 +7985,14 @@ view_picture_held(
 	return 1;
 }
 
+/* Whether the page shown holds the view transition of the document shown before it, not revealed yet. */
+int
+view_picture_carried(
+	const struct browser_view *view)
+{
+	return view->page != NULL && view->page->transition_arrived;
+}
+
 /* Tells the page shown that a frame was presented (on the script thread): its animation frames are due now. */
 void
 view_frame_opportunity(
@@ -8048,11 +8104,13 @@ view_settle_state(
 	uint64_t by_ns;
 	int frames_busy;
 	int fetching;
+	int compiling;
 	int busy;
 	int images;
 	int navigation;
 	int waiting;
 	int found;
+	int webgpu_waiting;
 
 	/* Not yet, until news. */
 	*done = 0;
@@ -8075,6 +8133,16 @@ view_settle_state(
 	if (view->loader != NULL)
 		requests = page_net_pending(view->loader);
 	if (requests != 0 || page_fonts_decoding(view->page) || page_images_decoding(view->page) || page_scripts_preparing(view->page))
+		busy = 1;
+
+	/* A module compiling for a script is work under way too. */
+	compiling = bind_wasm_busy(view->page);
+	if (compiling)
+		busy = 1;
+
+	/* A promise of WebGPU waits for the GPU's answer. */
+	webgpu_waiting = bind_webgpu_busy(view->page);
+	if (webgpu_waiting)
 		busy = 1;
 
 	/* Past the bound, work under way did not end. */
@@ -8535,6 +8603,131 @@ view_opener_settle(
 }
 
 /*
+ * Gives the window registry to a window that may use it: the top-level window
+ * of the page the view shows, or of the published page that runs its first
+ * scripts (being parsed or finishing its style sheets).  A frame's window, a
+ * window gone and a view outside the registry are given none.
+ */
+struct view_openers *
+view_openers_for(
+	struct browser_view *view,
+	const struct bind_window *window)
+{
+	struct page *published;
+
+	/* Only the views of their own threads are in the registry, and only a live top-level window speaks for its view. */
+	if (view == NULL || view->front == NULL)
+		return NULL;
+	if (window->detached || window->document == NULL || window->frame != NULL)
+		return NULL;
+
+	/* The window of the page shown. */
+	if (view->page != NULL && view->page->window == window)
+		return view->instance->openers;
+
+	/* Else that of the published page whose first scripts run (the pointer is compared before the page is read). */
+	published = view->opener_page;
+	if (published == NULL)
+		return NULL;
+	if (published != view->parsing && published != view->finishing)
+		return NULL;
+	if (published->window != window)
+		return NULL;
+
+	/* Succeeded: the published page's window. */
+	return view->instance->openers;
+}
+
+/*
+ * Delivers what the windows of other views queued for the view's window, each
+ * as a task of the page shown, for at most 8 ms or 64 of them a round; the
+ * rest is for the next round, which the view asks for itself.  Nothing is taken
+ * while no page with a window is shown, or while the registry holds delivery
+ * for a page to come.  A window asked to close is told to the program once
+ * what was queued before the asking has been taken.
+ */
+void
+view_opener_deliver(
+	struct browser_view *view)
+{
+	struct view_frames *frames;
+	struct opener_parcel parcel;
+	int64_t limit;
+	int64_t now;
+	unsigned count;
+	int taken;
+	int full;
+	int asked;
+
+	/* Only own-thread views join the registry. */
+	if (view->front == NULL)
+		return;
+	frames = view_front_frames(view->front);
+
+	/* One at a time, the page looked up again for each, as the one before may have changed it. */
+	full = 0;
+	limit = wb_stats_now_us() + 8000;
+	for (count = 0; count < 64U && !full; count++) {
+		if (view->page == NULL || view->page->window == NULL)
+			break;
+
+		/* The next one, if any can be taken now. */
+		taken = opener_take(view->instance->openers, frames, &parcel);
+		if (!taken)
+			break;
+
+		/* Run, and let go. */
+		view_remotes_opener(view->page, &parcel);
+		if (parcel.release != NULL)
+			parcel.release(parcel.payload);
+
+		/* The round's time or number is used up. */
+		now = wb_stats_now_us();
+		if (now >= limit || count + 1U >= 64U)
+			full = 1;
+	}
+
+	/* What is left does not ring again: the view wakes itself for it. */
+	if (full) {
+		view_frames_ring(frames, NULL);
+		return;
+	}
+
+	/* A window asked to close, once nothing queued before the asking is left to take. */
+	asked = opener_close_asked(view->instance->openers, frames);
+	if (asked)
+		view_ask_close(view);
+}
+
+/*
+ * Notes that the view was made for a page that reaches it by its number: it
+ * begins with about:blank, which gives its place to the next document.
+ */
+void
+view_opened(
+	struct browser_view *view)
+{
+	view->blank_begin = 1;
+}
+
+/*
+ * Asks the program to close the view's window (the close_window callback),
+ * on the thread that runs the view's scripts.  The program closes it later,
+ * not inside the callback; one without the callback closes no window.
+ */
+void
+view_ask_close(
+	struct browser_view *view)
+{
+	/* A program that closes no window. */
+	if (view->callbacks.close_window == NULL)
+		return;
+
+	/* The program's part. */
+	view->callbacks.close_window(view->callbacks.context, view);
+}
+
+/*
  * Takes the requests kept alive a thread that is over left behind (a
  * worker's, a frame's) onto the view's loader's own client, whose dispatch
  * sends their next hops from now on.
@@ -8871,11 +9064,15 @@ view_navigate(
 	int remote;
 	int error;
 
+	/* The document after the blank page a view begins with takes its place. */
+	view_blank_step(view, &step, &history_index);
+
 	/* A navigation begins: its marks start over. */
 	view_stats_navigation(&view->stats);
 
 	/* Whether a script sends the page away, for the step the page is left at (the last navigation started says it). */
 	view->leaving_scripted = view->navigation_scripted;
+	view->leaving_program = view->navigation_program;
 
 	/* What posts is always a request of its own: never read at once, nor asked for with a GET in its place. */
 	if (post != NULL) {
@@ -9214,7 +9411,7 @@ view_open_page(
 		loaded->opener.hop_policy = 1;
 	}
 
-	view_opener_publish(view, loaded);
+	view_opener_publish(view, loaded, path);
 	view->blob_downloaded = 0;
 	if (strncmp(path, "blob:", 5U) == 0 && ((view->page != NULL && view->page->window != NULL) || view->opened_blob != NULL))
 		error = view_load_blob(view, loaded, path, step);
@@ -9748,6 +9945,9 @@ view_page_adopt(
 
 	/* A drag of the page shown before is not dropped into this one. */
 	view_drag_forget(view);
+
+	/* From now on what the person does is this page's. */
+	bind_window_activation_hear(page->window, 1);
 }
 
 /* Tells a page (NULL: none) whether the view is seen; a failure of its listeners is reported, as a script's. */
@@ -9773,9 +9973,12 @@ view_page_visible(
 /*
  * Fires pageswap at the page shown before it is left for next, of session
  * history type VIEW_SWAP_*; in a view of its own threads its handlers have the
- * time its pagehide has.
+ * time its pagehide has.  A navigation between two documents of an origin,
+ * not a reload nor the program's own push or replace, from a page seen that
+ * opts in, gives a view transition: the old state is taken and, returned
+ * (NULL: none), carried to the next page, which shows it when it opts in too.
  */
-static void
+static struct page_transition_carried *
 view_page_swap(
 	struct browser_view *view,
 	struct page *next,
@@ -9783,36 +9986,60 @@ view_page_swap(
 {
 	const struct bind_origin *from;
 	const struct bind_origin *to;
+	struct page_transition_carried *carried;
 	struct vm_agent *began;
+	uint64_t started;
+	size_t count;
 	int shared;
+	int transition;
+	int opted;
+	int live;
+	int taken;
 	int error;
 
 	/* No page is left. */
 	if (view->page == NULL || view->page == next || view->page->window == NULL)
-		return;
+		return NULL;
 
 	/* The new page is told of only when it is of the same origin and no other one was on the way. */
 	from = bind_window_origin(view->page->window);
 	to = bind_window_origin(next->window);
 	shared = bind_origin_same(from, to) && !next->opener.cross_redirected;
 
-	/* The event, with the deadline set inside a task, as view_keep does for pagehide. */
+	/* Whether a view transition may be made, and whether the next document takes it. */
+	transition = view->front != NULL && view->page->painted && !view->hidden && shared && type != VIEW_SWAP_RELOAD &&
+	    !((type == VIEW_SWAP_PUSH || type == VIEW_SWAP_REPLACE) && view->leaving_program);
+	opted = transition && page_navigation_transition(next, NULL, 0U, &count);
+
+	/* The event and the old state's capture, with the deadline set inside a task, as view_keep does for pagehide. */
 	began = NULL;
 	if (view->front != NULL) {
 		began = vm_agent_unit_begin(view_front_agent(view->front), 0);
 		vm_agent_set_deadline(view_front_agent(view->front), VIEW_UNLOAD_MS);
 	}
-	error = page_page_swap(view->page, next, type, shared);
+	carried = NULL;
+	started = view_clock();
+	error = page_page_swap(view->page, next, type, shared, transition, &live);
+	if (error == 0 && live) {
+		/* The old state, taken unless the next document does not opt in. */
+		taken = opted && page_view_transition(view->page, 1);
+		if (taken)
+			(void)page_transition_carry(view->page, &carried);
+		error = page_page_swap_done(view->page, opted && !taken);
+	}
 	if (view->front != NULL) {
 		vm_agent_clear_deadline(view_front_agent(view->front));
 		vm_agent_unit_end(began);
 	}
+	if (carried != NULL)
+		carried->began = started;
 
 	/* A script stopped for taking too long is no error of the view; the page is then not kept. */
 	if (error == VM_TERMINATED)
 		error = 0;
 	if (error != 0 && view->callbacks.script_error != NULL)
 		view->callbacks.script_error(view->callbacks.context, view, error);
+	return carried;
 }
 
 /*
@@ -9830,6 +10057,7 @@ view_show_page(
 	struct wb_buffer referrer;
 	struct view_part before;
 	struct view_part after;
+	struct page_transition_carried *carried;
 	char *copy;
 	char *history_copy;
 	char *referrer_copy;
@@ -9953,7 +10181,7 @@ view_show_page(
 		swap = VIEW_SWAP_PUSH;
 	else if (step == VIEW_STEP_REPLACE)
 		swap = VIEW_SWAP_REPLACE;
-	view_page_swap(view, page, swap);
+	carried = view_page_swap(view, page, swap);
 
 	/*
 	 * The new page replaces the old one (kept for Back and Forward, unless it
@@ -9977,6 +10205,8 @@ view_show_page(
 	}
 	view_page_adopt(view, page);
 	view->page = page;
+	if (carried != NULL)
+		(void)page_transition_arrive(page, carried);
 	view_opener_shown(view);
 	view_clipboard_shown(&view->clipboard);
 	view->press_button = -1;
@@ -10027,6 +10257,13 @@ view_show_page(
 		view->history_index = history_index;
 	}
 
+	/* The blank page a view began with gave its place to this document, or a page that is not blank was added after it. */
+	if (step == VIEW_STEP_REPLACE) {
+		view->blank_begin = 0;
+	} else if (step == VIEW_STEP_NEW && !page->opener.blank) {
+		view->blank_begin = 0;
+	}
+
 	/*
 	 * A step with a document of its own anew is not yet left.  A step gone to keeps the mark it was left with, and its
 	 * document loaded again is taken as touched when the one left was, so that Back and Forward still stop at its entries;
@@ -10062,6 +10299,7 @@ view_show_page(
 	/* The step counts the document's entries (a push while it loaded drops the steps after it), and the document learns those around it. */
 	(void)view_history_take(view);
 	view_history_give(view, view->page, VIEW_STEP_KEEP, view->history_index);
+	view_opener_place(view);
 
 	/* The step shown has its document again, and holds nothing for another one. */
 	view_left_release(view, view->history_index);
@@ -10121,6 +10359,9 @@ view_start_request(
 	char *copy;
 	int web;
 	int error;
+
+	/* The document after the blank page a view begins with takes its place. */
+	view_blank_step(view, &step, &history_index);
 
 	/* One load at a time. */
 	view_stop_load(view, 0);
@@ -11085,15 +11326,80 @@ view_opener_note(
 		view->arrived_opener.cross_redirected = 1;
 }
 
-/* Publishes a new page to the window registry before its first script runs. */
+/*
+ * Writes the address the window registry is told of a document at a location (a URL or an absolute path): the
+ * URL without its user name, password and text directive.  A location that is no address, or none at all, is
+ * written as about:blank, never as an empty text.  Returns 0 or ENOMEM.
+ */
+static int
+view_opener_url(
+	const char *location,
+	struct wb_buffer *out)
+{
+	struct wb_buffer text;
+	struct net_url url;
+	char *plain;
+	int local;
+	int error;
+
+	/* A page with no location yet is the empty document. */
+	if (location == NULL) {
+		error = wb_buffer_append_string(out, "about:blank");
+		return error;
+	}
+
+	/* A path becomes a file: URL as the page's own URL does, and an address loses its text directive. */
+	wb_buffer_init(&text);
+	plain = NULL;
+	local = wb_os_path_is_absolute(location);
+	if (local) {
+		error = net_url_from_file_path(location, &text);
+	} else {
+		error = view_url_plain(location, &plain);
+		if (error == 0)
+			error = wb_buffer_append_string(&text, plain);
+		free(plain);
+	}
+
+	/* The user name and password go (both strings are the parsed URL's own, so they are emptied in place). */
+	if (error == 0) {
+		memset(&url, 0, sizeof(url));
+		error = net_url_parse(wb_buffer_string(&text), text.length, NULL, &url);
+		if (error == 0) {
+			url.username[0] = '\0';
+			url.password[0] = '\0';
+			error = net_url_serialize(&url, 0, out);
+			net_url_release(&url);
+		}
+	}
+	wb_buffer_release(&text);
+
+	/* A location that cannot be made an address is told as the empty document. */
+	if (error != 0 && error != ENOMEM)
+		error = wb_buffer_append_string(out, "about:blank");
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the address is written. */
+	return 0;
+}
+
+/*
+ * Publishes a new page to the window registry before its first script runs.  location is where the document
+ * comes from, the one its origin was taken from (the final URL of a response, or the path or URL a page read
+ * at once was asked for): the page itself takes it only when it loads.
+ */
 static void
 view_opener_publish(
 	struct browser_view *view,
-	struct page *page)
+	struct page *page,
+	const char *location)
 {
 	struct opener_arrival arrival;
 	struct view_frames *frames;
+	struct wb_buffer url;
 	int sandboxed;
+	int error;
 
 	/* Only own-thread views join the registry; a view outside it has no other window that reaches its page. */
 	page->text_arrival.alone = 1;
@@ -11125,10 +11431,17 @@ view_opener_publish(
 	if (!sandboxed)
 		arrival.origin = page->opener.origin;
 
+	/* The address shown with the origin once the document shows; without memory for it the registry is told none. */
+	wb_buffer_init(&url);
+	error = view_opener_url(location, &url);
+	if (error == 0)
+		arrival.url = wb_buffer_string(&url);
+
 	/* Remembers the page address until it is shown or settles as lost. */
 	view->opener_page = page;
 	frames = view_front_frames(view->front);
 	opener_publish(view->instance->openers, frames, &arrival);
+	wb_buffer_release(&url);
 
 	/* Whether the window stands alone now, which the directive of its document asks. */
 	page->text_arrival.alone = opener_alone(view->instance->openers, frames);
@@ -11149,6 +11462,57 @@ view_opener_shown(
 	view->opener_page = NULL;
 	frames = view_front_frames(view->front);
 	opener_shown(view->instance->openers, frames);
+}
+
+/* Tells the window registry where the document shown is now and how many entries its history has. */
+static void
+view_opener_place(
+	struct browser_view *view)
+{
+	struct view_frames *frames;
+	struct view_reach reach;
+	struct page_opener seen;
+	struct wb_buffer url;
+	const char *address;
+	uint64_t entries;
+	uint32_t steps;
+	int differs;
+	int error;
+
+	/* Only own-thread views join the registry, and only a page shown has a place. */
+	if (view->front == NULL || view->page == NULL)
+		return;
+
+	/* The address of the document shown, as its scripts left it. */
+	wb_buffer_init(&url);
+	address = NULL;
+	error = view_opener_url(view->page->base, &url);
+	if (error == 0)
+		address = wb_buffer_string(&url);
+
+	/*
+	 * The registry gives the address to whoever has the origin the document was published with.  An address of
+	 * another one (a page read at once, published with the URL asked for, that a redirect took elsewhere) is told
+	 * as about:blank.
+	 */
+	if (address != NULL) {
+		memset(&seen, 0, sizeof(seen));
+		view_opener_origin(address, &seen);
+		differs = strcmp(seen.origin, view->page->opener.origin);
+		if (differs != 0)
+			address = "about:blank";
+	}
+
+	/* The entries of the history, the one shown among them. */
+	view_history_reach(view, &reach);
+	entries = (uint64_t)reach.before + 1U + (uint64_t)reach.after;
+	steps = UINT32_MAX;
+	if (entries < UINT32_MAX)
+		steps = (uint32_t)entries;
+
+	frames = view_front_frames(view->front);
+	opener_place(view->instance->openers, frames, address, steps);
+	wb_buffer_release(&url);
 }
 
 /*
@@ -11225,7 +11589,7 @@ view_commit_document(
 	/* The document, at its final URL: a PDF's viewer, or the parse (an HTML one waits for its style sheets without blocking). */
 	finish = 0;
 	if (error == 0) {
-		view_opener_publish(view, page);
+		view_opener_publish(view, page, url);
 		if (pdf != NULL)
 			error = page_load_pdf(page, pdf, url);
 		else
@@ -11381,9 +11745,15 @@ view_keep(
 	 * requests bring is held until then.  The fingers that are down are no longer its.
 	 */
 	page_frames_suspend(page);
+
+	/* Its iframes' frames have ended and give no more activation; a page put away hears none. */
+	bind_window_activation_hear(page->window, 0);
 	page_pdf_suspend(page);
 	page_pointer_put_away(page);
 	page->put_away = 1;
+
+	/* Its sound stops where it is, its contexts' time with it. */
+	bind_web_audio_put_away(page, 1);
 
 	/* Room, made by letting the oldest go, and a page kept before for the same step goes too. */
 	for (slot = view->kept_count; slot > 0; slot--) {
@@ -11446,6 +11816,7 @@ view_restore(
 	size_t index)
 {
 	struct view_kept kept;
+	struct page_transition_carried *carried;
 	size_t slot;
 	char *copy;
 	int lost;
@@ -11508,7 +11879,7 @@ view_restore(
 
 	/* A page kept for back and forward comes without a redirect this time, which the pageswap of the page left goes by. */
 	kept.page->opener.cross_redirected = 0;
-	view_page_swap(view, kept.page, VIEW_SWAP_TRAVERSE);
+	carried = view_page_swap(view, kept.page, VIEW_SWAP_TRAVERSE);
 	view_keep(view, view->page, view->history_index);
 
 	/* The page comes back with the view's focus, its scroll, and its clock going on from where it stopped. */
@@ -11516,11 +11887,13 @@ view_restore(
 	page_text_mode(kept.page, view->text_mode);
 	view_page_adopt(view, kept.page);
 	view->page = kept.page;
+	if (carried != NULL)
+		(void)page_transition_arrive(kept.page, carried);
 
 	/* A page kept for back and forward comes without a redirect this time. */
 	kept.page->opener.redirected = 0;
 	kept.page->opener.hop_policy = 0;
-	view_opener_publish(view, kept.page);
+	view_opener_publish(view, kept.page, kept.page->base);
 	view_opener_shown(view);
 	view_clipboard_shown(&view->clipboard);
 	view->press_button = -1;
@@ -11550,10 +11923,14 @@ view_restore(
 
 	/* Its document learns the entries around it now, and the step holds nothing for another one. */
 	view_history_give(view, view->page, VIEW_STEP_KEEP, index);
+	view_opener_place(view);
 	view_left_release(view, view->history_index);
 
 	/* A page kept while the view's state was another takes the view's now, before it hears that it is shown. */
 	view_page_visible(view, view->page);
+
+	/* Its sound goes on from where it stopped. */
+	bind_web_audio_put_away(view->page, 0);
 
 	/* The page hears that it is shown again from the pages kept for the history, then what its requests and its writes of the clipboard brought meanwhile. */
 	(void)page_page_transition(view->page, "pageshow", 1);
@@ -11918,7 +12295,7 @@ view_prefetch_page(
 		if (error == 0)
 			error = page_set_referrer(page, view->pending_referrer, view->pending_referrer_policy, plain);
 		if (error == 0) {
-			view_opener_publish(view, page);
+			view_opener_publish(view, page, url);
 			error = page_load_start(page, bytes, length, url, mime, mime_length, &pieces);
 		}
 		if (error != 0)
@@ -13188,17 +13565,33 @@ view_update_location(
 	char *step;
 	size_t length;
 	size_t old_length;
+	uint32_t entries;
 	int differs;
 	int dropped;
+	int recounted;
+	int unchanged;
 
 	/* The entries the document has now, first: a push may leave the URL as it was. */
+	entries = 0U;
+	if (view->history_index < view->history_count)
+		entries = view->history_entries[view->history_index];
 	dropped = view_history_take(view);
+	recounted = dropped;
+	if (view->history_index < view->history_count && view->history_entries[view->history_index] != entries)
+		recounted = 1;
 
-	/* The same URL is no change. */
-	if (view->page == NULL || view->page->base == NULL || view->path == NULL)
+	/* The same URL is no change; entries that were added or dropped are what the window registry hears of. */
+	unchanged = 1;
+	if (view->page != NULL && view->page->base != NULL && view->path != NULL) {
+		differs = strcmp(view->page->base, view->path);
+		if (differs != 0)
+			unchanged = 0;
+	}
+	if (unchanged) {
+		if (recounted != 0)
+			view_opener_place(view);
 		return dropped;
-	if (strcmp(view->page->base, view->path) == 0)
-		return dropped;
+	}
 
 	/* The copies, before either is replaced. */
 	path = strdup(view->page->base);
@@ -13206,6 +13599,8 @@ view_update_location(
 	if (path == NULL || step == NULL) {
 		free(path);
 		free(step);
+		if (recounted != 0)
+			view_opener_place(view);
 		return dropped;
 	}
 
@@ -13229,6 +13624,9 @@ view_update_location(
 	} else {
 		free(step);
 	}
+
+	/* The window registry hears of the new address. */
+	view_opener_place(view);
 	return 1;
 }
 
@@ -15375,7 +15773,12 @@ view_script_open(
 	request.width = asked.width;
 	request.height = asked.height;
 	request.background = asked.background;
+	request.window_number = asked.ticket.number;
 	error = view->callbacks.open_window(view->callbacks.context, view, &request);
+
+	/* The number is the program's when it took the request, and goes back with the request otherwise. */
+	if (error == 0)
+		asked.ticket.number = 0U;
 	if (error != 0 && serial != 0)
 		wb_instance_blob_drop(view->instance, serial);
 	wb_buffer_release(&referrer);
@@ -17767,4 +18170,24 @@ view_target(
 
 	/* Succeeded: the target describes a complete attachment. */
 	return 0;
+}
+
+/*
+ * Turns the new step that follows the blank page a view begins with (one made
+ * with a number) into one that replaces it.  Asked at a navigation's start,
+ * before its page reads how many entries there are.
+ */
+static void
+view_blank_step(
+	const struct browser_view *view,
+	int *step,
+	size_t *history_index)
+{
+	/* Only the next document after the blank page a view began with, while it is the one entry. */
+	if (!view->blank_begin || view->history_count != 1U || *step != VIEW_STEP_NEW)
+		return;
+
+	/* It takes the blank page's place. */
+	*step = VIEW_STEP_REPLACE;
+	*history_index = view->history_index;
 }

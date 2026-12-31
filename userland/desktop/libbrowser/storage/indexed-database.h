@@ -141,6 +141,7 @@ struct wb_idb_database {
 	unsigned log_count;
 	unsigned logs_dropped;			/* log records the open removed, for the console */
 	int lost;
+	int removed;				/* deleted (storage/indexed-site.c): no M of it is written again */
 	struct wb_idb_commits commits;
 	struct wb_idb_checkpoint *checkpoint;	/* NULL while none runs (storage/indexed-checkpoint.c) */
 	uint64_t checkpoint_after;		/* no checkpoint before, after one failed */

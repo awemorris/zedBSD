@@ -32,9 +32,10 @@
     var browserErrors = new WeakSet();
     function domError(name, message) { var e = new DOMException(message, name); browserErrors.add(e); return e; }
     function abortError() { return domError('AbortError', 'The navigation was aborted.'); }
-    // A serialized state is { v: copy } (null is no state); each read is a fresh copy.
-    function serialize(v) { return { v: structuredClone(v) }; }
-    function deserialize(s) { return s ? structuredClone(s.v) : undefined; }
+    // A serialized state is { v: copy } (null is no state); each read is a fresh copy.  The copies are made by the window's
+    // own cloner, whatever a page puts in structuredClone's place; who heads the refusal of what cannot be stored.
+    function serialize(v, who) { return { v: native.storedCloner()(v, who) }; }
+    function deserialize(s) { return s ? native.storedCloner()(s.v) : undefined; }
     function uuid() {
       if (g.crypto && typeof g.crypto.randomUUID === 'function') return g.crypto.randomUUID();
       return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
@@ -392,7 +393,7 @@
         if (!canRewrite(u)) throw domError('SecurityError', "Failed to execute 'redirect' on 'NavigationPrecommitController': The document cannot be given the URL '" + u + "'.");
         u = takeDirective(u);
         // A state that cannot be copied is refused before anything changes.
-        if (state !== undefined) state = serialize(state);
+        if (state !== undefined) state = serialize(state, "Failed to execute 'redirect' on 'NavigationPrecommitController': ");
         if (history !== 'auto') n.type = history;
         changeEvent(event, history === 'auto' ? undefined : history, info);
         if (state !== undefined) {
@@ -1401,7 +1402,7 @@
         if (!active()) throw domError('InvalidStateError', "Failed to execute 'updateCurrentEntry' on 'Navigation': The document is not fully active.");
         if (initialBlank()) throw domError('InvalidStateError', "Failed to execute 'updateCurrentEntry' on 'Navigation': The document is still on the initial about:blank.");
         if (options.state === undefined) throw new TypeError("Failed to execute 'updateCurrentEntry' on 'Navigation': required member state is undefined.");
-        state = serialize(options.state);
+        state = serialize(options.state, "Failed to execute 'updateCurrentEntry' on 'Navigation': ");
         entries[current].navState = state;
         fire(this, new NavigationCurrentEntryChangeEvent('currententrychange', { __proto__: null, navigationType: null, from: nhe(entries[current]) }), 'currententrychange');
       }
@@ -1418,7 +1419,7 @@
         if (u === null) return earlyError(domError('SyntaxError', "Failed to execute 'navigate' on 'Navigation': Invalid URL '" + String(url) + "'."));
         if (/^javascript:/i.test(u)) return earlyError(domError('NotSupportedError', "Failed to execute 'navigate' on 'Navigation': A javascript: URL cannot be navigated to with navigate()."));
         if (options.state !== undefined) {
-          try { state = serialize(options.state); } catch (e) { return earlyError(e); }
+          try { state = serialize(options.state, "Failed to execute 'navigate' on 'Navigation': "); } catch (e) { return earlyError(e); }
         }
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'navigate' on 'Navigation': The document is not fully active."));
         if (native.leavingDocument()) return earlyError(leavingError('navigate'));
@@ -1437,7 +1438,7 @@
         options = dictionary(options, 'NavigationReloadOptions');
         state = entries[current].navState;
         if (options.state !== undefined) {
-          try { state = serialize(options.state); } catch (e) { return earlyError(e); }
+          try { state = serialize(options.state, "Failed to execute 'reload' on 'Navigation': "); } catch (e) { return earlyError(e); }
         }
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'reload' on 'Navigation': The document is not fully active."));
         if (native.leavingDocument()) return earlyError(leavingError('reload'));
@@ -1926,7 +1927,8 @@
     }
     tag(History, 'History');
     function pushOrReplace(data, url, handling) {
-      var classic = serialize(data), target = docURL(), taken, directive;
+      var classic = serialize(data, "Failed to execute '" + (handling === 'replace' ? 'replaceState' : 'pushState') + "' on 'History': ");
+      var target = docURL(), taken, directive;
       if (url !== undefined && url !== null) {
         target = resolveURL(url);
         if (target === null) throw domError('SyntaxError', "Failed to execute '" + handling + "State' on 'History': Invalid URL '" + String(url) + "'.");
@@ -2173,7 +2175,8 @@
   // frame is made), taken over by the state; the state's own when the native has none.
   function motionTime(state) {
     var live = state.off ? null : native.cssAnimationControl(state.element, state.serial, 0, 0);
-    if (typeof live === 'number') {
+    // (NaN: a progress timeline without a time.)
+    if (typeof live === 'number' && live === live) {
       if (state.held >= 0) state.held = live;
       else state.origin = motionClock() - live;
     }
@@ -2281,7 +2284,8 @@
         if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'cancel');
         return;
       }
-      if (!state.ended) {
+      // (On a progress timeline one that was before or in its active time.)
+      if (!state.ended && (!state.progress || state.phase === 1 || state.phase === 2)) {
         state.phase = 0;
         if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'cancel');
         motionSend(state, function () { fire(element, 'animationcancel', state, seconds); });
@@ -2291,7 +2295,8 @@
     }
     // The time an animation has run, in milliseconds: it stands still while the animation is paused.
     function now() { return PERFORMANCE_NOW ? PERFORMANCE_NOW() : 0; }
-    function elapsed(state) { return state.held >= 0 ? state.held : now() - state.origin; }
+    // (One on a progress timeline has no time here: its events say 0.)
+    function elapsed(state) { return state.progress ? 0 : (state.held >= 0 ? state.held : now() - state.origin); }
     // The time of all its iterations (none for an infinite count), and the iteration it is in at a time it has run (0 before its delay).
     function span(state) { return state.duration === 0 ? 0 : (state.iterations >= 0 ? state.duration * state.iterations : Infinity); }
     function iteration(state, at) { return at > state.delay && state.duration > 0 ? FLOOR((at - state.delay) / state.duration) : 0; }
@@ -2303,7 +2308,7 @@
       var at, next;
       CLEAR_TIMEOUT(state.iteration);
       state.iteration = 0;
-      if (stands(state) || state.ask || state.off || !state.started || state.ended || !(state.duration > 0))
+      if (stands(state) || state.ask || state.off || state.progress || !state.started || state.ended || !(state.duration > 0))
         return;
       at = elapsed(state);
       next = iteration(state, at);
@@ -2328,6 +2333,12 @@
       CLEAR_TIMEOUT(state.end);
       state.start = 0;
       state.end = 0;
+      // A progress timeline's events come with its samples (op 7), not from timers.
+      if (state.progress) {
+        CLEAR_TIMEOUT(state.iteration);
+        state.iteration = 0;
+        return;
+      }
       if (!state.started) {
         wait = state.delay - at;
         if (!stands(state) || wait <= 0)
@@ -2373,19 +2384,28 @@
     function decide(state) {
       var element = state.element, phase = state.phase, total = span(state), at, next, a, turn = -1;
       if (state.gone && !state.off) return;
-      at = motionTime(state);
-      next = state.off ? 0 : (at < state.delay ? 1 : (at >= state.delay + total ? 3 : 2));
+      if (state.progress) {
+        // The phase and iteration are the last sample's; its events have no time.
+        at = 0;
+        total = 0;
+        next = state.off ? 0 : state.nextPhase;
+        if (state.off) state.nextPhase = 0;
+        else if (phase === 2 && next === 2 && state.nextIter !== state.iter) turn = state.nextIter;
+      } else {
+        at = motionTime(state);
+        next = state.off ? 0 : (at < state.delay ? 1 : (at >= state.delay + total ? 3 : 2));
+        if (!state.off && phase === 2 && next === 2 && iteration(state, at) !== state.iter) turn = iteration(state, at);
+      }
       a = state.delay < 0 ? -state.delay : 0;
       if (a > total) a = total;
       state.phase = next;
       if (!state.off) {
-        if (phase === 2 && next === 2 && iteration(state, at) !== state.iter) turn = iteration(state, at);
         state.started = next >= 2;
         state.ended = next === 3;
         state.again = false;
-        if (next >= 2) state.iter = iteration(state, at);
+        if (next >= 2) state.iter = state.progress ? state.nextIter : iteration(state, at);
       }
-      if (turn >= 0) fire(element, 'animationiteration', state, state.duration * turn / 1000);
+      if (turn >= 0) fire(element, 'animationiteration', state, state.progress ? 0 : state.duration * turn / 1000);
       motionPhases(phase, next, a, total, function (kind, ms) {
         if (kind === 'start') fire(element, 'animationstart', state, ms / 1000);
         else if (kind === 'end') {
@@ -2401,10 +2421,16 @@
       arm(element, state);
       if (!state.pseudo && typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'rearm', 0, state.name);
     }
+    // The step of a progress timeline's sample, once however many samples come before it.
+    function stepLater(state) {
+      state.stepping = true;
+      SET_TIMEOUT(function () { state.stepping = false; decide(state); }, 0);
+    }
     function begin(element, holder, key, name, delay, duration, iterations, paused, serial, pseudo) {
       var state = { name: name, pseudo: pseudo, key: key, own: holder, pass: pass, start: 0, end: 0, iteration: 0, iter: 0, started: false, ended: false, again: false,
         delay: delay, duration: duration, iterations: iterations, paused: paused, origin: now(), held: paused ? 0 : -1, wait: 0,
-        element: element, serial: 0, phase: 0, over: 0, off: false, gone: false, ask: 0, control: halt, decide: decide };
+        element: element, serial: 0, phase: 0, over: 0, off: false, gone: false, ask: 0, control: halt, decide: decide,
+        progress: duration < 0, nextPhase: 0, nextIter: 0, stepping: false };
       var item = { element: element, state: state, next: null };
       motionKnow(element, state, serial);
       MAP_SET(holder.states, key, state);
@@ -2414,6 +2440,7 @@
     }
     function run(element, state) {
       var frame = native.frameTime(), token;
+      if (state.progress) return;
       if (frame >= 0) {
         if (state.held < 0) state.origin = frame;
         if (state.phase === 0 && elapsed(state) < state.delay) state.phase = 1;
@@ -2482,6 +2509,16 @@
         else if (!pumping) { pumping = true; REQUEST_ANIMATION_FRAME(pump); }
         return;
       }
+      // A sample of a progress timeline gave one (its serial is in delay) another phase (in duration) or iteration.
+      if (op === 7) {
+        holder = WEAK_MAP_GET(motionStates, element);
+        state = holder ? MAP_GET(holder, delay) : undefined;
+        if (!state || !state.progress) return;
+        state.nextPhase = duration;
+        state.nextIter = iterations;
+        if (!state.stepping) stepLater(state);
+        return;
+      }
       // A layout begins (animations named in one that did not end start now, not to be lost).
       if (op === 0) { release(); pass++; return; }
       // An element named with op 4 went out of the document since the last layout: what it ran is cancelled, and its animations start anew.
@@ -2528,8 +2565,9 @@
             }
             state.delay = delay;
             state.duration = duration;
+            state.progress = duration < 0;
             state.iterations = iterations;
-            if (state.ended && elapsed(state) < delay + span(state)) { state.ended = false; state.started = false; state.again = true; }
+            if (!state.progress && state.ended && elapsed(state) < delay + span(state)) { state.ended = false; state.started = false; state.again = true; }
             arm(element, state);
             if (!state.pseudo && typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'sync', flag, state.name);
           }

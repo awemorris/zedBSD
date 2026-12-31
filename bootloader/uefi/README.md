@@ -38,34 +38,52 @@ processor, the loader's version, the memory and the first Ethernet address,
 each only when it can be read), then what it starts (`Boot device: disk0:N
 File and args: /PATH PARAMETERS`, or the partition's `PARTUUID=` when the root
 cannot be opened), the keys, and a row of dots that grows by one every 0.2 s.
-It waits `menu.wait=` seconds (0 to 30, 1 without the line; the line is not
+It waits `menu.wait=` seconds (0 to 30, 5 without the line; the line is not
 passed to the kernel), then blacks the screen, draws the logo and reads the
-kernel.  Return opens the boot menu's command line and any other key the menu;
-a modifier, or a key with one, changes the boot (below) and opens nothing.
-Return and the other keys count from the moment the loader begins to draw the
-screen, before the line that names them is up.  A key typed while the loader
-runs, before that, opens the menu without the screen, except Return, which is
-dropped as it may be left from the firmware's own menu.  With `menu.wait=0`
-there is no first screen, and the loader does not stop to wait for a key: it
-boots, and the menu opens only when a key was typed while the loader ran.  A
-notice, that `zedbsd.bak` is booted or that `zedonce.cfg` is rejected, is shown
-on the screen, which then waits at least 10 s even with `menu.wait=0`; settings
-saved that did not reach the login are told without a longer wait.  In the
-menu, Escape on the main screen opens the command line; the first screen is
-shown once a start.  When no key at all is typed there for 60 s, the settings
-that would have started are booted. Where the screen cannot be drawn (no GOP, a
+kernel.  A boot that shows the kernel's messages (no `kmsg=quiet`) with no
+`logo=` and no `kmsg=console`, on a screen that holds at least 80 columns and
+24 rows of the characters, keeps the screen instead: only the cursor goes, and
+the loader leaves the characters in the bootstrap block, under which the
+kernel goes on writing.  The command line's rows stay the same way when what
+boots was typed there; a start from the menu's picture blacks the screen.  A
+start that still fails with such a screen up clears it before the firmware's
+text says why.
+Return ends the wait at once and starts, with or without a modifier,
+whose effect on the boot (below) stays.  A boot key first seen during the wait
+changes the line of what is started when the wait ends (Alt: the `.old`
+kernel).  Control-C opens the command line, from
+which `menu` shows the boot menu.  Every other key does nothing, and the wait is
+as long.  Return counts from the moment the loader begins to draw the screen,
+before the line that names the keys is up; one typed earlier is dropped, as it
+may be left from the firmware's own menu.  Control-C counts whenever it is typed
+while the loader runs: typed before the screen, it opens the command line
+without it.  The Ctrl of Control-C is not the Ctrl boot key: what it changed is
+taken back, the parameters and the video mode.  When both are queued, Control-C
+wins.  With `menu.wait=0` there is no first screen, and the loader does not stop
+to wait for a key: it boots, and the command line opens only when Control-C was
+typed while the loader ran.  A notice, that `zedbsd.bak` is booted or that
+`zedonce.cfg` is rejected, is shown on the screen, which then waits at least
+10 s even with `menu.wait=0`; settings saved that did not reach the login are
+told without a longer wait.  In the menu, Escape on the main screen opens the
+command line; the first screen is shown once a start.  When no key at all is
+typed on the command line or in the menu for 60 s, the settings that would have
+started are booted. Where the screen cannot be drawn (no GOP, a
 GOP smaller than 640x400 or without `Blt`, no `Stall`), nothing is shown and no
 key is waited for, but a notice with a time of its own holds the console's text
 for it.
 
 The command line is rows of text on the white screen, below what the first
-screen showed, at the prompt `ok`.  Its words are a small Forth; the loader's
+screen showed, at the prompt `ok`.  Opened by Control-C, it first says `Type
+"menu" for the boot menu, "help" for the commands.`  Its words are a small Forth; the loader's
 commands are `boot`, `printenv`, `setenv`, `unsetenv`, `set-default`,
 `set-defaults`, `before`, `save`, `dir`, `probe-scsi`, `probe-scsi-all`,
 `partitions`, `show-disks`, `devalias`, `show-devs`, `banner`, `menu`,
 `reset-all`, `power-off`, `words` and `help`.  `boot [DEVICE] [FILE]
-[NAME=VALUE ...]` starts with changes for that start only, a device being
-`diskK:N`, an image `disk0:E,NAME` or a device path of `show-devs`.  A long
+[console] [NAME=VALUE ...]` starts with changes for that start only, a device
+being `diskK:N`, an image `disk0:E,NAME` or a device path of `show-devs`.  The
+word `console`, which may stand anywhere, logs in on the console
+(`login=console`); of it and a typed `login=` the later one wins, and a file of
+that name is typed with its path, as `/boot/console`.  A long
 answer stops at each page (`More`), Escape stops a command that runs, and the
 line is edited with the Control letters as well as the arrow keys; `menu`, or
 Escape at the prompt, goes to the menu, and the output and the typed line are
@@ -136,8 +154,8 @@ file name; with no such file it draws nothing.
 
 An image built with `CONFIG_BOOT_SPLASH=y` that starts by UEFI has
 `kmsg=quiet`, `logo=firmware` and `menu.wait=0`, so no first screen draws over
-the picture and the loader does not stop for a key (a key typed while it ran
-still opens the menu); other images name no
+the picture and the loader does not stop for a key (Control-C typed while it ran
+still opens the command line); other images name no
 logo, and a person adds `logo=` with a picture of their own.
 
 A one-time configuration changes the next boot only.  When the volume that
@@ -186,8 +204,8 @@ input reports with an empty queue.  Ctrl held removes every
 `kmsg=` and `logo=` token from the record and appends `panic.action=halt`
 (unless the record has a `panic.action=`, which is kept, so that a panic leaves
 its report on the screen instead of resetting the machine) and `kmsg=console`,
-and the loader wishes for a 640x480 GOP mode when `video=` names none, so the early
-console's 80 columns fill the screen.  Shift held removes every `login=` token
+while the video mode is chosen as on any boot (below): Ctrl asks for no size of
+its own.  Shift held removes every `login=` token
 and appends `login=console`.  Alt held appends `.old` to the path of the
 `kernel=` line, unless it ends so already, and leaves the record as it is: the
 kernel before is booted (`/boot/vmunix.old` for `/boot/vmunix`, which
@@ -206,8 +224,8 @@ that reports the held state or honours exposed modifiers.  See
 The GOP mode is chosen once, after the boot keys, in this order.  A
 `video=WIDTHxHEIGHT` token names a mode that must exist.  When it does not,
 the current mode stays and the failure screen says so (a start chosen in the
-boot menu is refused, and the menu stays).  Without it, a boot with Ctrl held
-wishes for 640x480.  Any other boot asks for the monitor's size: the loader reads the monitor's EDID from
+boot menu is refused, and the menu stays).  Without it, the boot asks for the
+monitor's size: the loader reads the monitor's EDID from
 `EFI_EDID_ACTIVE_PROTOCOL`, or `EFI_EDID_DISCOVERED_PROTOCOL` when there is no
 active one, on the GOP's handle (or the only EDID in the system, when the GOP
 is the console's and carries none), and takes the active size of its preferred

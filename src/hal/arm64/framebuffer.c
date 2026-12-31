@@ -7,10 +7,11 @@
 
 /*
  * The framebuffer the firmware or the bootloader scans out, painted with
- * 80x25 text cells of the 8x16 font in the middle 640x400 pixels of the
- * screen.  Where it comes from is the board's (arm64_bsp_framebuffer_init():
- * the firmware's mailbox on a Raspberry Pi, the device tree's
- * simple-framebuffer on an S905X5M board).
+ * the text cells of the loader's text screen (drivers/generic/text-draw.h):
+ * the Gallant characters, or the VGA 8x16 ones where 80 Gallant columns do
+ * not fit, in the middle of the screen.  Where the framebuffer comes from is
+ * the board's (arm64_bsp_framebuffer_init(): the firmware's mailbox on a
+ * Raspberry Pi, the device tree's simple-framebuffer on an S905X5M board).
  *
  * Until the kernel's tables are switched to, the painting goes through
  * the boot tables' direct map.  From then on it goes through the early
@@ -20,20 +21,15 @@
  */
 
 #include <hal/hal.h>
+#include "drivers/generic/text-draw.h"
 #include "bsp.h"
 #include "defs.h"
-#include "font.h"
 #include "framebuffer.h"
 #include "led.h"
 
 /* The smallest framebuffer the console fits in. */
 #define MIN_WIDTH 640U
 #define MIN_HEIGHT 400U
-
-/* The console's grid, and the rows of the cursor's underline in a cell. */
-#define CELL_COLUMNS 80U
-#define CELL_ROWS 25U
-#define CURSOR_FIRST_ROW 14U
 
 /*
  * Where the framebuffer is painted: the boot tables' direct map from
@@ -78,17 +74,14 @@ static uint32_t order;
  */
 static uint32_t opaque;
 
-/* The top-left pixel of the text grid, which is centred on the screen. */
-static uint32_t x_origin;
-static uint32_t y_origin;
+/*
+ * Where the grid of text cells stands on the screen, and with which
+ * characters.  Laid out once by arm64_framebuffer_adopt(); all zero before,
+ * which is no cell at all.
+ */
+static struct drv_text_layout text_layout;
 
-/* The sixteen text colours as 0xRRGGBB, in the PC's attribute order. */
-static const uint32_t palette[16] = {
-	0x000000, 0x0000aa, 0x00aa00, 0x00aaaa, 0xaa0000, 0xaa00aa, 0xaa5500, 0xaaaaaa,
-	0x555555, 0x5555ff, 0x55ff55, 0x55ffff, 0xff5555, 0xff55ff, 0xffff55, 0xffffff
-};
-
-static uint32_t colour(uint8_t index);
+static uint32_t pixel_value(uint32_t rgb);
 static volatile uint8_t *paint_target(void);
 static void put_pixel(volatile uint8_t *target, unsigned x, unsigned y, uint32_t value);
 static void flush_rows(volatile uint8_t *target, unsigned x, unsigned y, unsigned columns, unsigned rows);
@@ -96,26 +89,26 @@ static void fill_screen(uint32_t value);
 static void flush_screen(void);
 
 /*
- * Paints one character cell: a glyph of the 8x16 console font in the
- * attribute's foreground on its background.
+ * Paints one character cell of the grid with the attribute's colours; a
+ * cursor swaps them.
  */
 void
 arm64_framebuffer_cell(
 	unsigned row,
 	unsigned column,
 	int character,
-	uint8_t attribute)
+	uint8_t attribute,
+	int cursor)
 {
 	volatile uint8_t *target;
-	const uint8_t *glyph;
-	uint32_t foreground;
-	uint32_t background;
+	uint32_t letter;
+	uint32_t behind;
 	uint32_t value;
 	unsigned x;
 	unsigned y;
 	unsigned line;
-	unsigned bit;
-	uint8_t bits;
+	unsigned point;
+	uint16_t bits;
 
 	/* Nothing to paint before the framebuffer exists or once it was given up. */
 	target = paint_target();
@@ -123,77 +116,87 @@ arm64_framebuffer_cell(
 		return;
 
 	/* Nothing to paint off the grid. */
-	if (row >= CELL_ROWS || column >= CELL_COLUMNS)
+	if (row >= text_layout.rows || column >= text_layout.columns)
 		return;
 
-	/* The glyph of the character (the font covers every byte value). */
-	glyph = &arm64_font8x16[((unsigned)character & 0xffU) * ARM64_FONT_HEIGHT];
-	foreground = colour(attribute & 15U);
-	background = colour(attribute >> 4);
-	x = x_origin + column * 8U;
-	y = y_origin + row * ARM64_FONT_HEIGHT;
+	/* The cell's two colours as pixels, and its corner. */
+	drv_text_colors(attribute, cursor, &letter, &behind);
+	letter = pixel_value(letter);
+	behind = pixel_value(behind);
+	x = text_layout.left + column * text_layout.cell_width;
+	y = text_layout.top + row * text_layout.cell_height;
 
-	/* Each row, from its leftmost pixel in the high bit. */
-	for (line = 0; line < ARM64_FONT_HEIGHT; line++) {
-		bits = glyph[line];
-
-		/* Each pixel of the row is the foreground where its bit is set. */
-		for (bit = 0; bit < 8U; bit++) {
-			value = background;
-			if ((bits & (0x80U >> bit)) != 0)
-				value = foreground;
-			put_pixel(target, x + bit, y + line, value);
+	/* Each line of pixels, a point of the character as wide and as tall as the scale. */
+	for (line = 0; line < text_layout.cell_height; line++) {
+		/* The character's row, its leftmost point in bit 15. */
+		bits = drv_text_glyph_line(&text_layout, (unsigned)character & 0xffU, line / text_layout.scale);
+		for (point = 0; point < text_layout.cell_width; point++) {
+			value = behind;
+			if ((bits & (0x8000U >> (point / text_layout.scale))) != 0U)
+				value = letter;
+			put_pixel(target, x + point, y + line, value);
 		}
 	}
 
 	/* The cell, out to the memory the display reads. */
-	flush_rows(target, x, y, 8U, ARM64_FONT_HEIGHT);
+	flush_rows(target, x, y, text_layout.cell_width, text_layout.cell_height);
 }
 
 /*
- * Draws the cursor: an underline in the two bottom rows of a cell.
- *
- * Only a visible cursor is drawn; the cell's own repaint removes it.
+ * Paints every pixel of the screen with one colour, 0xRRGGBB.
  */
 void
-arm64_framebuffer_cursor(
-	unsigned row,
-	unsigned column,
-	int visible)
+arm64_framebuffer_clear(
+	uint32_t color)
 {
 	volatile uint8_t *target;
-	unsigned x;
-	unsigned y;
-	unsigned cell_x;
-	unsigned cell_y;
 
-	/* Nothing to draw before the framebuffer exists or once it was given up, for a hidden cursor, or off the grid. */
+	/* Nothing to paint before the framebuffer exists or once it was given up. */
 	target = paint_target();
 	if (target == NULL)
 		return;
-	if (!visible)
-		return;
-	if (row >= CELL_ROWS || column >= CELL_COLUMNS)
-		return;
 
-	/* Paints the underline white. */
-	cell_x = x_origin + column * 8U;
-	cell_y = y_origin + row * ARM64_FONT_HEIGHT;
-	for (y = CURSOR_FIRST_ROW; y < ARM64_FONT_HEIGHT; y++) {
-		for (x = 0; x < 8U; x++)
-			put_pixel(target, cell_x + x, cell_y + y, colour(15));
-	}
-
-	/* The underline, out to the memory the display reads. */
-	flush_rows(target, cell_x, cell_y + CURSOR_FIRST_ROW, 8U, ARM64_FONT_HEIGHT - CURSOR_FIRST_ROW);
+	/* Every pixel, then the whole buffer out to the memory the display reads. */
+	fill_screen(pixel_value(color));
+	flush_screen();
 }
 
 /*
- * Takes a 32-bit framebuffer the firmware or the bootloader scans out,
- * and clears it.
+ * Reports the screen's size in pixels; zero before a framebuffer was taken.
+ */
+void
+arm64_framebuffer_size(
+	uint32_t *pixel_width,
+	uint32_t *pixel_height)
+{
+	/* The size arm64_framebuffer_adopt() kept. */
+	*pixel_width = width;
+	*pixel_height = height;
+}
+
+/*
+ * Reports where the grid of text cells stands on the screen, or NULL before
+ * a framebuffer was taken.
+ */
+const struct drv_text_layout *
+arm64_framebuffer_layout(
+	void)
+{
+	/* A grid with no row was never laid out. */
+	if (text_layout.rows == 0U)
+		return NULL;
+
+	/* Succeeded: the layout, which does not change once made. */
+	return &text_layout;
+}
+
+/*
+ * Takes a 32-bit framebuffer the firmware or the bootloader scans out and
+ * lays the console's grid of text cells on it.  The screen is left as it is
+ * until the console paints it.
  *
- * The buffer must hold at least the console's 640x400 pixels in rows of
- * four bytes a pixel; order is 1 when red is in a pixel's low byte and 0
+ * The buffer must hold at least 640x400 pixels in rows of four bytes a
+ * pixel; order is 1 when red is in a pixel's low byte and 0
  * when blue is, and opaque_bits are set in every pixel (the alpha byte of
  * a plane that blends by it).  Returns 0 when the framebuffer is ready.
  */
@@ -207,6 +210,8 @@ arm64_framebuffer_adopt(
 	uint32_t pixel_order,
 	uint32_t opaque_bits)
 {
+	int fits;
+
 	/* Refuses a framebuffer too small for the console. */
 	if (pixel_width < MIN_WIDTH || pixel_height < MIN_HEIGHT)
 		return -1;
@@ -223,6 +228,11 @@ arm64_framebuffer_adopt(
 	if (phys + size < phys)
 		return -1;
 
+	/* Lays the grid on the screen; a screen that holds no cell is refused. */
+	fits = drv_text_layout_make(&text_layout, pixel_width, pixel_height);
+	if (!fits)
+		return -1;
+
 	/* Keeps the description for the painting. */
 	pixels_phys = phys;
 	pixels_size = size;
@@ -232,18 +242,12 @@ arm64_framebuffer_adopt(
 	order = pixel_order;
 	opaque = opaque_bits;
 
-	/* Reaches the framebuffer through the boot tables' direct map, cached, with the text grid centred. */
+	/* Reaches the framebuffer through the boot tables' direct map, cached. */
 	pixels = (volatile uint8_t *)(ARM64_DIRECT_BASE + pixels_phys);
 	pixels_cached = 1;
-	x_origin = (width - MIN_WIDTH) / 2U;
-	y_origin = (height - MIN_HEIGHT) / 2U;
 
 	/* Hands the framebuffer to the kernel and keeps it out of the allocator. */
 	arm64_boot_set_framebuffer(pixels_phys, pixels_size, width, height, pitch, order);
-
-	/* Clears the screen to black. */
-	fill_screen(colour(0));
-	flush_screen();
 
 	/* Succeeded: the framebuffer is ready for the console. */
 	return 0;
@@ -340,50 +344,6 @@ arm64_framebuffer_given_up(
 }
 
 /*
- * Shows a test pattern for three seconds: the left third red, the middle
- * green and the right blue, with a white frame 16 pixels wide.  Seen on a
- * board, it tells whether the display shows what the CPU writes, where, and
- * in which colour order.
- */
-void
-arm64_framebuffer_test_pattern(
-	void)
-{
-	uint32_t value;
-	unsigned x;
-	unsigned y;
-
-	/* Nothing to show without a framebuffer. */
-	if (pixels == 0)
-		return;
-
-	/* Each pixel: the frame, or the colour of its third. */
-	for (y = 0; y < height; y++) {
-		for (x = 0; x < width; x++) {
-			value = colour(12);
-			if (x >= width / 3U)
-				value = colour(10);
-			if (x >= width / 3U * 2U)
-				value = colour(9);
-			if (x < 16U ||
-			    y < 16U ||
-			    x >= width - 16U ||
-			    y >= height - 16U)
-				value = colour(15);
-			put_pixel(pixels, x, y, value);
-		}
-	}
-
-	/* Out to memory, then time to look at it. */
-	flush_screen();
-	arm64_delay_ms(3000U);
-
-	/* Black again for the console. */
-	fill_screen(colour(0));
-	flush_screen();
-}
-
-/*
  * Reports what the firmware gave for the framebuffer.
  */
 void
@@ -400,22 +360,18 @@ arm64_framebuffer_describe(
 		   (unsigned long long)pixels_size);
 }
 
-/* Turns a text colour into a pixel in the firmware's byte order. */
+/* Turns a colour 0xRRGGBB into a pixel in the firmware's byte order, its alpha bits set. */
 static uint32_t
-colour(
-	uint8_t index)
+pixel_value(
+	uint32_t rgb)
 {
-	uint32_t rgb;
 	uint32_t swapped;
 
-	/* The colour as 0xRRGGBB. */
-	rgb = palette[index & 15U];
-
-	/* Red in the low byte is the palette's own order. */
-	if (order)
+	/* A blue-first screen stores 0xRRGGBB as it is written. */
+	if (!order)
 		return rgb | opaque;
 
-	/* Succeeded: blue in the low byte, red and blue exchanged. */
+	/* Succeeded: red in the low byte, red and blue exchanged. */
 	swapped = ((rgb & 0xffU) << 16) | (rgb & 0xff00U) | ((rgb >> 16) & 0xffU);
 	return swapped | opaque;
 }

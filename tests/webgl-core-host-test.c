@@ -103,6 +103,7 @@ static int context_new(struct gpu_share *share, const void *agent, const struct 
 static void context_end(struct webgl_session *session, struct webgl_context *context);
 static GLuint fill_program(void);
 static void fill_draw(GLuint program, float red, float green, float blue, float alpha);
+static GLuint corners_attribute(const GLfloat *corners, size_t bytes);
 static int pixel_read(GLint x, GLint y, unsigned char *pixel);
 static int pixel_is(const unsigned char *pixel, int red, int green, int blue, int alpha);
 static void test_first_contents(struct gpu_share *share);
@@ -130,6 +131,7 @@ static int flying_holds_three(struct webgl_context *context, GLuint program);
 static void test_flying(struct gpu_share *share, struct reader *reader);
 static void test_flying_gone(struct gpu_share *share);
 static unsigned count_descriptors(void);
+static void test_work(struct gpu_share *share);
 static void test_cycles(struct gpu_share *share);
 static void test_lost(struct gpu_share *share, struct reader *reader);
 static void test_lost_alone(struct gpu_share *share, struct reader *reader);
@@ -178,6 +180,7 @@ main(
 	test_resize(share, &reader);
 	test_flying(share, &reader);
 	test_flying_gone(share);
+	test_work(share);
 	test_cycles(share);
 	test_lost(share, &reader);
 	test_lost_alone(share, &reader);
@@ -591,7 +594,7 @@ fill_program(
 	return program;
 }
 
-/* Draws the triangle over everything, as a page would: its own program and array in client memory. */
+/* Draws the triangle over everything, as a page would: its own program and array. */
 static void
 fill_draw(
 	GLuint program,
@@ -601,15 +604,35 @@ fill_draw(
 	float alpha)
 {
 	static const GLfloat corners[] = { -1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f };
+	GLuint buffer;
 	GLint place;
 
 	glUseProgram(program);
 	place = glGetUniformLocation(program, "colour");
 	glUniform4f(place, red, green, blue, alpha);
-	glVertexAttribPointer(0U, 2, GL_FLOAT, GL_FALSE, 0, corners);
-	glEnableVertexAttribArray(0U);
+	buffer = corners_attribute(corners, sizeof(corners));
 	glDrawArrays(GL_TRIANGLES, 0, 3);
 	glDisableVertexAttribArray(0U);
+	glDeleteBuffers(1, &buffer);
+}
+
+/* Attribute 0 reading corners from a buffer (the context reads no client arrays), enabled; gives the buffer. */
+static GLuint
+corners_attribute(
+	const GLfloat *corners,
+	size_t bytes)
+{
+	GLuint buffer;
+
+	glGenBuffers(1, &buffer);
+	glBindBuffer(GL_ARRAY_BUFFER, buffer);
+	glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)bytes, corners, GL_STREAM_DRAW);
+	glVertexAttribPointer(0U, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+	glBindBuffer(GL_ARRAY_BUFFER, 0U);
+	glEnableVertexAttribArray(0U);
+
+	/* Succeeded: the buffer it reads. */
+	return buffer;
 }
 
 /* Reads one pixel of the bound framebuffer; 0 when an error was recorded. */
@@ -1455,6 +1478,7 @@ test_antialias(
 	struct webgl_attributes wanted;
 	struct webgl_attributes given;
 	struct paint_shared_image *image;
+	GLuint buffer;
 	GLuint program;
 	GLint place;
 	GLenum recorded;
@@ -1476,10 +1500,10 @@ test_antialias(
 	glUseProgram(program);
 	place = glGetUniformLocation(program, "colour");
 	glUniform4f(place, 1.0f, 0.0f, 0.0f, 1.0f);
-	glVertexAttribPointer(0U, 2, GL_FLOAT, GL_FALSE, 0, corners);
-	glEnableVertexAttribArray(0U);
+	buffer = corners_attribute(corners, sizeof(corners));
 	glDrawArrays(GL_TRIANGLES, 0, 3);
 	glDisableVertexAttribArray(0U);
+	glDeleteBuffers(1, &buffer);
 	webgl_context_drawn(context);
 	between = 0U;
 	error = webgl_context_present(context, &image);
@@ -1978,6 +2002,56 @@ count_descriptors(
 	}
 	closedir(directory);
 	return count;
+}
+
+/* What the calls leave in a recording is submitted past a limit of bytes or of work, and not before. */
+static void
+test_work(
+	struct gpu_share *share)
+{
+	struct webgl_session *session;
+	struct webgl_context *context;
+	struct webgl_attributes wanted;
+	unsigned draw;
+	int lost;
+	int error;
+
+	attributes_all(&wanted);
+	error = context_new(share, share, &wanted, 64U, 64U, &session, &context);
+	if (error != 0) {
+		check(0, "a context for the work");
+		return;
+	}
+
+	/* A thousand small draws of 16 pixels and 3 vertices each stay in one recording. */
+	context->spent = 0U;
+	context->work = 0U;
+	for (draw = 0U; draw < 1000U; draw++)
+		webgl_context_spend(context, 0U, 64U);
+	check(context->work == 64000U, "small draws are not submitted");
+
+	/* The limit of 2^26 itself is not past it; one pixel more is. */
+	context->work = 0U;
+	webgl_context_spend(context, 0U, UINT64_C(1) << 26);
+	check(context->work == (UINT64_C(1) << 26), "the most work is not past the limit");
+	webgl_context_spend(context, 0U, 1U);
+	check(context->work == 0U, "work past the limit is submitted");
+
+	/* Bytes past 128 MiB submit the work too, and a sum past the largest number is past the limit. */
+	webgl_context_spend(context, 0U, 100U);
+	webgl_context_spend(context, (UINT64_C(128) << 20) + 1U, 0U);
+	check(context->spent == 0U && context->work == 0U, "bytes past the limit are submitted");
+	webgl_context_spend(context, 0U, 100U);
+	webgl_context_spend(context, 0U, UINT64_MAX - 10U);
+	check(context->work == 0U, "a sum past the largest number is submitted");
+
+	/* A picture given away takes the work with it. */
+	webgl_context_spend(context, 0U, 100U);
+	webgl_context_shown(context);
+	check(context->work == 0U, "a shown picture starts the work again");
+	lost = webgl_context_lost(context);
+	check(!lost, "the submits lose nothing");
+	context_end(session, context);
 }
 
 /* Contexts made, shown and ended again and again leave no descriptor, whether the page drops its picture first or last. */

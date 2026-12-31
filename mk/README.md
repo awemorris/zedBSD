@@ -93,8 +93,8 @@ command line (`PLATFORM=`, `CONFIG_X=y`, and so on) also reach the platform make
 `bootloader` depends on `firmware` because, on some platforms, the bootloader files are taken from the firmware cache,
 and two makes must not fill that cache at the same time.
 
-The order of `include` is: `config.mk` (`CONFIGMK`), the stage targets, `mk/foreign.mk`, then `mk/cross-env.mk`. The
-targets of `foreign.mk` and `cross-env.mk` are described in Section 3.2.
+The order of `include` is: `config.mk` (`CONFIGMK`), the stage targets, then `mk/cross-env.mk`. The targets of
+`cross-env.mk` are described in Section 3.2.
 
 For what each stage builds, and what happens on a platform that has no file for a stage, see Section 4.
 
@@ -113,7 +113,6 @@ For what each stage builds, and what happens on a platform that has no file for 
 | `toolchain.mk` | Reads both the LLVM and GCC definitions and selects the fetch target | the `Makefile`s of `platform-macppc32` and `platform-macppc64` (`platform-mac68k` reads `toolchain-gcc/gcc.mk` directly) |
 | `build-jobs.mk` | The number of jobs allowed to nested build tools | the toolchain mk files, `platform-vf2/libc.mk`, `userland/base/noct/Makefile` |
 | `cross-env.mk` | A cross environment for building third-party software | the top-level `Makefile`, `userland.mk` |
-| `foreign.mk` | Targets for the host, such as the Windows apps | the top-level `Makefile` |
 
 ### 3.1 Options and the kernel
 
@@ -198,8 +197,7 @@ cmake -S SOURCE -B OUTPUT -DCMAKE_TOOLCHAIN_FILE="$PWD/build/x86_64/cross/zedbsd
 CMake calls the compiler `ZCC`. A CMake that does not know that name works too, because the files in `cmake/` describe
 the compiler.
 
-**`foreign.mk`** has targets for the host side, not for building a zedBSD platform: `mikuscape-win32` and
-`terminal-win32` (Windows). The Keiland desktop's Linux and FreeBSD builds are not part of the zedBSD build: they are
+The Keiland desktop's Linux and FreeBSD builds are not part of the zedBSD build: they are
 `apps/keiland/linux/Makefile` and `apps/keiland/freebsd/Makefile` (`mk/tools/keiland-prerequisites.sh` checks whether the
 host's packages are sufficient).
 
@@ -442,6 +440,7 @@ This defines how the project's LLVM (clang, lld, llvm-ar and so on) is fetched a
 The extracted source is judged by the archive and patch hashes recorded in `.patched`, and is used as it is when they
 match. The install location (`build/llvm/`), the source (`build/llvm-source/`) and the work directory
 (`build/llvm-build/`) are directly under the repository's `build/`, not under `BUILD`, and are shared between platforms.
+A `BUILD` that is one of these directories or lies in one, also through a symbolic link, stops the make with an error.
 `KERNEL_LTO_CFLAGS` is derived from the value of `KERNEL_LTO`, but the current platform `vmunix.mk` files do not use it.
 
 ### 5.2 `mk/toolchain-gcc/`
@@ -549,7 +548,7 @@ A rule that links or builds an output and then runs a check on it writes to `$@.
 | Tool | Contents |
 |---|---|
 | `zedbuild.py` | Helpers shared by the scripts above |
-| `release/` | Tools for releases: the nightly package (`zedbsd-nightly.mk` is used on its own and the top-level `Makefile` does not read it), the license inventory (`license-inventory.py` reads the `+LICENSE` indexes and `license-components.json` for required directories, covered source paths, version variables and GPL decisions), uploading to R2 and choosing the old nightly and UAT releases that CI deletes from R2 and GitHub (`r2.py`), the split of the installer's system payload into the kernel's and the root file system's tarballs (`split-system-payload.py`) and tag checks (`release-tag.py`) |
+| `release/` | Tools for releases: the nightly package (`zedbsd-nightly.mk` is used on its own and the top-level `Makefile` does not read it), the license inventory (`license-inventory.py` reads the `+LICENSE` indexes and `license-components.json` for required directories, covered source paths, version variables and GPL decisions), uploading to R2 and choosing the old nightly and UAT releases that CI deletes from R2 and GitHub (`r2.py`; a release is published with the time of its commit, so that builds that end out of order keep the order of their commits), the split of the installer's system payload into the kernel's and the root file system's tarballs (`split-system-payload.py`) and tag checks (`release-tag.py`) |
 
 `tools/` directories inside platform directories: `platform-rpi4/tools/make-rpi4-config.py` (generates `config.txt` to
 match the options), `platform-vf2/tools/` (`make-vf2-hdd-image.py`, `check-vf2-hdd-image.py`,
