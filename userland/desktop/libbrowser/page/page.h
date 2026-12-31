@@ -1256,6 +1256,18 @@ struct page {
 	struct wb_vector containers;
 	struct paint_list paint;
 	int painted;
+	/* Whether the display list is kept when a scroll only moves the boxes that stay with the viewport (a view with a window asks: page_set_paint_follow). */
+	int paint_follow;
+	/*
+	 * What the list painted last stands for: why the drawing may not move its items (paint_list.pin_flags, pins_apart, and
+	 * an allocation that failed), the scroll its boxes were placed for, and their pins then (struct layout_pin, kept only
+	 * when paint_follow).
+	 */
+	unsigned painted_pin_flags;
+	int painted_apart;
+	layout_unit painted_scroll_x;
+	layout_unit painted_scroll_y;
+	struct wb_vector painted_pins;
 	/* The number of the display list painted last, which no other list of any page has (a view of its own threads takes each into a scene). */
 	uint64_t paint_generation;
 	/* Whether the display list painted last was taken into a scene (the page's list is empty until it paints again). */
@@ -3636,6 +3648,8 @@ int page_paint_moves(const struct page *page);
 int page_paint_moved_note(struct page *page, const struct layout_box *box, int turned);
 void page_paint_moved_clear(struct page *page);
 void page_paint_drop(struct page *page);
+void page_set_paint_follow(struct page *page, int follow);
+void page_paint_scrolled(struct page *page, int moved);
 int page_paint_reframe(struct page *page, const struct paint_scene *old, struct paint_scene **out);
 int page_paint_verify_scene(struct page *page, const struct paint_scene *scene);
 void page_paint_pixels_taken(struct page *page);

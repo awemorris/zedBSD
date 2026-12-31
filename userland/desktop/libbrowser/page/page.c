@@ -447,6 +447,9 @@ static void page_tree_lookups_restore(struct layout_tree *tree, const struct pag
 static unsigned page_bits_count(unsigned bits);
 static int page_list_work(void *argument);
 static int page_paint_work(void *argument);
+static void page_paint_note(struct page *page);
+static int page_paint_pins_held(const struct page *page);
+static int page_paint_follows(const struct page *page);
 static int page_sticky_work(void *argument);
 static void page_motion_scope_of(struct page *page, struct page_motion_scope *scope);
 static void page_animations_sync(const struct page_motion_scope *scope);
@@ -730,6 +733,7 @@ page_create_in(
 	page_frames_init(created);
 	wb_vector_init(&created->visited_urls, sizeof(char *));
 	wb_vector_init(&created->containers, sizeof(struct css_container_size));
+	wb_vector_init(&created->painted_pins, sizeof(struct layout_pin));
 	wb_vector_init(&created->base_marks, sizeof(struct page_base_mark));
 	wb_units_init(&created->editing.composed);
 
@@ -1042,6 +1046,7 @@ page_destroy(
 	if (page->previous_laid_out)
 		layout_release(&page->previous_layout);
 	wb_vector_release(&page->containers);
+	wb_vector_release(&page->painted_pins);
 	page_child_tree_release(page);
 	page_unskipped_release(page);
 	if (page->transition_on)
@@ -4210,15 +4215,12 @@ page_layout_run(
 		page->laid_out_visits = page->visits_generation;
 
 		/*
-		 * The boxes that stay with the viewport go where a layout at this scroll would put them.  The display list
-		 * has them where they were, and what an observer watches moved, as it does with a new layout.
+		 * The boxes that stay with the viewport go where a layout at this scroll would put them (the sync keeps or drops
+		 * the display list, which has them where they were), and what an observer watches moved, as it does with a new layout.
 		 */
 		stuck = page_sticky_sync(page, layout_from_px((float)page->scroll_y));
-		if (stuck) {
-			if (page->painted)
-				page_paint_drop(page);
+		if (stuck)
 			page_observers_note(page, NULL, PAGE_OBSERVERS_LAYOUT);
-		}
 
 		/*
 		 * The display list was made of the boxes as they were painted before some took new values, or of the documents
@@ -9153,7 +9155,9 @@ page_script_animation(
 
 /*
  * Moves the sticky boxes of the layout for the page's scroll; reports
- * whether any moved (the display list is then built again).
+ * whether any moved.  The display list is kept when the drawing can move
+ * its items there by their pins, and dropped to be painted again when not
+ * (page_paint_scrolled).
  */
 int
 page_sticky_sync(
@@ -9179,6 +9183,9 @@ page_sticky_sync(
 	args.page = page;
 	args.scroll_y = scroll_y;
 	moved = page_lend(page, page_sticky_work, &args);
+
+	/* The list is kept or dropped (a scroll that moved none may still have left it behind the pins' places). */
+	page_paint_scrolled(page, moved);
 
 	/* Whether any moved. */
 	return moved;
@@ -11142,6 +11149,129 @@ page_paint_drop(
 }
 
 /*
+ * Asks that the display list be kept when a scroll only moves the boxes that
+ * stay with the viewport, for a view whose drawing moves them by their pins.
+ * To be told before the page is first painted.
+ */
+void
+page_set_paint_follow(
+	struct page *page,
+	int follow)
+{
+	/* The next paintings note their pins. */
+	page->paint_follow = follow;
+}
+
+/*
+ * Takes a move of the boxes that stay with the viewport (moved says whether
+ * the sticky pass moved any): the display list stands when the drawing can
+ * move its items there by their pins, and is dropped to be painted again
+ * when not.
+ */
+void
+page_paint_scrolled(
+	struct page *page,
+	int moved)
+{
+	int held;
+	int follows;
+
+	/* Without a list nothing is left behind. */
+	if (!page->painted)
+		return;
+
+	/* No box moved, and the list stands where it was: it has its boxes where they are. */
+	if (!moved) {
+		if (!page->paint_follow)
+			return;
+		held = page_paint_pins_held(page);
+		if (held)
+			return;
+	}
+
+	/* The drawing moves the list's items to where the boxes are now. */
+	follows = page_paint_follows(page);
+	if (follows) {
+		wb_stats_add(WB_STAT_PAINT_FOLLOW_COUNT, 1);
+		return;
+	}
+
+	/* It cannot: the list is painted again. */
+	if (page->paint_follow)
+		wb_stats_add(WB_STAT_PAINT_FOLLOW_REFUSED_COUNT, 1);
+	page_paint_drop(page);
+}
+
+/* Notes what the list just painted stands for, for the scrolls that only move the boxes that stay with the viewport. */
+static void
+page_paint_note(
+	struct page *page)
+{
+	uint32_t index;
+	int error;
+
+	/* Why its items may not be moved, and the scroll its boxes were placed for. */
+	page->painted_pin_flags = page->paint.pin_flags;
+	page->painted_apart = page->paint.pins_apart;
+	page->painted_scroll_x = page->layout.sticky_scroll_x;
+	page->painted_scroll_y = page->layout.sticky_scroll;
+
+	/* The pins it was painted with (a list that is never kept needs none). */
+	wb_vector_clear(&page->painted_pins);
+	if (!page->paint_follow)
+		return;
+	for (index = 0; index < page->layout.pin_count; index++) {
+		error = wb_vector_push(&page->painted_pins, &page->layout.pins[index]);
+		if (error != 0) {
+			page->painted_apart = 1;
+			return;
+		}
+	}
+}
+
+/* Tells whether every box that stays with the viewport is still moved as it was when the list was painted. */
+static int
+page_paint_pins_held(
+	const struct page *page)
+{
+	const struct layout_pin *painted;
+	uint32_t index;
+
+	/* As many pins, each with its box where the painting had it. */
+	if (page->painted_pins.count != page->layout.pin_count)
+		return 0;
+	painted = page->painted_pins.items;
+	for (index = 0; index < page->layout.pin_count; index++) {
+		if (painted[index].baked != page->layout.pins[index].baked)
+			return 0;
+	}
+
+	/* Succeeded: none moved since. */
+	return 1;
+}
+
+/* Tells whether the drawing, moving the list's items by their pins, draws what painting the page again would. */
+static int
+page_paint_follows(
+	const struct page *page)
+{
+	int follows;
+
+	/* A list that may be moved at all, painted with pins to move it by, and no scroll across since. */
+	if (!page->paint_follow || page->painted_pin_flags != 0U || page->painted_apart)
+		return 0;
+	if (page->painted_scroll_x != page->layout.sticky_scroll_x)
+		return 0;
+	if (page->painted_pins.count != page->layout.pin_count)
+		return 0;
+
+	/* Each pin moves its box to where the tree has it now. */
+	follows = layout_pins_follow(page->painted_pins.items, page->layout.pins, page->layout.pin_count, page->painted_scroll_y,
+	    page->layout.sticky_scroll);
+	return follows;
+}
+
+/*
  * Builds the display list of the laid out page with its focus ring and
  * caret (a work lent by page_paint).
  */
@@ -11163,6 +11293,7 @@ page_paint_work(
 	if (error != 0)
 		return error;
 	page->painted = 1;
+	page_paint_note(page);
 	page->paint_generation = portable_atomic_add_fetch(&page_paint_next, 1U, PORTABLE_RELAXED);
 	page->paint_taken = 0;
 	page->paint_frames_stale = 0;
@@ -11214,6 +11345,9 @@ static void
 page_paint_states(
 	struct page *page)
 {
+	/* A list that may be kept over scrolls says whether its pins may move it. */
+	page->layout.check_pins = page->paint_follow;
+
 	/* The element the focus is on. */
 	page->layout.focused = NULL;
 	if (page->window_focused)

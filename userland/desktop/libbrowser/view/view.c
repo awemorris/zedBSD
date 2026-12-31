@@ -880,6 +880,7 @@ static struct view_workers *view_page_workers(struct browser_view *view);
 static void view_kept_remove(struct browser_view *view, size_t slot, int destroy);
 static int view_restore(struct browser_view *view, size_t index);
 static int view_make_page(struct browser_view *view, int64_t began_us, struct page **page);
+static int view_paint_follow_asked(void);
 static int view_open_page(struct browser_view *view, const char *path, int step, size_t history_index, struct page **page);
 static const char *view_navigation_type(int step, int revalidate);
 static int view_load_blob(struct browser_view *view, struct page *page, const char *location, int step);
@@ -8830,6 +8831,7 @@ view_make_page(
 	const struct bind_worker_calls *calls;
 	struct view_workers *workers;
 	struct page *made;
+	int follow;
 	int error;
 
 	/* The page, whose tasks are the view's agent's in a view of its own threads. */
@@ -8861,6 +8863,9 @@ view_make_page(
 	if (view->front != NULL) {
 		page_set_frames_presented(made, 1);
 		page_set_images_defer(made, 1);
+		follow = view_paint_follow_asked();
+		if (follow)
+			page_set_paint_follow(made, 1);
 		page_set_yield(made, view_page_yield, view);
 		page_set_frame_calls(made, view_frames_calls(), view_front_frames(view->front));
 	}
@@ -8918,6 +8923,31 @@ view_make_page(
 	/* Succeeded: the page is empty. */
 	*page = made;
 	return 0;
+}
+
+/*
+ * Tells whether a view with a window is to keep the display list over the
+ * scrolls that only move the boxes staying with the viewport:
+ * BROWSER_PAINT_FOLLOW=on, read once; any other value, and none, is off.
+ */
+static int
+view_paint_follow_asked(
+	void)
+{
+	static int asked = -1;
+	const char *value;
+	int made;
+
+	/* Read once (a race writes the same value). */
+	made = portable_atomic_load(&asked, PORTABLE_RELAXED);
+	if (made >= 0)
+		return made;
+	made = 0;
+	value = getenv("BROWSER_PAINT_FOLLOW");
+	if (value != NULL && strcmp(value, "on") == 0)
+		made = 1;
+	portable_atomic_store(&asked, made, PORTABLE_RELAXED);
+	return made;
 }
 
 /*

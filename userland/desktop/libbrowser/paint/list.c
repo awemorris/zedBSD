@@ -20360,8 +20360,8 @@ list_pins_apart(
 	int moving;
 	int layers;
 
-	/* Without a pin nothing moves. */
-	if (tree->pin_count <= 1U)
+	/* Only a list that may be kept over scrolls is looked through, and without a pin nothing moves. */
+	if (!tree->check_pins || tree->pin_count <= 1U)
 		return 0;
 	scaled = layout_sticky_scaled(tree);
 	if (scaled)
