@@ -839,7 +839,9 @@ struct paint_scroll {
 /*
  * What is opened around a box's drawing over a list (paint_around_begin):
  * for each box, the outermost first, where its items start, its group's item
- * (one that turns what is in it) and whether it clips or scales.
+ * (one that turns or filters what is in it) and whether it clips or scales;
+ * and where the first box's items start and the opacity of all the boxes, which
+ * fades what is drawn inside.
  */
 struct paint_around_box {
 	const struct layout_box *box;
@@ -853,6 +855,8 @@ struct paint_around_box {
 struct paint_around {
 	struct paint_around_box boxes[PAINT_AROUND_DEPTH];
 	int count;
+	size_t first;
+	float fade;
 };
 
 /* The one axis a linear gradient's color changes along (paint_gradient_axis; its bitmap may be one pixel across the other), 0 for both. */

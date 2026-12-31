@@ -3978,6 +3978,7 @@ page_paint_scroll_shown(
 	int user_x;
 	int user_y;
 	struct paint_around around;
+	int seen;
 	int across;
 	int down;
 	int error;
@@ -4003,6 +4004,11 @@ page_paint_scroll_shown(
 			return 0;
 		box = layout_box_of(tree, node);
 		if (box == NULL)
+			return 0;
+
+		/* The thumbs are a part of the box: one that is not seen shows none. */
+		seen = page_box_seen(box);
+		if (!seen)
 			return 0;
 		left = box->x + box->border[CSS_LEFT];
 		top = box->y + box->border[CSS_TOP];
@@ -4031,7 +4037,7 @@ page_paint_scroll_shown(
 		return 0;
 	}
 
-	/* An element's thumbs are cut as its content is: by the clipping boxes around it and its own padding box. */
+	/* An element's thumbs are cut, turned, filtered and faded as its content is: by the boxes around it and its own padding box. */
 	error = paint_around_begin(list, tree, box, 1, &around);
 	if (error != 0)
 		return error;
@@ -4080,13 +4086,11 @@ input_paint_ring(
 	struct layout_rect rect;
 	struct dom_element *element;
 	const struct layout_box *box;
-	const struct layout_box *walk;
-	float shown;
-	uint32_t color;
 	layout_unit gap;
 	size_t first;
 	uint32_t pin;
 	int found;
+	int seen;
 	struct paint_around around;
 	int error;
 
@@ -4109,16 +4113,14 @@ input_paint_ring(
 	if (box != NULL && box->node == &element->node && box->style->outline_style_declared)
 		return 0;
 
-	/* The ring is as see-through as the element: a control made invisible over what stands for it shows none. */
-	shown = 1.0f;
-	for (walk = box; walk != NULL; walk = walk->parent)
-		shown *= walk->style->opacity;
-	color = (uint32_t)((float)(INPUT_RING_COLOR >> 24) * shown + 0.5f);
-	if (color == 0)
+	/* A control made invisible over what stands for it shows none. */
+	seen = 1;
+	if (box != NULL)
+		seen = page_box_seen(box);
+	if (!seen)
 		return 0;
-	color = color << 24 | (INPUT_RING_COLOR & 0xffffffU);
 
-	/* Cut as the element is by the clipping boxes around it (not by its own, which the ring is outside of). */
+	/* Cut and faded as the element is by the boxes around it (not cut by its own clip, which the ring is outside of). */
 	error = paint_around_begin(list, tree, box, 0, &around);
 	if (error != 0)
 		return error;
@@ -4133,7 +4135,7 @@ input_paint_ring(
 		rect.width + 2 * gap,
 		rect.height + 2 * gap,
 		INPUT_RING_WIDTH * LAYOUT_UNIT,
-		color);
+		INPUT_RING_COLOR);
 	if (error != 0)
 		return error;
 
