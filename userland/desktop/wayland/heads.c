@@ -46,6 +46,7 @@
 
 #include "kwl.h"
 #include "compose.h"
+#include "confirm-ask.h"
 #include "displays.h"
 #include "extras.h"
 #include "half.h"
@@ -2265,9 +2266,10 @@ heads_record_extended(
 	/* The screen recording's cover and count of a window, which may be on this head (record-panel.c). */
 	kwl_record_panel_draw(server, command);
 
-	/* The head darkened while a system dialog shows on the output (admin-ask.c, key-ask-draw.c). */
+	/* The head darkened while a system dialog shows on the output (admin-ask.c, key-ask-draw.c, confirm-ask.c). */
 	kwl_admin_ask_draw_head(server, command);
 	kwl_key_ask_draw_head(server, command);
+	kwl_confirm_ask_draw_head(server, command);
 
 	/* The cursor where it reaches the head, and what the head shows kept for the next frame's choice. */
 	kwl_compose_cursor(server, command);

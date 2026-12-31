@@ -18,6 +18,7 @@
  */
 
 #include "kwl.h"
+#include "confirm-ask.h"
 #include "menu.h"
 #include "titlebar.h"
 #include "popup.h"
@@ -579,6 +580,13 @@ kwl_seat_motion_shell(
 		return 1;
 	}
 
+	/* And the dialog that confirms the person (confirm-ask.c). */
+	taken = kwl_confirm_ask_motion(server);
+	if (taken) {
+		kwl_cursor_frame(server, 0U);
+		return 1;
+	}
+
 	/* The recording's panel, while open, or the cover of its area has the pointer; it sets its own cursor (record-panel.c). */
 	taken = kwl_record_panel_motion(server);
 	if (taken)
@@ -750,6 +758,13 @@ kwl_seat_button_shell(
 
 	/* The security key's dialog too (key-ask-view.c). */
 	taken = kwl_key_ask_button(server, button, state);
+	if (taken) {
+		interactive_clear(server);
+		return 1;
+	}
+
+	/* And the dialog that confirms the person (confirm-ask.c). */
+	taken = kwl_confirm_ask_button(server, button, state);
 	if (taken) {
 		interactive_clear(server);
 		return 1;
@@ -1285,6 +1300,18 @@ kwl_seat_key(
 
 	/* The security key's dialog the same way (key-ask-view.c). */
 	taken = kwl_key_ask_key(server, key, state);
+	if (taken) {
+		/* A key of the person's: the screen's idle time starts over. */
+		server->lock_input_ms = kwl_milliseconds();
+		if (key == SEAT_KEY_L &&
+		    state != 0U &&
+		    (server->modifiers & SEAT_MODIFIER_SUPER) != 0U)
+			(void)kwl_lock(server, "key");
+		return;
+	}
+
+	/* The dialog that confirms the person the same way (confirm-ask.c). */
+	taken = kwl_confirm_ask_key(server, key, state);
 	if (taken) {
 		/* A key of the person's: the screen's idle time starts over. */
 		server->lock_input_ms = kwl_milliseconds();
