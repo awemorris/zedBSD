@@ -134,6 +134,7 @@ static void test_pin_wait(void);
 static void test_pin_past_five(void);
 static void test_recovery(void);
 static void test_confirm_pin_wait(void);
+static void test_no_password_chip(void);
 
 /* sessiond's own (main.c), for the test. */
 long long
@@ -202,7 +203,7 @@ main(void)
 		test_unlock_alongside, test_recent_unchanged, test_no_password, test_refusals, test_tries_kept,
 		test_chip_unjudged, test_chip_judged, test_chip_back, test_chip_accounts, test_secure_styles, test_secure_change,
 		test_enroll_fails, test_confirm_chip, test_confirm_chip_meanwhile, test_reasons,
-		test_no_password_styles, test_pin_wait, test_pin_past_five, test_recovery, test_confirm_pin_wait,
+		test_no_password_styles, test_pin_wait, test_pin_past_five, test_recovery, test_confirm_pin_wait, test_no_password_chip,
 	};
 	struct passwd *found;
 	unsigned index;
@@ -1835,4 +1836,33 @@ test_confirm_pin_wait(void)
 	say(&stage, "CHANGE CANCEL", 0, 1);
 	expect_line(&stage, "CHANGE FAIL canceled");
 	expect_clean(&stage);
+}
+
+/*
+ * 34: while the chip cannot check the PIN of an account without a password,
+ * for a while or until a new one is set, the recovery code is still offered
+ * and the password never is.
+ */
+static void
+test_no_password_chip(void)
+{
+	static struct test_stage stage;
+
+	test_shadow = "*passkey";
+	file_put(TEST_STYLES_PATH, "secure:password,pin");
+	stage_open(&stage);
+
+	/* Away for a while. */
+	unlock_pin(&stage, "say-chip-locked", "FAIL chip-gone");
+	session_styles(&stage, "STYLES recovery");
+	wait_ms(&stage, SESSIOND_CHIP_WAIT_MS + 100LL);
+	session_styles(&stage, "STYLES recovery secure-pin");
+
+	/* Away until a new PIN is set, with a security key beside it. */
+	unlock_pin(&stage, "say-chip-changed", "FAIL chip-gone");
+	wait_ms(&stage, SESSIOND_CHIP_WAIT_MS + 100LL);
+	session_styles(&stage, "STYLES recovery");
+	file_put(TEST_STYLES_PATH, "secure:password,pin,fido2");
+	session_styles(&stage, "STYLES recovery fido2");
+	unlock_recovery(&stage, "right-recovery", "OK");
 }
