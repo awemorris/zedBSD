@@ -274,13 +274,19 @@ inst_next_refusal(
 			reason = inst_whole_refusal(app, disk);
 		else
 			reason = inst_free_refusal(app, disk);
+
+		/* A way that is closed says why. */
 		if (reason != NULL)
 			return kl_tr(reason);
+
+		/* The way chosen is open. */
 		return NULL;
 	case INST_S4:
 		sized = inst_free_size(app, &bytes, &reason);
 		if (!sized)
 			return reason;
+
+		/* The size holds. */
 		return NULL;
 	case INST_S7:
 		needed = inst_root_needed(app, 0);
@@ -316,10 +322,14 @@ inst_next_refusal(
 			sized = inst_free_size(app, &bytes, &reason);
 			if (!sized)
 				return reason;
+
+			/* How many partitions the person has to agree to delete. */
 			removed = inst_removed_on(app, disk);
 			if (removed > 0U && !app->erase_agreed)
 				return kl_tr("Agree that the partitions listed are deleted.");
 		}
+
+		/* No helper may be running. */
 		refused = inst_helper_busy(app);
 		if (refused)
 			return kl_tr("Waiting for the installer's helper...");
@@ -438,6 +448,7 @@ inst_back(
 			inst_show(app, INST_S3);
 		else
 			inst_show(app, INST_S4);
+
 		break;
 	case INST_S7A:
 		inst_show(app, INST_S7);
@@ -605,6 +616,8 @@ inst_free_size(
 	kept = 0U;
 	if (disk->entries > removed)
 		kept = disk->entries - removed;
+
+	/* A table without three free entries cannot take the layout. */
 	if (kept + INST_NEW_PARTS > INST_ENTRIES_MAX) {
 		*reason = kl_tr("The disk's partition table has no room for three more partitions. Delete a partition.");
 		return 0;
@@ -687,6 +700,8 @@ inst_room_use(
 	disk = flow_disk(app);
 	if (disk == NULL)
 		return;
+
+	/* The free space chosen. */
 	chosen = inst_room_chosen(app, disk, &room);
 	if (!chosen)
 		return;
@@ -730,6 +745,8 @@ inst_part_mark(
 	disk = flow_disk(app);
 	if (disk == NULL || !app->has_selected)
 		return;
+
+	/* The probe's record of it. */
 	part = inst_part_find(&app->probe, &app->selected);
 	if (part == NULL)
 		return;
@@ -739,6 +756,8 @@ inst_part_mark(
 	if (removed && !marked) {
 		if (app->removed_count >= INST_REMOVED_MAX)
 			return;
+
+		/* The mark, at the end of the list. */
 		app->removed[app->removed_count] = app->selected;
 		app->removed_count++;
 	} else if (!removed && marked) {
@@ -787,6 +806,8 @@ inst_part_mark(
 				index = i;
 		}
 	}
+
+	/* Chooses it. */
 	inst_room_choose(app, &room[index]);
 }
 
@@ -1508,6 +1529,8 @@ flow_install_line(
 	if (same == 0) {
 		if (!app->may_have_written)
 			app->disk_unchanged = 1;
+
+		/* The word is not listed as a state. */
 		return;
 	}
 
@@ -1515,6 +1538,8 @@ flow_install_line(
 	same = strncmp(line, "STATE table written", 19U);
 	if (same == 0 && app->whole == 0)
 		flow_record_free(app);
+
+	/* Lists a state. */
 	same = strncmp(line, "STATE ", 6U);
 	if (same == 0) {
 		if (app->state_count < INST_STATES_MAX) {
@@ -1583,8 +1608,12 @@ flow_failed(
 	/* A failure past the check without the helper's word may have written the disk. */
 	same_check = strcmp(step, "check");
 	same_start = strcmp(step, "start");
-	if (!app->disk_unchanged && same_check != 0 && same_start != 0)
+	if (!app->disk_unchanged &&
+	    same_check != 0 &&
+	    same_start != 0)
 		app->may_have_written = 1;
+
+	/* The last page says what failed. */
 	inst_show(app, INST_S10);
 }
 
@@ -1616,6 +1645,8 @@ flow_root_bytes(
 	disk = flow_disk(app);
 	if (disk == NULL)
 		return 0;
+
+	/* The ESP and the swap partition of either layout. */
 	taken = INST_ESP_BYTES + inst_whole_swap_bytes(app, disk);
 
 	/* The whole disk: the tables' MiB come off too. */
@@ -1631,6 +1662,8 @@ flow_root_bytes(
 	/* Nothing left, or the root's room. */
 	if (bytes <= taken)
 		return 0;
+
+	/* What the two leave is the root's. */
 	return bytes - taken;
 }
 
@@ -1867,6 +1900,8 @@ flow_free_layout(
 	sized = inst_free_size(app, &bytes, &reason);
 	if (!sized)
 		return EINVAL;
+
+	/* The free space chosen. */
 	chosen = inst_room_chosen(app, disk, &room);
 	if (!chosen)
 		return EINVAL;
@@ -1884,6 +1919,8 @@ flow_free_layout(
 		marked = inst_part_removed(app, part);
 		if (!marked)
 			continue;
+
+		/* Its tuple, which the helper checks against the disk. */
 		inst_tuple_of(part, &tuple);
 		flow_tuple_text(&tuple, tuple_text, sizeof(tuple_text));
 		error = flow_append(request, INST_REQUEST_MAX, used, " %s", tuple_text);
@@ -1920,6 +1957,8 @@ flow_record_free(
 		marked = inst_part_removed(app, part);
 		if (!marked)
 			continue;
+
+		/* Its line, as S4 showed it. */
 		inst_part_line(disk, part, line, sizeof(line));
 		(void)snprintf(what, sizeof(what), "%s %s", kl_tr("Deleted:"), line);
 		flow_record_write(app, what);
@@ -1979,6 +2018,8 @@ flow_largest_room(
 		bytes = all[i].sectors * disk->sector_bytes;
 		if (bytes < least || bytes <= largest)
 			continue;
+
+		/* The largest so far. */
 		largest = bytes;
 		*room = all[i];
 	}
@@ -2023,15 +2064,21 @@ flow_size_set(
 	flow_size_tenths(tenths, text, sizeof(text));
 	error = inst_size_parse(text, &read_back);
 	least = inst_free_least_bytes(app);
-	if (error != 0 || (bytes >= least && read_back < least)) {
+	if (error != 0 ||
+	    (bytes >= least &&
+	     read_back < least)) {
 		/* The tenth above, when the free space chosen holds it. */
 		disk = flow_disk(app);
 		chosen = 0;
 		if (disk != NULL)
 			chosen = inst_room_chosen(app, disk, &room);
+
+		/* The tenth above, read back to check it. */
 		flow_size_tenths(tenths + 1U, text, sizeof(text));
 		error = inst_size_parse(text, &read_back);
-		if (error != 0 || !chosen || read_back > room.sectors * disk->sector_bytes)
+		if (error != 0 ||
+		    !chosen ||
+		    read_back > room.sectors * disk->sector_bytes)
 			(void)snprintf(text, sizeof(text), "%llu MiB", (unsigned long long)(bytes / INST_MIB));
 	}
 
@@ -2095,6 +2142,8 @@ flow_forget_gone(
 		part = inst_part_find(&app->probe, &app->removed[i]);
 		if (part == NULL)
 			continue;
+
+		/* Kept, in the same order. */
 		app->removed[kept] = app->removed[i];
 		kept++;
 	}
@@ -2102,6 +2151,8 @@ flow_forget_gone(
 	/* A mark gone changes what is deleted, so the agreement goes. */
 	if (kept != app->removed_count)
 		app->erase_agreed = 0;
+
+	/* The marks that are left. */
 	app->removed_count = kept;
 
 	/* The partition selected. */

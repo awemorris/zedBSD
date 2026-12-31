@@ -768,6 +768,8 @@ library_wanted(
 		if (song)
 			return 1;
 	}
+
+	/* No song's suffix. */
 	return 0;
 }
 

@@ -18,8 +18,14 @@
 
 #include <string.h>
 
-/* About how many bytes OpenGL ES keeps for one texel: the copy of its own and the device's image, four bytes each. */
-#define TEXTURE_TEXEL_BYTES	8U
+/*
+ * About how many bytes OpenGL ES keeps for one texel: four, in the device's
+ * image (its copy of its own is let go once the image has the level).
+ */
+#define TEXTURE_TEXEL_BYTES	4U
+
+/* A level of fewer bytes than this keeps OpenGL ES's own copy too (libGLESv2's GLES_LEVEL_KEEP). */
+#define TEXTURE_LEVEL_KEPT	(64U * 1024U)
 
 static struct webgl_object **texture_binding(struct webgl_context *context, GLenum target);
 static struct webgl_texture *texture_kind_bound(struct webgl_context *context, GLenum target, const char *function);
@@ -27,6 +33,7 @@ static void texture_name_delete(struct webgl_context *context, struct webgl_text
 static GLint *texture_parameter_place(struct webgl_texture *texture, GLenum parameter);
 static int texture_parameter_valid(GLenum parameter, GLint value);
 static unsigned texture_face(GLenum target);
+static uint64_t texture_level_bytes(GLsizei width, GLsizei height);
 static int texture_power_of_two(GLsizei side);
 static uint64_t texture_bytes_count(const struct webgl_texture *texture);
 static int texture_mipmap_check(struct webgl_context *context, const struct webgl_texture *texture, unsigned faces);
@@ -440,7 +447,7 @@ webgl_texture_bytes_with(
 {
 	const struct webgl_texture_level *old;
 	uint64_t bytes;
-	uint64_t texels;
+	uint64_t made;
 	unsigned face;
 
 	/* The level that is there goes. */
@@ -448,13 +455,13 @@ webgl_texture_bytes_with(
 	face = texture_face(target);
 	old = &texture->levels[face][level];
 	if (old->defined) {
-		texels = (uint64_t)old->width * (uint64_t)old->height;
-		bytes -= texels * TEXTURE_TEXEL_BYTES;
+		made = texture_level_bytes(old->width, old->height);
+		bytes -= made;
 	}
 
 	/* The new one comes. */
-	texels = (uint64_t)width * (uint64_t)height;
-	bytes += texels * TEXTURE_TEXEL_BYTES;
+	made = texture_level_bytes(width, height);
+	bytes += made;
 
 	/* Succeeded: the count. */
 	return bytes;
@@ -1012,6 +1019,29 @@ texture_power_of_two(
 	return 1;
 }
 
+/*
+ * About how many bytes OpenGL ES keeps of a level: the device's image, and,
+ * for a level too small to be let go, its own copy.  The layer offers colour
+ * textures of four bytes a texel there.
+ */
+static uint64_t
+texture_level_bytes(
+	GLsizei width,
+	GLsizei height)
+{
+	uint64_t bytes;
+
+	/* The image's. */
+	bytes = (uint64_t)width * (uint64_t)height * TEXTURE_TEXEL_BYTES;
+
+	/* A small level's copy stays. */
+	if (bytes < TEXTURE_LEVEL_KEPT)
+		bytes *= 2U;
+
+	/* Succeeded: the count. */
+	return bytes;
+}
+
 /* About how many bytes OpenGL ES keeps of all the levels of a texture. */
 static uint64_t
 texture_bytes_count(
@@ -1019,7 +1049,7 @@ texture_bytes_count(
 {
 	const struct webgl_texture_level *level;
 	uint64_t bytes;
-	uint64_t texels;
+	uint64_t made;
 	unsigned face;
 	unsigned index;
 
@@ -1030,8 +1060,8 @@ texture_bytes_count(
 			level = &texture->levels[face][index];
 			if (!level->defined)
 				continue;
-			texels = (uint64_t)level->width * (uint64_t)level->height;
-			bytes += texels * TEXTURE_TEXEL_BYTES;
+			made = texture_level_bytes(level->width, level->height);
+			bytes += made;
 		}
 	}
 

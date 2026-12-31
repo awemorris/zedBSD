@@ -5890,6 +5890,7 @@ window_trace(
 	vm_heap_visit(heap, &window->nonce_reader);
 	vm_heap_visit(heap, &window->prelude_registry);
 	vm_heap_visit(heap, &window->animation_hook);
+	vm_heap_visit(heap, &window->timeline_hook);
 	vm_heap_visit(heap, &window->transition_hook);
 	vm_heap_visit(heap, &window->media_hook);
 	vm_heap_visit(heap, &window->video_frame_hook);

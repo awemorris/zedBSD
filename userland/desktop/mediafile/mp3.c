@@ -179,6 +179,8 @@ mp3_open(
 	state = calloc(1, sizeof(*state));
 	if (state == NULL)
 		return ENOMEM;
+
+	/* Kept from here, so that closing the file frees it. */
 	file->state = state;
 	track = &file->tracks[0];
 
@@ -202,9 +204,13 @@ mp3_open(
 		state->first = state->position + header.size;
 	else
 		state->first = state->position;
+
+	/* Reads the header there. */
 	error = mp3_header_at(file, state, state->first, state->same, &audio, &found);
 	if (error != 0)
 		return error;
+
+	/* Without one, the first frame's header stands. */
 	if (!found)
 		audio = header;
 
@@ -270,10 +276,16 @@ mp3_open(
 		bytes = 0U;
 		if (state->end > state->first)
 			bytes = state->end - state->first;
+
+		/* So that the sum does not overflow. */
 		if (bytes > MP3_SIZE_LIMIT)
 			bytes = MP3_SIZE_LIMIT;
+
+		/* The bytes of sound over the bit rate. */
 		track->duration_us = mf_scale_us((int64_t)(bytes * 8U), state->bitrate);
 	}
+
+	/* The one track. */
 	file->track_count = 1;
 	file->duration_us = track->duration_us;
 
@@ -309,9 +321,13 @@ mp3_read(
 	error = mf_packet_room(file, header.size);
 	if (error != 0)
 		return error;
+
+	/* Reads the frame's bytes. */
 	error = mp3_window(file, state, state->position, header.size, &bytes);
 	if (error != 0)
 		return error;
+
+	/* Copies them out of the window. */
 	memcpy(file->buffer, bytes, header.size);
 
 	/* The packet, timed by the frames before it. */
@@ -361,6 +377,8 @@ mp3_seek(
 	limit = file->size / MP3_FRAME_MIN + 1U;
 	if (state->frames != 0U && state->frames < limit)
 		limit = state->frames;
+
+	/* No target past the last possible frame. */
 	if (target > limit)
 		target = limit;
 
@@ -425,6 +443,8 @@ mp3_trim_end(
 		error = mf_read_at(file, state->end - 128U, tag, 3U);
 		if (error != 0)
 			return error;
+
+		/* A tag there is left out of the frames. */
 		compared = memcmp(tag, "TAG", 3);
 		if (compared == 0)
 			state->end -= 128U;
@@ -435,12 +455,16 @@ mp3_trim_end(
 		error = mf_read_at(file, state->end - 32U, tag, sizeof(tag));
 		if (error != 0)
 			return error;
+
+		/* The footer names the tag. */
 		compared = memcmp(tag, "APETAGEX", 8);
 		if (compared == 0) {
 			length = mp3_le32(tag + 12);
 			flags = mp3_le32(tag + 20);
 			if ((flags & 0x80000000U) != 0U)
 				length += 32U;
+
+			/* Only a size that fits the file is believed. */
 			if (length >= 32U && length <= state->end - file->begin)
 				state->end -= length;
 		}
@@ -472,6 +496,8 @@ mp3_first_frame(
 		error = mp3_search(file, state, file->begin, 1, &at, header);
 		if (error == ENODATA)
 			return EINVAL;
+
+		/* A read's error. */
 		if (error != 0)
 			return error;
 	} else {
@@ -480,11 +506,17 @@ mp3_first_frame(
 		error = mp3_header_at(file, state, at, 0U, header, &found);
 		if (error != 0)
 			return error;
+
+		/* Not two frames in a row: not MP3. */
 		if (!found)
 			return EINVAL;
+
+		/* The second frame's header must follow. */
 		error = mp3_header_at(file, state, at + header->size, header->word & MP3_HEADER_SAME, &next, &found);
 		if (error != 0)
 			return error;
+
+		/* Not two frames in a row: not MP3. */
 		if (!found)
 			return EINVAL;
 	}
@@ -521,6 +553,8 @@ mp3_record_read(
 	size = header->size;
 	if (state->position > file->size || size > file->size - state->position)
 		return 0;
+
+	/* Reads the first frame's bytes. */
 	error = mp3_window(file, state, state->position, size, &frame);
 	if (error != 0)
 		return error;
@@ -530,6 +564,8 @@ mp3_record_read(
 	mp3_record_xing(frame, size, at, record);
 	if (!record->present && header->crc)
 		mp3_record_xing(frame, size, at + 2U, record);
+
+	/* A record found needs no further look. */
 	if (record->present)
 		return 0;
 
@@ -567,13 +603,19 @@ mp3_record_xing(
 	/* The name and the four bytes of flags. */
 	if (size < at + 8U)
 		return;
+
+	/* The two names of the record. */
 	xing = memcmp(frame + at, "Xing", 4);
 	info = memcmp(frame + at, "Info", 4);
 	if (xing != 0 && info != 0)
 		return;
+
+	/* A record is here; Info names a constant bit rate. */
 	record->present = 1;
 	if (info == 0)
 		record->constant = 1;
+
+	/* The flags say which fields follow. */
 	flags = mf_be32(frame + at + 4U);
 	at += 8U;
 
@@ -581,6 +623,8 @@ mp3_record_xing(
 	if ((flags & 1U) != 0U) {
 		if (size < at + 4U)
 			return;
+
+		/* The frame count. */
 		record->frames = mf_be32(frame + at);
 		at += 4U;
 	}
@@ -589,6 +633,8 @@ mp3_record_xing(
 	if ((flags & 2U) != 0U) {
 		if (size < at + 4U)
 			return;
+
+		/* The byte count. */
 		record->bytes = mf_be32(frame + at);
 		at += 4U;
 	}
@@ -597,6 +643,8 @@ mp3_record_xing(
 	if ((flags & 4U) != 0U) {
 		if (size < at + MP3_TOC_SIZE)
 			return;
+
+		/* The table. */
 		memcpy(record->toc, frame + at, MP3_TOC_SIZE);
 		record->have_toc = 1;
 		at += MP3_TOC_SIZE;
@@ -609,11 +657,15 @@ mp3_record_xing(
 	/* The encoder's name; only those that write the LAME record have the delay and the padding after it. */
 	if (size < at + 24U)
 		return;
+
+	/* The encoder's name starts the LAME record. */
 	lame = frame + at;
 	lame_name = memcmp(lame, "LAME", 4);
 	lavf_name = memcmp(lame, "Lavf", 4);
 	lavc_name = memcmp(lame, "Lavc", 4);
-	if (lame_name != 0 && lavf_name != 0 && lavc_name != 0)
+	if (lame_name != 0 &&
+	    lavf_name != 0 &&
+	    lavc_name != 0)
 		return;
 
 	/* Twelve bits of delay and twelve of padding, 21 bytes after the name. */
@@ -642,6 +694,8 @@ mp3_probe_constant(
 		error = mp3_header_at(file, state, at, state->same, &header, &found);
 		if (error != 0)
 			return error;
+
+		/* No further frame: the answer stands. */
 		if (!found)
 			break;
 
@@ -650,6 +704,8 @@ mp3_probe_constant(
 			*constant = 0;
 			break;
 		}
+
+		/* On to the next frame. */
 		at += header.size;
 	}
 
@@ -681,15 +737,23 @@ mp3_window(
 
 	/* Otherwise a window from the offset on. */
 	if (!inside) {
-		if (offset > file->size || size > file->size - offset || size > MP3_WINDOW)
+		if (offset > file->size ||
+		    size > file->size - offset ||
+		    size > MP3_WINDOW)
 			return EINVAL;
+
+		/* A whole window, or what is left of the file. */
 		length = file->size - offset;
 		if (length > MP3_WINDOW)
 			length = MP3_WINDOW;
+
+		/* Nothing is in the window until the read succeeds. */
 		state->window_length = 0U;
 		error = mf_read_at(file, offset, state->window, (size_t)length);
 		if (error != 0)
 			return error;
+
+		/* The window now holds those bytes. */
 		state->window_offset = offset;
 		state->window_length = (size_t)length;
 	}
@@ -729,6 +793,8 @@ mp3_header_at(
 	error = mp3_header_read(bytes, header);
 	if (error != 0)
 		return 0;
+
+	/* A header of another stream does not count. */
 	if (same != 0U && (header->word & MP3_HEADER_SAME) != same)
 		return 0;
 
@@ -766,6 +832,8 @@ mp3_search(
 		error = mp3_header_at(file, state, at, state->same, header, &found);
 		if (error != 0)
 			return error;
+
+		/* Another byte. */
 		if (!found)
 			continue;
 
@@ -773,6 +841,8 @@ mp3_search(
 		rest = state->end - at;
 		if (header->size > rest)
 			continue;
+
+		/* One frame that ends at the end is enough then. */
 		if (ending && header->size == rest) {
 			*found_at = at;
 			return 0;
@@ -782,6 +852,8 @@ mp3_search(
 		error = mp3_header_at(file, state, at + header->size, header->word & MP3_HEADER_SAME, &next, &found);
 		if (error != 0)
 			return error;
+
+		/* Two in a row. */
 		if (found) {
 			*found_at = at;
 			return 0;
@@ -824,6 +896,8 @@ mp3_next(
 		error = mp3_search(file, state, state->position + 1U, 1, &at, header);
 		if (error != 0)
 			return error;
+
+		/* The reading is at the frame found. */
 		state->position = at;
 		*skipped = 1;
 	}
@@ -874,6 +948,8 @@ mp3_mark(
 		marks = realloc(state->marks, room * sizeof(*marks));
 		if (marks == NULL)
 			return ENOMEM;
+
+		/* The larger list is kept. */
 		state->marks = marks;
 		state->mark_room = room;
 	}
@@ -902,6 +978,8 @@ mp3_walk(
 	mark = target / MP3_MARK_FRAMES;
 	if (mark >= state->mark_count)
 		mark = state->mark_count - 1U;
+
+	/* Starts at the mark. */
 	state->position = state->marks[mark];
 	state->frame = mark * MP3_MARK_FRAMES;
 	state->exact = 1;
@@ -911,8 +989,12 @@ mp3_walk(
 		error = mp3_next(file, state, &header, &skipped);
 		if (error == ENODATA)
 			break;
+
+		/* A read's error. */
 		if (error != 0)
 			return error;
+
+		/* Passes the frame. */
 		error = mp3_advance(state, &header);
 		if (error != 0)
 			return error;
@@ -952,7 +1034,9 @@ mp3_jump(
 		/* The frames of a constant rate have the same bytes on average, padding and all. */
 		per_second = (uint64_t)(state->samples / 8U) * state->bitrate;
 		offset = state->first + target / state->rate * per_second + target % state->rate * per_second / state->rate;
-	} else if (state->have_toc && state->frames != 0U && target < state->frames) {
+	} else if (state->have_toc &&
+	           state->frames != 0U &&
+	           target < state->frames) {
 		/* The table gives the place of each hundredth of the stream in 256ths of its bytes. */
 		scaled = target * MP3_TOC_SIZE;
 		index = scaled / state->frames;
@@ -960,6 +1044,8 @@ mp3_jump(
 		high = 256.0;
 		if (index + 1U < MP3_TOC_SIZE)
 			high = (double)state->toc[index + 1U];
+
+		/* Between the two hundredths' places, and into bytes. */
 		place = low + (high - low) * (double)(scaled % state->frames) / (double)state->frames;
 		offset = state->toc_start + (uint64_t)(place / 256.0 * (double)state->toc_bytes);
 	}
@@ -973,9 +1059,13 @@ mp3_jump(
 		offset -= 4U;
 	else
 		offset = state->first;
+
+	/* Looks for frames there. */
 	error = mp3_search(file, state, offset, 1, &at, &header);
 	if (error == ENODATA)
 		return 0;
+
+	/* A read's error. */
 	if (error != 0)
 		return error;
 

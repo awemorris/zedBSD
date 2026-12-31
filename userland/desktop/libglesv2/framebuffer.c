@@ -671,9 +671,11 @@ gles_framebuffers_release(
 }
 
 /*
- * Brings the levels on the CPU that framebuffer objects drew into (every
- * layer of each) up to date with the texture's image, before the CPU
- * changes the texture.  Returns 0, or -1 with the error recorded.
+ * Brings the levels newer on the device (drawn into by framebuffer objects,
+ * or let go on the CPU; every layer of each) back to the CPU from the
+ * texture's image, before the CPU changes the texture.  A context without a
+ * draw surface reads them in an upload of its own.  Returns 0, or -1 with
+ * the error recorded (none on a lost device).
  */
 int
 gles_texture_fetch(
@@ -684,6 +686,7 @@ gles_texture_fetch(
 	struct zegl_surface *surface;
 	VkImageMemoryBarrier barrier;
 	VkBufferImageCopy copy;
+	VkCommandBuffer command;
 	VkBuffer buffer;
 	VkDeviceSize offset;
 	VkImageAspectFlags copy_aspect;
@@ -700,6 +703,7 @@ gles_texture_fetch(
 	unsigned index;
 	GLint image_level;
 	int written;
+	int failed;
 	int status;
 	EGLint error;
 
@@ -708,7 +712,7 @@ gles_texture_fetch(
 	if (state == NULL)
 		return -1;
 
-	/* Nothing drawn into since the last read, or no image. */
+	/* Nothing newer on the device, or no image. */
 	written = 0;
 	for (face = 0U; face < GLES_FACES; face++) {
 		if (texture->gpu_levels[face] != 0U)
@@ -730,23 +734,31 @@ gles_texture_fetch(
 		}
 	}
 
-	/* The frame of the draw surface, which drew into it, with no pass open. */
-	surface = context->draw;
-	if (surface == NULL) {
-		memset(texture->gpu_levels, 0, sizeof(texture->gpu_levels));
-		return 0;
-	}
-
-	/* No pass open in the frame. */
-	gles_target_close(state);
-	error = zegl_frame_begin(surface);
-	if (error != EGL_SUCCESS) {
-		gles_error(context, GL_OUT_OF_MEMORY);
+	/* A lost device gives nothing back, and records no error of its own. */
+	if (state->display->lost)
 		return -1;
-	}
 
-	/* Nor the surface's. */
-	framebuffer_leave(state, surface);
+	/* The frame of the draw surface with no pass open, else an upload of its own. */
+	surface = context->draw;
+	if (surface != NULL) {
+		gles_target_close(state);
+		error = zegl_frame_begin(surface);
+		if (error != EGL_SUCCESS) {
+			gles_error(context, GL_OUT_OF_MEMORY);
+			return -1;
+		}
+
+		/* Nor the surface's pass. */
+		framebuffer_leave(state, surface);
+		command = surface->command;
+	} else {
+		status = gles_upload_begin(state);
+		if (status != 0) {
+			gles_error(context, GL_OUT_OF_MEMORY);
+			return -1;
+		}
+		command = state->upload;
+	}
 
 	/* A depth format is copied from its depth aspect; a barrier names every aspect it has. */
 	format = texture->image_format;
@@ -759,7 +771,7 @@ gles_texture_fetch(
 			whole_aspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
 	}
 
-	/* Each level drawn into, copied out with every layer between two layout changes (its rows are GL's already). */
+	/* Each level newer there, copied out with every layer between two layout changes (its rows are GL's already). */
 	memset(mapped, 0, sizeof(mapped));
 	for (index = 0U; index < GLES_FACES * GLES_LEVELS; index++) {
 		face = index / GLES_LEVELS;
@@ -794,7 +806,7 @@ gles_texture_fetch(
 		/* Ready to be copied. */
 		memset(&barrier, 0, sizeof(barrier));
 		barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-		barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
 		barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
 		barrier.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 		barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -806,8 +818,8 @@ gles_texture_fetch(
 		barrier.subresourceRange.levelCount = 1U;
 		barrier.subresourceRange.baseArrayLayer = base_layer;
 		barrier.subresourceRange.layerCount = layers;
-		vkCmdPipelineBarrier(surface->command,
-				     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+		vkCmdPipelineBarrier(command,
+				     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
 				     VK_PIPELINE_STAGE_TRANSFER_BIT,
 				     0U,
 				     0U,
@@ -827,13 +839,13 @@ gles_texture_fetch(
 		copy.imageExtent.width = (uint32_t)level->width;
 		copy.imageExtent.height = (uint32_t)level->height;
 		copy.imageExtent.depth = slices;
-		vkCmdCopyImageToBuffer(surface->command, texture->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1U, &copy);
+		vkCmdCopyImageToBuffer(command, texture->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1U, &copy);
 
 		/* A depth and stencil format's stencil indices after the depths (4 bytes a texel; the level keeps 8). */
 		if (format->stencil) {
 			copy.bufferOffset = offset + bytes / format->bytes * 4U;
 			copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
-			vkCmdCopyImageToBuffer(surface->command, texture->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1U, &copy);
+			vkCmdCopyImageToBuffer(command, texture->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1U, &copy);
 		}
 
 		/* Back to be sampled. */
@@ -841,20 +853,31 @@ gles_texture_fetch(
 		barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
 		barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 		barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-		vkCmdPipelineBarrier(surface->command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,
+		vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,
 				     0U, 0U, NULL, 0U, NULL, 1U, &barrier);
 	}
 
-	/* Done before the bytes are read; the memory objects' images taken go back outside with it. */
-	gles_memory_release(state);
-	surface->recorded = 1;
-	error = zegl_frame_flush(surface);
-	if (error != EGL_SUCCESS) {
-		gles_error(context, GL_OUT_OF_MEMORY);
-		return -1;
+	/* Done before the bytes are read; the memory objects' images taken go back outside with the frame's. */
+	if (surface != NULL) {
+		gles_memory_release(state);
+		surface->recorded = 1;
+		error = zegl_frame_flush(surface);
+		if (error != EGL_SUCCESS) {
+			if (!state->display->lost)
+				gles_error(context, GL_OUT_OF_MEMORY);
+			return -1;
+		}
+	} else {
+		status = gles_upload_end(state);
+		if (status != 0) {
+			if (!state->display->lost)
+				gles_error(context, GL_OUT_OF_MEMORY);
+			return -1;
+		}
 	}
 
-	/* Each level's bytes into place (a level made without data has no pixels yet). */
+	/* Each level's bytes into place (a level made without data, or let go, has no pixels yet). */
+	failed = 0;
 	for (index = 0U; index < GLES_FACES * GLES_LEVELS; index++) {
 		if (mapped[index] == NULL)
 			continue;
@@ -867,7 +890,8 @@ gles_texture_fetch(
 			pixels = malloc(bytes + 1U);
 			if (pixels == NULL) {
 				gles_error(context, GL_OUT_OF_MEMORY);
-				return -1;
+				failed = 1;
+				break;
 			}
 
 			/* The level keeps them. */
@@ -882,13 +906,17 @@ gles_texture_fetch(
 		}
 	}
 
-	/* The CPU's copy is the newest again. */
-	memset(texture->gpu_levels, 0, sizeof(texture->gpu_levels));
+	/* The CPU's copy is the newest again, unless a level did not come back. */
+	if (!failed)
+		memset(texture->gpu_levels, 0, sizeof(texture->gpu_levels));
 
 	/* Everything recorded before is done: the frame's resources are free again. */
-	gles_frame_finished(state, 1);
+	if (surface != NULL)
+		gles_frame_finished(state, 1);
+	if (failed)
+		return -1;
 
-	/* Succeeded: each level drawn into is what the device drew. */
+	/* Succeeded: each level newer there is on the CPU. */
 	return 0;
 }
 

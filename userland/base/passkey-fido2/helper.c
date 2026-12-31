@@ -526,6 +526,7 @@ helper_assert(
 	int tapped;
 	int found;
 	int waited;
+	int probed;
 	int error;
 
 	/* The silent question: which key holds one of the credentials (without the user, without the PIN). */
@@ -574,11 +575,20 @@ helper_assert(
 			waited = helper_wait_fresh_card(devices, taps, &slot);
 			if (waited != 0)
 				break;
+
+			/* The card that came; one that will not open is waited past. */
 			error = helper_open_card(devices, slot, &key);
 			if (error != 0)
 				continue;
+
+			/* Asked whether it holds one of the account's keys. */
 			error = pk_ctap2_get_assertion(&key.device, &request, &reply);
-			if (error == 0 && helper_probe_ok(&reply)) {
+			probed = 0;
+			if (error == 0)
+				probed = helper_probe_ok(&reply);
+
+			/* One of them: the wait is over. */
+			if (probed) {
 				found = 1;
 				break;
 			}
@@ -596,6 +606,8 @@ helper_assert(
 			helper_fail("canceled");
 		else
 			helper_fail("no-key");
+
+		/* The answer is given. */
 		return;
 	}
 

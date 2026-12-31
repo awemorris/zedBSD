@@ -71,9 +71,13 @@ sudoers_match(
 			error = sudoers_applies(rules, spec, request, lookup, &applies);
 			if (error != 0)
 				return error;
+
+			/* The list these specs share. */
 			users_first = spec->users.first;
 			looked = 1;
 		}
+
+		/* A spec of another user says nothing. */
 		if (!applies)
 			continue;
 
@@ -82,6 +86,8 @@ sudoers_match(
 			answer->listed = 1;
 			if (spec->all)
 				answer->any_all_commands = 1;
+
+			/* A spec without a password. */
 			if (spec->no_password)
 				answer->any_no_password = 1;
 			else
@@ -96,22 +102,35 @@ sudoers_match(
 		error = match_runas(rules, spec, request, lookup, &runs);
 		if (error != 0)
 			return error;
+
+		/* Another target's spec says nothing. */
 		if (!runs)
 			continue;
+
+		/* The command it names. */
 		error = match_command(rules, spec, request, lookup, &matches);
 		if (error != 0)
 			return error;
+
+		/* Another command's spec says nothing. */
 		if (!matches)
 			continue;
 
 		/* The last one so far decides. */
-		answer->allowed = !spec->negated;
-		answer->all_commands = !spec->negated && spec->all;
-		answer->no_password = !spec->negated && spec->no_password;
+		answer->allowed = 0;
+		answer->all_commands = 0;
+		answer->no_password = 0;
+		if (!spec->negated) {
+			answer->allowed = 1;
+			answer->all_commands = spec->all;
+			answer->no_password = spec->no_password;
+		}
 	}
 
 	/* -v asks only when every one of them says NOPASSWD:. */
-	answer->every_no_password = answer->listed && !some_password;
+	answer->every_no_password = 0;
+	if (answer->listed && !some_password)
+		answer->every_no_password = 1;
 
 	/* Succeeded: the rules have answered. */
 	return 0;
@@ -176,6 +195,8 @@ match_users(
 			error = lookup->group(word, &gid);
 			if (error != 0 && error != ENOENT)
 				return error;
+
+			/* The group's members match. */
 			if (error == 0)
 				hit = match_member(groups, group_count, gid);
 		} else {
@@ -188,10 +209,14 @@ match_users(
 				error = lookup->user(word, &found_uid);
 				if (error != 0 && error != ENOENT)
 					return error;
+
+				/* A name of the caller's own ID is the caller. */
 				if (error == 0 && found_uid == uid)
 					hit = 1;
 			}
 		}
+
+		/* A name that matches decides. */
 		if (hit)
 			*listed = !item->negated;
 	}
@@ -228,9 +253,13 @@ match_groups(
 			error = lookup->group(rules->text + item->name, &found_gid);
 			if (error != 0 && error != ENOENT)
 				return error;
+
+			/* A group of the same ID matches. */
 			if (error == 0 && found_gid == gid)
 				hit = 1;
 		}
+
+		/* A name that matches decides. */
 		if (hit)
 			*listed = !item->negated;
 	}
@@ -283,8 +312,12 @@ match_runas(
 	if (!spec->runas_written) {
 		if (request->target_uid != 0)
 			return 0;
+
+		/* A group the target is not of is refused. */
 		if (request->group_given && !own_group)
 			return 0;
+
+		/* The rule runs root as it is. */
 		*runs = 1;
 		return 0;
 	}
@@ -293,17 +326,25 @@ match_runas(
 	if (spec->runas_users.count == 0U) {
 		if (request->target_uid != request->uid)
 			return 0;
+
+		/* Without -g nothing more is asked. */
 		if (!request->group_given) {
 			*runs = 1;
 			return 0;
 		}
+
+		/* Without a list of groups, only the target's own group. */
 		if (spec->runas_groups.count == 0U) {
 			*runs = own_group;
 			return 0;
 		}
+
+		/* The group list decides. */
 		error = match_groups(rules, &spec->runas_groups, request->target_group, lookup, runs);
 		if (error != 0)
 			return error;
+
+		/* A failed look is said. */
 		return 0;
 	}
 
@@ -311,18 +352,26 @@ match_runas(
 	error = match_users(rules, &spec->runas_users, request->target, request->target_uid, request->target_groups, request->target_group_count, lookup, &listed);
 	if (error != 0)
 		return error;
+
+	/* A target not named is refused. */
 	if (!listed)
 		return 0;
+
+	/* Without -g the users' list is all. */
 	if (!request->group_given) {
 		*runs = 1;
 		return 0;
 	}
+
+	/* The groups of the list, when there is one. */
 	listed = 0;
 	if (spec->runas_groups.count != 0U) {
 		error = match_groups(rules, &spec->runas_groups, request->target_group, lookup, &listed);
 		if (error != 0)
 			return error;
 	}
+
+	/* Named, or the target's own group. */
 	if (listed || own_group)
 		*runs = 1;
 
@@ -354,8 +403,12 @@ match_command(
 	error = lookup->path(rules->text + spec->path, resolved, sizeof(resolved));
 	if (error == ENOENT)
 		return 0;
+
+	/* A failed look is said. */
 	if (error != 0)
 		return error;
+
+	/* The same canonical path. */
 	differs = strcmp(resolved, request->path);
 	if (differs != 0)
 		return 0;
@@ -391,12 +444,16 @@ match_arguments(
 	if (spec->arguments == SUDOERS_ARGUMENTS_NONE) {
 		if (count != 0U)
 			return 0;
+
+		/* None were given. */
 		return 1;
 	}
 
 	/* The same words, as many of them. */
 	if (count != spec->words.count)
 		return 0;
+
+	/* Each word in its place. */
 	for (index = 0; index < count; index++) {
 		differs = strcmp(rules->text + rules->words[spec->words.first + index], arguments[index]);
 		if (differs != 0)

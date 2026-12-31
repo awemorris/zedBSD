@@ -95,8 +95,8 @@ static uint64_t tags_be64(const unsigned char *bytes);
 /*
  * Reads the tags of a file.  Returns 0 (tags holds what the file says;
  * what it does not say is empty, 0 or NULL), or an errno value: the file's
- * own, EINVAL for one that is neither a WAVE or MP3 file mediafile reads
- * nor an MP4 with a movie box, EFBIG for a movie box larger than read,
+ * own, EINVAL for one that is neither a WAVE, FLAC or MP3 file mediafile
+ * reads nor an MP4 with a movie box, EFBIG for a movie box larger than read,
  * ENOMEM.
  */
 int
@@ -120,6 +120,8 @@ mu_tags_read(
 	fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (fd < 0)
 		return errno;
+
+	/* Reads the first bytes. */
 	got = pread(fd, head, sizeof(head), 0);
 	wave = 0;
 	mp3 = 0;
@@ -127,11 +129,19 @@ mu_tags_read(
 		wave = tags_is_wave(head);
 		mp3 = tags_is_mp3(head);
 	}
+
+	/* A WAVE file is read with mediafile alone. */
 	if (wave) {
 		(void)close(fd);
 		error = mu_tags_sound(path, tags);
-		return error;
+		if (error != 0)
+			return error;
+
+		/* Succeeded: a WAVE file has no tags to read. */
+		return 0;
 	}
+
+	/* Looks for FLAC, past any ID3 tags. */
 	flac = tags_find_flac(fd, &begin);
 	if (flac)
 		error = tags_read_flac(path, fd, begin, tags);
@@ -139,6 +149,8 @@ mu_tags_read(
 		error = tags_read_mp3(path, fd, tags);
 	else
 		error = tags_read_mp4(fd, tags);
+
+	/* The file is read; a failure to read it is the answer. */
 	(void)close(fd);
 	if (error != 0)
 		return error;
@@ -173,6 +185,8 @@ mu_tags_sound(
 		track = media_file_track(file, index);
 		if (track == NULL)
 			continue;
+
+		/* A file with sound is a song. */
 		if (track->kind == MEDIA_TRACK_AUDIO)
 			tags->has_sound = 1;
 		else if (track->kind == MEDIA_TRACK_VIDEO)
@@ -201,7 +215,10 @@ mu_tags_text(
 
 	/* The bytes up to the end, a NUL or a control character, within the field. */
 	length = 0;
-	while (length < size && length < MU_TEXT_MAX - 1U && value[length] >= 0x20U && value[length] != 0x7fU)
+	while (length < size &&
+	       length < MU_TEXT_MAX - 1U &&
+	       value[length] >= 0x20U &&
+	       value[length] != 0x7fU)
 		length++;
 
 	/* Not ending inside a character: the continuation bytes of a cut character go. */
@@ -239,7 +256,17 @@ tags_is_wave(
 	/* The container's name and the form's. */
 	riff = memcmp(head, "RIFF", 4);
 	wave = memcmp(head + 8, "WAVE", 4);
-	return riff == 0 && wave == 0;
+
+	/* Another container, or another form. */
+	if (riff != 0)
+		return 0;
+
+	/* Another form is not WAVE. */
+	if (wave != 0)
+		return 0;
+
+	/* Succeeded: a WAVE file. */
+	return 1;
 }
 
 /* Tells whether a file is FLAC: "fLaC" at its start or after the ID3v2 tags there, its place in begin. */
@@ -261,13 +288,19 @@ tags_find_flac(
 		got = pread(fd, header, sizeof(header), (off_t)at);
 		if (got != (ssize_t)sizeof(header))
 			break;
+
+		/* A tag starts with "ID3"; anything else is the stream. */
 		compared = memcmp(header, "ID3", 3);
 		if (compared != 0 || ((header[6] | header[7] | header[8] | header[9]) & 0x80U) != 0U)
 			break;
+
+		/* The tag's whole size, with its footer when there is one. */
 		length = TAGS_ID3_HEADER + (((uint64_t)header[6] << 21) | ((uint64_t)header[7] << 14) |
 					    ((uint64_t)header[8] << 7) | header[9]);
 		if ((header[5] & 0x10U) != 0U)
 			length += TAGS_ID3_HEADER;
+
+		/* The next tag or the stream follows. */
 		at += length;
 	}
 
@@ -275,6 +308,8 @@ tags_find_flac(
 	got = pread(fd, header, 4U, (off_t)at);
 	if (got != 4)
 		return 0;
+
+	/* Another stream is not FLAC. */
 	compared = memcmp(header, "fLaC", 4);
 	if (compared != 0)
 		return 0;
@@ -303,11 +338,19 @@ tags_read_flac(
 	error = mu_tags_sound(path, tags);
 	if (error != 0)
 		return error;
+
+	/* The file's size. */
 	error = fstat(fd, &status);
 	if (error != 0)
 		return errno;
+
+	/* What the blocks say. */
 	error = mu_tags_flac(fd, begin, (uint64_t)status.st_size, tags);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the song's tags are read. */
+	return 0;
 }
 
 /* Tells whether a file's first bytes are an MP3's: an ID3v2 tag, or a frame's eleven sync bits. */
@@ -321,7 +364,17 @@ tags_is_mp3(
 	tag = memcmp(head, "ID3", 3);
 	if (tag == 0)
 		return 1;
-	return head[0] == 0xffU && (head[1] & 0xe0U) == 0xe0U;
+
+	/* The first byte of the sync, then its three bits of the second. */
+	if (head[0] != 0xffU)
+		return 0;
+
+	/* The second byte's sync bits. */
+	if ((head[1] & 0xe0U) != 0xe0U)
+		return 0;
+
+	/* Succeeded: a frame's sync. */
+	return 1;
 }
 
 /*
@@ -342,11 +395,19 @@ tags_read_mp3(
 	error = mu_tags_sound(path, tags);
 	if (error != 0)
 		return error;
+
+	/* The file's size. */
 	error = fstat(fd, &status);
 	if (error != 0)
 		return errno;
+
+	/* What the tags say. */
 	error = mu_tags_id3(fd, (uint64_t)status.st_size, tags);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the song's tags are read. */
+	return 0;
 }
 
 /* Reads the movie box of an MP4 and its tags into tags; 0 or an errno value. */
@@ -647,6 +708,8 @@ tags_item(
 	found = tags_child(item->payload, item->size, TAGS_DATA, &data);
 	if (!found || data.size < TAGS_DATA_HEAD)
 		return;
+
+	/* The value and its length. */
 	value = data.payload + TAGS_DATA_HEAD;
 	size = data.size - TAGS_DATA_HEAD;
 

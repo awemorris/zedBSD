@@ -148,11 +148,17 @@ authenticate(
 			authenticate_failed(record, "no password given");
 			if (failure == ENOTTY)
 				return ENOTTY;
+
+			/* Any other failure to read refuses. */
 			return EACCES;
 		}
 
 		/* The check erases the password whatever it answers. */
-		empty = password[0] == '\0';
+		empty = 0;
+		if (password[0] == '\0')
+			empty = 1;
+
+		/* Checked, and both copies of the secret erased. */
 		error = login_verify(name, password, &account, buffer, sizeof(buffer));
 		explicit_bzero(buffer, sizeof(buffer));
 		explicit_bzero(password, sizeof(password));
@@ -163,6 +169,8 @@ authenticate(
 		reason = "wrong password";
 		if (empty)
 			reason = "no password given";
+
+		/* The log says which it was. */
 		authenticate_failed(record, reason);
 		(void)sleep(AUTHENTICATE_PAUSE);
 		if (index + 1 < tries)

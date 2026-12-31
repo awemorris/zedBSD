@@ -522,7 +522,11 @@ mount and, at most once a minute, when a request comes, if the server tells it.
 The kernel's node 1 is the top of the folders.  The mount is read-only unless
 the one who mounts gives a directory for what is not sent (`edits`, see
 "Writing"); the children give none yet, so the kernel refuses changes with
-`EROFS`.  The permissions of the server that anybody
+`EROFS`.  The owner of a mount is told from a thread of the mount of a change
+that is not on the server and stuck, or no more (`troubled`, see "Writing").
+`rf_mount_unsent_list` lists every change of this run that is not on the
+server; `rf_mount_unsent` counts them, with those an earlier run left.  The
+permissions of the server that anybody
 has are the user's: a mode is `(m | m >> 3 | m >> 6) & 7` as the owner's bits and
 the rest as told; without a mode, 0644 for a file and 0755 for a directory.
 A time the server did not tell is the modification time's.
@@ -687,90 +691,221 @@ that are there (`content.c`, `change*.c`, `edit.c`).  Making, removing and
 renaming are not done yet (`EOPNOTSUPP`).  No child gives that directory yet,
 so every mount is read-only.
 
-A change keeps the whole file on the disk until the server has it:
+### A change and its record
 
-1. **MODIFY**: every unit of the open file is already there.  The units of the
-   bytes are hashed in memory (64 KiB each, at most 10 seconds; an unknown one
-   is sent), the record is written and flushed, the copy's file moves into the
-   changes' directory, and only then is the request answered.  Any failure
-   answers `ENOSPC` or `EIO` and changes nothing.  A server that only reads
-   refuses with `EROFS`.  A truncating open begins an empty change and does not
-   touch the server; if its answer is not taken (`UNUSED`) and nothing of it
-   was sent yet, the change goes.
-2. **While a change is there**, the file is served from it: an open asks the
-   server nothing, so it works while the connection is lost, and the name shows
-   the change's size and times.  The name and the folders above it stay also
-   when the server says that they are not there, though the folder's list no
-   longer has the name; so a file that is opened again goes on in the same
-   change.
-3. **Release**: the bytes are flushed, the record says `CLOSED`, and one of two
-   sender threads sends the file.  It writes into the server's file only while
-   that file is the version the change began from: first what the file grew by
-   past the server's end, then only the units whose hash differs, then the size
-   (cut only after another look at the open file) and the flush, sets the time
-   on the open file,
-   and closes it.  The version becomes the change's own only from what the open
-   file tells, when the size is one the change's writing can have left; a look
-   at the name then checks that it shows that version.  A version that is not
-   the change's own blocks the change; so do errors that would not go away
-   (`EACCES`, `ENOSPC`, `ENOENT`, ...).  A
-   lost connection is tried again, after 1 second and then less often, at most
-   every 30 seconds.  A blocked change is tried again once when it is synced or
-   changed and released again.
-   A flush is given 20 seconds without progress, and one second more for each
-   MiB written since a flush last went well, at most ten minutes, as is a close
-   while something is unflushed.  A flush that is only late keeps the hashes,
-   so the next round asks for a flush again without sending the bytes again.
-   A change that stops blocked with only what the file grew by sent has the
-   server's file cut back, and its record says that nothing of it is there.
-   A MODIFY does not wait for a slow call of the server: the call of the sender
-   is given up and the open file is kept, to be closed later, for the version
-   its close tells.  Only a close is waited for (at most 25 seconds).  A
-   truncating open takes such a file over from the change before it; if it is
-   thrown away unused, the file, or the version its close told, goes back.
-4. **fsync** flushes the bytes, sends the file once and asks the server to
-   flush, then answers.  After 45 seconds it answers 0 when the sending went on
-   in the last 15 seconds (the bytes are durable here and are still sent), else
-   `ETIMEDOUT`; while the server is away, `ENETUNREACH`; a refusal, its errno.
-5. **A file that stays open and grows** is sent every 10 seconds: only what it
-   has past the server's end, up to its last whole 64 KiB unit.
-6. **When the server has it**, the record says `SENT`, the file moves back to
-   the copies, and the name keeps the times the programs saw for as long as the
-   server's version stays the same.
+A change keeps the whole file on the disk until the server has it.  Its record
+(`<number>.edit` beside its bytes `<number>`) is text with a checksum, written
+as a new file and renamed into place, and says `OPEN` while programs may still
+change the bytes, `CLOSED` once they are whole on the disk, and `SENT` once the
+server has all of them or nobody wants them.
 
-The record of a change (`<number>.edit` beside its bytes `<number>`) is text
-with a checksum, written as a new file and renamed into place.  Its bytes are
-never deleted before the server has them or nobody wants them.  What a daemon
-leaves when it ends is kept; the next one counts it and does not send it yet.
-A record that cannot be read is counted and left.
+- **MODIFY**: every unit of the open file is already there.  The units of the
+  bytes are hashed in memory (64 KiB each, at most 10 seconds; an unknown one
+  is sent), the record is written and flushed, the copy's file moves into the
+  changes' directory, and only then is the request answered.  Any failure
+  answers `ENOSPC` or `EIO` and changes nothing.  A server that only reads, or
+  that tells neither a time nor a count of changes, refuses with `EROFS`.  A
+  truncating open begins an empty change and does not touch the server.
+- **While a change is there**, the file is served from it: an open asks the
+  server nothing, so it works while the connection is lost, and the name shows
+  the change's size and times.  The name and the folders above it stay also
+  when the server says that they are not there, though the folder's list no
+  longer has the name; so a file that is opened again goes on in the same
+  change.  Another node with a change of the same path is refused with
+  `EBUSY`.
+- **Release**: the bytes are flushed, the record says `CLOSED`, and one of two
+  sender threads sends the file.
+- **A file that stays open and grows** is also sent, every 10 seconds: only
+  what it has past the server's end, up to its last whole 64 KiB unit.
 
-What a change cannot keep from happening, as SFTP and SMB have no locks over
-it:
+The local bytes leave the directory in two cases only:
 
-- A write into the server's file that stops in the middle (the connection
-  lost, the daemon ending, the power lost, no room) leaves the server's file
-  partly old and partly new; the whole new bytes stay on this machine.  But a
-  change that stops while only what the file grew by was sent, such as for
-  want of room, cuts the server's file back to its former size, so that it has
-  what it had.  That is not done once something was written over what was
-  there, without a connection, or by a later daemon; nor for a server that
-  says that it has no room only at the close.
-- What another appends to the server's file within the part being sent when
-  such a change stops, or between the look at the open file and the cut, is
-  cut off with it; an append past that part is found, and nothing is cut.
-- Another writer between the look at the version and the close may be mixed
-  with the change; it is noticed only when the size differs.  So a rewrite of
-  the same size by another while this machine writes is not seen.
-- A server that stops answering in the middle of a send, for longer than the
-  sender waits twice, while nothing else asks it, may leave the version of what
-  was written untold.  The change is then blocked; its bytes stay here.
-- A truncating open given up while a sender is at work on it, or on the change
-  before it, gives nothing back: that change is then blocked; its bytes stay
-  here.
-- A change of the same size in the same second (the grain of SFTP's times) is
-  not seen, and the changed units overwrite it.
-- A server without a flush (`RF_CAN_FLUSH`) may lose what an fsync answered 0
-  for, when it loses its power.
+1. The server has the last release: the last round passed both checks of the
+   version below, nothing was released or written while it ran, the bytes are
+   not doubtful, and the record says `SENT` durably.  The bytes move back to
+   the copies of the files read, as a copy of that version, and the name keeps
+   the times the programs saw for as long as the server's version stays.
+2. Nobody wants them: a truncating open that was never released as changed and
+   sent nothing to the server (its fsyncs, if any wait, are answered `EIO`),
+   or an older change that a newer truncating open replaced, once the newer one
+   is `CLOSED`.
+
+What a daemon leaves when it ends is kept; the next one counts it and does not
+send it yet.  A record that cannot be read is counted and left.
+
+### Which version is the change's own
+
+The change knows the server's file by the version it last saw (`seen`: size,
+times and the server's marks where it has them), whether it has sent anything
+since (`sending`), and the least and the most length that its own writing can
+have left (`size_low`, `size_high`):
+
+| What happened | `size_low` | `size_high` |
+| --- | --- | --- |
+| the file was opened (length S) | S | S |
+| a write up to E went well | max(low, E) | max(high, E) |
+| a write up to E failed, was given up or ran out of time | unchanged | max(high, E) |
+| a resize to N went well | N | N |
+| a resize to N failed, was given up or ran out of time | min(low, N) | max(high, N) |
+| a version of length Z was taken | Z | Z |
+
+**The open file** (`look_file`, or what the close tells) is the only source of
+a new version:
+
+| What it tells | Then |
+| --- | --- |
+| nothing (the close did not say) | not taken: what was sent stays unknown, and all of it is sent again if the file still is `seen` |
+| something that is no file | not taken, `ESTALE` |
+| nothing was written through it, and it is `seen` | taken (nothing changes) |
+| nothing was written through it, and it differs | not taken, `ESTALE`: another wrote |
+| something was written, and the length is from `size_low` to `size_high` | taken: `seen` becomes it |
+| something was written, and the length is outside | not taken, `ESTALE`: another appended or cut |
+
+**The name** is then looked at, and must show the version taken; another length
+is `EIO`, tried again a few times, anything else that differs `ESTALE`.  The
+name's version never becomes `seen`.
+
+A version that is not taken leaves `seen` and `sending` as they were, so the
+server's file does not match and the next round, or the next daemon reading the
+record, stops as well.
+
+### One round
+
+1. A file left to be closed is closed first, and its version taken.
+2. The server's file is opened (or, with the file kept open, the name looked
+   at) and must be `seen`.
+3. When the local file is longer than the server's, only what is past the
+   server's end is sent: without room for it, what was there is still as it
+   was, and can be cut back.
+4. The units whose hash differs from what the server has are sent from the
+   start, then the length is set when it still differs, after another look at
+   the open file.
+5. The server is asked to flush.
+6. While a program still writes and the server flushes to its disk
+   (`RF_CAN_FLUSH`), the open file is asked, its version taken, the record
+   saved and the name looked at; the file stays open.
+7. Else the open file is closed, its version taken, the record saved and the
+   name looked at.  In the last round (nothing released since it began, and no
+   program writing) the time the programs saw is first set on the open file
+   (`RF_CAN_TIME`): on the open file, before the close, as nothing is written
+   after it and a time set by name could land on another's file.
+
+A round gives way, between two calls, to who wants the change and, when no
+other sender is free, to another change's waiting fsync.
+
+### When the server or the connection fails
+
+A round that stops (it gave way, the server is silent, the time ran out, the
+disk here is full or the server refused) writes no more through its open file:
+the next thing done with it is its close, which is tried at once or later by a
+sender, and the next round opens and compares again.  A close is not given up
+for who wants the change, as what it tells is the version of the change's own
+writing; a truncating open takes such a file over from the change before it,
+and one thrown away unused gives it, or the version its close told, back.
+
+A write is given 20 seconds without progress; a flush one second more for each
+MiB written since a flush last went well, at most ten minutes, and so is a
+close while something is unflushed.  A MODIFY or a truncating open waits at most
+25 seconds for a sender to let go.  A lost connection is tried again after a
+second and then less often, at most every 30 seconds; `EBUSY` waits longer;
+`EIO` is tried three times.  Then, or for an error that would not go away
+(`EACCES`, `ENOSPC`, `ENOENT`, a version that is not the change's own), the
+change is blocked until it is synced, or changed and released, once more.
+
+A change that blocks with only what the file grew by sent has the server's
+file cut back to its former size: the look at the open file, a resize, the
+close, and the record saying that nothing is there.
+
+| What fails | The server's file | Here | fsync | Then |
+| --- | --- | --- | --- | --- |
+| a save, a truncating open or another fsync during the send | partly new | kept | — | the open file is closed, its version taken, and the send goes on |
+| another appends or cuts during the send | mixed, the other's in it | kept | `EIO` | blocked `ESTALE`, a part there |
+| another renames a file over it, during the send or after the close | the other's | kept | `EIO` | blocked `ESTALE` |
+| another writes the same size around the setting of the time | the other's when after the close; unknown before it | kept, or done | — | blocked, or done |
+| the server is silent for a few seconds | partly new, whole later | kept | waits its time | closed and gone on; not read as another's |
+| the connection is cut | maybe partly new | kept | waits once, then `ENETUNREACH` | the version matches: all sent again; else blocked `ESTALE` |
+| the flush is slow | the new contents | kept | `ETIMEDOUT`, or 0 while the sending goes on | only the flush is asked again |
+| no room for what the file grew by | the former contents (a new time) | kept | `ENOSPC` | blocked, no part there |
+| an overwrite is refused | partly new | kept | its errno | blocked, a part there |
+| the flush of the disk here fails | what was sent before | kept, doubtful | `EIO` from then on | blocked, doubtful; saving from empty repairs |
+| the flush of the disk here fails for a while (`ENOMEM`, `EINTR`, `EBUSY`, `EAGAIN`) | unchanged | kept | waits | tried again |
+| the close tells no version | the new contents | kept | `EIO` | as a cut connection |
+| the file is removed on the server | none | kept; an open shows the bytes here | `ENOENT` | blocked `ENOENT` |
+| it is removed and another makes a new one | the other's | kept | `EIO` | blocked `ESTALE` |
+
+The owner of the mount is told when a change blocks, when its disk may have
+lost bytes, and when it waits, after a failure or for a server that is gone,
+with a part of it there (the reason, whether the server's file has a part, and
+whether the disk is doubtful), once for each new state; and once that nothing
+is the matter any more, when a round goes through while programs still have
+the file (an ended change is told as ended).  A round that only gives way, or
+a sending under way, is not told.
+
+### When this disk fails
+
+Before a byte is sent, the change's bytes are flushed through a descriptor that
+has been open since the change began: the system tells a failed write-back once
+to each open file, so only such a descriptor is sure to see it.  A failure that
+passes (`ENOMEM`, `EINTR`, `EBUSY`, `EAGAIN`) loses nothing and is waited out.
+Any other may have thrown bytes away: the change is doubtful, its record stays
+`OPEN`, nothing of it is sent again, every fsync of it answers `EIO`, and it
+stays blocked, whatever is released or synced, until the file is saved again
+from empty (a truncating open); the new change, once durable, replaces it.  A
+change that is already durable is not flushed again.
+
+### What fsync promises
+
+fsync flushes the bytes here, sends the file once and asks the server to
+flush, then answers 0.  After 45 seconds it answers 0 also when the sending
+went on in the last 15 seconds: the bytes are durable on this disk and are
+still sent, but the server does not have them yet; a failure after that is told
+and listed, not answered to that fsync.  Else it is `ETIMEDOUT`; while the
+server is away, `ENETUNREACH`; a refusal, its errno.  A server without a flush
+(`RF_CAN_FLUSH`) may lose what an fsync answered 0 for when it loses its power.
+
+### What it cannot tell
+
+SFTP and SMB have no locks over a change, so:
+
+1. A change by another of the same size within the grain of the server's times
+   (a second for SFTP) is not seen.
+2. A write by another that keeps the length, made while this one sends, is not
+   seen; so is a cut in the middle that this writing fills again (the gap is
+   zeros), and an append within the range being grown.
+3. Between the check of the version and the first write, and between the last
+   write and the close, another's write of the same size is mixed with the
+   change and gets the time of this save.
+4. When a server has no room, what another appends within the part being sent,
+   or between the look at the open file and the cut, is cut off with it; an
+   append past that part is found, and nothing is cut.  Nothing is cut once
+   something was written over what was there (a copy-on-write file system may
+   then have no room for the overwrite), without a connection, by a later
+   daemon after this one ended, or where the server says that it has no room
+   only at the close: the server's file then holds a part, or all, of the new.
+5. After a connection lost in the middle of a send, the change is blocked even
+   when only its own writing is on the server: a version cannot tell the two
+   apart.  So it is also when the connection goes after all was written and the
+   time set.
+6. An fsync answers 0 after 45 seconds while the bytes are still being sent.
+7. What a server without a flush holds after it loses its power.
+8. A file written through two names (a link, names that differ only in case on
+   a server that does not fold them for us, a hard link) has two changes.
+9. While a server is long in a flush, other requests of the same connection may
+   wait for it.
+10. A server that tells neither a time nor a count of changes is only read.
+11. After a failure of the disk here, nothing is sent until the file is saved
+    again from empty.
+12. While a change is sent, others on the server see a mix of the old and the
+    new.
+13. While a change is not sent, a file removed or replaced on the server is
+    still shown in this mount with the bytes here: another's new contents are
+    not seen, and a removed name is not in the folder's list.
+
+Also: a server that stops answering in the middle of a send, for longer than
+the sender waits twice, while nothing else asks it, may leave the version of
+what was written untold, and a truncating open given up while a sender is at
+work on it, or on the change before it, gives nothing back.  Both leave the
+change blocked, with its bytes here.
 
 `tests/remote-write-host-test.sh` checks it with a fake server and kernel;
 `tests/remote-change-host-test.sh` and `tests/remote-edit-host-test.sh` check

@@ -50,6 +50,8 @@ sudoers_list(
 		error = sudoers_applies(rules, spec, request, lookup, &applies);
 		if (error != 0)
 			return error;
+
+		/* A rule of the caller's is written. */
 		if (applies)
 			list_spec(rules, spec, stream);
 	}
@@ -78,31 +80,45 @@ list_spec(
 				(void)fputs(" : ", stream);
 			else
 				(void)fputs(": ", stream);
+
+			/* The groups after the users. */
 			list_names(rules, &spec->runas_groups, stream);
 		}
 	}
+
+	/* The list's end. */
 	(void)fputs(") ", stream);
 
 	/* The tag, the "!" and the command. */
 	if (spec->no_password)
 		(void)fputs("NOPASSWD: ", stream);
+
+	/* The "!" that refuses. */
 	if (spec->negated)
 		(void)fputc('!', stream);
+
+	/* ALL stands for every command. */
 	if (spec->all) {
 		(void)fputs("ALL\n", stream);
 		return;
 	}
+
+	/* The path as the rule wrote it. */
 	list_word(rules->text + spec->path, LIST_WORD_ESCAPES, stream);
 
 	/* Its arguments. */
 	if (spec->arguments == SUDOERS_ARGUMENTS_NONE)
 		(void)fputs(" \"\"", stream);
+
+	/* The arguments, one by one. */
 	if (spec->arguments == SUDOERS_ARGUMENTS_LIST) {
 		for (index = 0; index < spec->words.count; index++) {
 			(void)fputc(' ', stream);
 			list_word(rules->text + rules->words[spec->words.first + index], LIST_WORD_ESCAPES, stream);
 		}
 	}
+
+	/* The spec ends its line. */
 	(void)fputc('\n', stream);
 }
 
@@ -121,14 +137,22 @@ list_names(
 		item = &rules->items[range->first + index];
 		if (index != 0U)
 			(void)fputs(", ", stream);
+
+		/* A name after the first has a comma before it. */
 		if (item->negated)
 			(void)fputc('!', stream);
+
+		/* ALL is written as it is. */
 		if (item->kind == SUDOERS_ITEM_ALL) {
 			(void)fputs("ALL", stream);
 			continue;
 		}
+
+		/* A group has its "%". */
 		if (item->kind == SUDOERS_ITEM_GROUP)
 			(void)fputc('%', stream);
+
+		/* The name itself. */
 		list_word(rules->text + item->name, LIST_NAME_ESCAPES, stream);
 	}
 }
@@ -151,9 +175,13 @@ list_word(
 			(void)fprintf(stream, "\\%03o", (unsigned)byte);
 			continue;
 		}
+
+		/* A byte with a meaning is escaped. */
 		found = strchr(escapes, *cursor);
 		if (found != NULL)
 			(void)fputc('\\', stream);
+
+		/* The byte itself. */
 		(void)fputc(*cursor, stream);
 	}
 }

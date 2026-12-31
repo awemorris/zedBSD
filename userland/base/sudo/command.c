@@ -56,7 +56,11 @@ command_find(
 	slash = strchr(word, '/');
 	if (slash != NULL) {
 		error = command_try(word, command);
-		return error;
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the path is the command. */
+		return 0;
 	}
 
 	/* Each directory of the search path; an empty or relative one is passed over. */
@@ -65,6 +69,8 @@ command_find(
 		end = strchr(directory, ':');
 		if (end == NULL)
 			end = directory + strlen(directory);
+
+		/* The length of this directory of the path. */
 		length = (size_t)(end - directory);
 
 		/* The word in that directory, when the whole path fits. */
@@ -113,11 +119,17 @@ command_canonical(
 	name = strrchr(path, '/');
 	if (name == NULL)
 		return ENOENT;
+
+	/* The slash of the root is its whole directory. */
 	length = (size_t)(name - path);
 	if (length == 0U)
 		length = 1U;
+
+	/* A directory too long to hold names nothing. */
 	if (length >= sizeof(directory))
 		return ENOENT;
+
+	/* The directory alone. */
 	memcpy(directory, path, length);
 	directory[length] = '\0';
 
@@ -127,6 +139,8 @@ command_canonical(
 		missing = command_missing(errno);
 		if (missing)
 			return ENOENT;
+
+		/* A failed look is said with its own reason. */
 		return errno;
 	}
 
@@ -134,6 +148,8 @@ command_canonical(
 	separator = "/";
 	if (resolved[1] == '\0')
 		separator = "";
+
+	/* The directory, the slash and the name. */
 	written = snprintf(result, size, "%s%s%s", resolved, separator, name + 1);
 	if (written < 0 || (size_t)written >= size) {
 		result[0] = '\0';
@@ -153,6 +169,7 @@ command_try(
 	struct stat status;
 	int missing;
 	int error;
+	int regular;
 
 	/* The file must be there. */
 	error = stat(path, &status);
@@ -160,11 +177,14 @@ command_try(
 		missing = command_missing(errno);
 		if (missing)
 			return ENOENT;
+
+		/* Any other failure of the look is said. */
 		return errno;
 	}
 
 	/* A regular file with an execute bit. */
-	if (!S_ISREG(status.st_mode) || (status.st_mode & 0111) == 0)
+	regular = S_ISREG(status.st_mode);
+	if (!regular || (status.st_mode & 0111) == 0)
 		return ENOENT;
 
 	/* Its directory made canonical. */
@@ -182,7 +202,10 @@ command_missing(
 	int error)
 {
 	/* A name the owner of a directory can make at will is no failure of the look. */
-	if (error == ENOENT || error == ENOTDIR || error == ELOOP || error == ENAMETOOLONG)
+	if (error == ENOENT ||
+	    error == ENOTDIR ||
+	    error == ELOOP ||
+	    error == ENAMETOOLONG)
 		return 1;
 
 	/* Anything else is a failure. */

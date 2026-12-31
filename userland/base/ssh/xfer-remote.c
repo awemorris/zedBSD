@@ -458,11 +458,14 @@ xfer_remote_list(
 	uint8_t handle[XFER_HANDLE_MAX];
 	size_t handle_size;
 	uint32_t id;
+	unsigned stops;
+	unsigned now;
 	int queued;
 	int error;
 	int closed;
 
 	/* Opens the directory. */
+	stops = xfer_link_stop_requests();
 	queued = sftp_client_opendir(xfer_link_client(link), (const uint8_t *)path, strlen(path), &id);
 	error = remote_answer(link, queued, id, SSH_FXP_HANDLE, &reply);
 	if (error != 0)
@@ -485,6 +488,11 @@ xfer_remote_list(
 		error = remote_take_entries(link, list);
 		if (error != 0)
 			break;
+
+		/* Between two answers a first signal is enough to stop. */
+		now = xfer_link_stop_requests();
+		if (now != stops)
+			break;
 	}
 
 	/* Closes the handle unless the connection is gone. */
@@ -493,6 +501,11 @@ xfer_remote_list(
 		if (error == 0 && closed != 0)
 			error = closed;
 	}
+
+	/* A signal cut the listing short, or came as it ended. */
+	now = xfer_link_stop_requests();
+	if (error == 0 && now != stops)
+		error = EINTR;
 
 	/* Reports why the listing failed. */
 	if (error != 0)
@@ -807,12 +820,18 @@ remote_match_component(
 	struct xfer_list *matches)
 {
 	size_t index;
+	unsigned stops;
+	unsigned now;
 	int wildcard;
 	int error;
 
-	/* A component with a wildcard is matched against the directory. */
+	/* A component with a wildcard is matched against the directory; a signal stops between two bases. */
 	wildcard = remote_is_wildcard(component);
+	stops = xfer_link_stop_requests();
 	for (index = 0; index < bases->count; index++) {
+		now = xfer_link_stop_requests();
+		if (now != stops)
+			return EINTR;
 		if (wildcard)
 			error = remote_match_directory(link, bases->entries[index].name, component, matches);
 		else
