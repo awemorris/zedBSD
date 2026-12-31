@@ -527,6 +527,9 @@ struct i915_video_command {
  * into the object or frees them.
  */
 struct i915_video_chain {
+	/* The chain is a profile's own, which carries no profile list. */
+	int of_profile;
+
 	/* An H.264 profile record. */
 	int has_h264_profile;
 	uint32_t profile_idc;
@@ -1988,7 +1991,6 @@ i915_video_read_fields(
 	struct i915_video_chain *chain,
 	uint32_t depth)
 {
-	struct i915_video_chain nested;
 	uint64_t present;
 	uint64_t count;
 	uint64_t item;
@@ -2029,9 +2031,7 @@ i915_video_read_fields(
 			value = drv_i915_wire_read_u32(reader);
 			if (value != I915_VIDEO_TYPE_H265_PARAMETERS_ADD)
 				reader->error = 1;
-			kern_memset(&nested, 0, sizeof(nested));
-			i915_video_read_chain(reader, &nested, depth + 1U);
-			i915_video_chain_free(&nested);
+			i915_video_read_chain(reader, chain, depth + 1U);
 			i915_video_read_h265_add(reader, chain);
 		}
 		break;
@@ -2080,6 +2080,8 @@ i915_video_read_fields(
 		break;
 	case I915_VIDEO_TYPE_PROFILE_LIST:
 		/* [count][array]{profile}: every profile must be H.264 decode; the first refusal is kept. */
+		if (chain->of_profile)
+			reader->error = 1;
 		chain->has_profile_list = 1;
 		(void)drv_i915_wire_read_u32(reader);
 		count = drv_i915_wire_read_u64(reader);
@@ -2105,9 +2107,7 @@ i915_video_read_fields(
 			value = drv_i915_wire_read_u32(reader);
 			if (value != I915_VIDEO_TYPE_H264_PARAMETERS_ADD)
 				reader->error = 1;
-			kern_memset(&nested, 0, sizeof(nested));
-			i915_video_read_chain(reader, &nested, depth + 1U);
-			i915_video_chain_free(&nested);
+			i915_video_read_chain(reader, chain, depth + 1U);
 			i915_video_read_add(reader, chain);
 		}
 		break;
@@ -2182,9 +2182,7 @@ i915_video_read_fields(
 			value = drv_i915_wire_read_u32(reader);
 			if (value != I915_VIDEO_TYPE_H264_ENCODE_PARAMETERS_ADD)
 				reader->error = 1;
-			kern_memset(&nested, 0, sizeof(nested));
-			i915_video_read_chain(reader, &nested, depth + 1U);
-			i915_video_chain_free(&nested);
+			i915_video_read_chain(reader, chain, depth + 1U);
 			i915_video_read_add(reader, chain);
 		}
 		break;
@@ -2210,9 +2208,7 @@ i915_video_read_fields(
 			value = drv_i915_wire_read_u32(reader);
 			if (value != I915_VIDEO_TYPE_ENCODE_RATE_LAYER)
 				reader->error = 1;
-			kern_memset(&nested, 0, sizeof(nested));
-			i915_video_read_chain(reader, &nested, depth + 1U);
-			i915_video_chain_free(&nested);
+			i915_video_read_chain(reader, chain, depth + 1U);
 			(void)drv_i915_wire_read_u64(reader);
 			(void)drv_i915_wire_read_u64(reader);
 			(void)drv_i915_wire_read_u32(reader);
@@ -2265,9 +2261,7 @@ i915_video_read_fields(
 			value = drv_i915_wire_read_u32(reader);
 			if (value != I915_VIDEO_TYPE_H264_ENCODE_NALU_SLICE)
 				reader->error = 1;
-			kern_memset(&nested, 0, sizeof(nested));
-			i915_video_read_chain(reader, &nested, depth + 1U);
-			i915_video_chain_free(&nested);
+			i915_video_read_chain(reader, chain, depth + 1U);
 			slice_qp = (int32_t)drv_i915_wire_read_u32(reader);
 			present = drv_i915_wire_read_u64(reader);
 			if (present != 0U) {
@@ -2355,6 +2349,7 @@ i915_video_read_profile(
 
 	/* The type, then the chain that carries the H.264 profile. */
 	kern_memset(&chain, 0, sizeof(chain));
+	chain.of_profile = 1;
 	type = drv_i915_wire_read_u32(reader);
 	if (type != I915_VIDEO_TYPE_PROFILE)
 		reader->error = 1;
