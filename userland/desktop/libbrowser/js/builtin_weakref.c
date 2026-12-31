@@ -26,6 +26,13 @@
  * script runs in the collection: the host calls js_finalization_run_covered
  * in a task of its own.
  *
+ * The records with a token are in chains by the token's hash, for unregister.
+ * A record is put in one when it is added, and stays in it when its token or
+ * its target dies and when its place becomes free, for the collector, which
+ * empties the token, does not know the chains: the token says whether a record
+ * in a chain is one to be found.  An unregister that comes by takes the others
+ * out, and the chains are made anew when the records move.
+ *
  * The heap of vm/heap.c has no such ephemerons: there a reference and a
  * registry hold their targets, which the language allows, and no cleanup
  * function is called.
@@ -48,11 +55,32 @@
 /* Where a record's token is among them. */
 #define REGISTRY_TOKEN		2U
 
-/* The bytes of a record in the two arrays of a registry. */
-#define REGISTRY_RECORD_BYTES	((REGISTRY_PAIRS + 1U) * sizeof(vm_value))
+/* The bytes of a record in the three arrays of a registry. */
+#define REGISTRY_RECORD_BYTES	((REGISTRY_PAIRS + 1U) * sizeof(vm_value) + sizeof(struct registry_link))
 
-/* The records a registry has room for once it is given the first. */
+/* The records a registry has room for once it is given the first; the room is always a power of two. */
 #define REGISTRY_FIRST		8U
+
+/* The most it has room for, whose places a link can name. */
+#define REGISTRY_MOST		0x80000000U
+
+/* The end of a chain of records. */
+#define REGISTRY_NONE		0xffffffffU
+
+/*
+ * A record's place in the chains by which unregister finds the records of a
+ * token.  There are as many chains as places, and the array of the links has
+ * the first record of each as well: head is that of the chain whose number is
+ * the index, and has nothing to do with the record there.
+ */
+struct registry_link {
+	/* The hash of the record's token, as it was registered. */
+	uint32_t hash;
+	/* The next record of the chain the record is in. */
+	uint32_t chain;
+	/* The first record of the chain with this number. */
+	uint32_t head;
+};
 
 /*
  * What a WeakRef's internal value is.  It lives as long as its object, may be
@@ -93,9 +121,13 @@ struct weak_registry {
 	vm_value *pairs;
 	/* One value a record: what the cleanup function is given, and the empty value in a free place. */
 	vm_value *held;
+	/* One link a place there is room for. */
+	struct registry_link *links;
 	/* The places used, the free ones between them included, and those there is room for. */
 	size_t count;
 	size_t capacity;
+	/* How many of the places used are free. */
+	size_t free_places;
 	/* How many records are dead, and a place no dead one is before. */
 	size_t dead;
 	size_t scan;
@@ -160,8 +192,12 @@ static int registry_register(struct vm_realm *realm, vm_value this_value, const 
 static int registry_unregister(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct weak_registry *registry_of(vm_value value);
 static int registry_make_room(struct weak_registry *registry);
+static void registry_trim(struct weak_registry *registry);
 static void registry_pack(struct weak_registry *registry);
 static int registry_grow(struct weak_registry *registry);
+static int registry_resize(struct weak_registry *registry, size_t capacity);
+static void registry_chain_all(struct weak_registry *registry);
+static void registry_chain(struct weak_registry *registry, size_t index);
 static void registry_free_record(struct weak_registry *registry, size_t index);
 static int registry_is_dead(const struct weak_registry *registry, size_t index);
 static size_t registry_next_dead(struct weak_registry *registry);
@@ -295,6 +331,9 @@ js_finalization_run_covered(
 	else if (registry->dead == 0U && registry->head.waits)
 		vm_finalization_rest(heap, &registry->head);
 
+	/* The memory of the many that were called goes back; the places are not walked by every collection from here on. */
+	registry_trim(registry);
+
 	/* Reports why the task ended early. */
 	if (status != 0)
 		return vm_pin_return(heap, mark, status);
@@ -361,8 +400,12 @@ registry_visit(
 {
 	struct weak_registry *registry;
 
-	/* The function, and what it is given; a free place has the empty value. */
+	/* The realm was retired while calls were still to come: what they were to be given is held for nothing. */
 	registry = (struct weak_registry *)(void *)cell;
+	if (registry->head.realm == NULL && registry->dead > 0U)
+		registry_drop_dead(registry);
+
+	/* The function, and what it is given; a free place has the empty value. */
 	vm_visit_value(visitor, &registry->cleanup);
 	vm_visit_values(visitor, registry->held, registry->count);
 
@@ -395,6 +438,7 @@ registry_finalize(
 	/* The memory of the records, which the heap was told of. */
 	free(registry->pairs);
 	free(registry->held);
+	free(registry->links);
 	if (registry->tracked_bytes != 0U)
 		vm_heap_external(heap, -(ptrdiff_t)registry->tracked_bytes);
 }
@@ -799,6 +843,12 @@ registry_register(
 	vm_write(realm->heap, registry, &registry->held[index], js_argument(args, count, 1));
 	registry->count++;
 
+	/* An unregister finds it by its token. */
+	if (js_argument(args, count, 2) != VM_VALUE_UNDEFINED) {
+		registry->links[index].hash = js_collection_hash(realm->heap, js_argument(args, count, 2));
+		registry_chain(registry, index);
+	}
+
 	/* Succeeded: the registry waits for the target's death. */
 	return 0;
 }
@@ -819,6 +869,8 @@ registry_unregister(
 	struct weak_registry *registry;
 	vm_value token;
 	vm_value own;
+	uint32_t *link;
+	uint32_t hash;
 	size_t index;
 	int holdable;
 	int removed;
@@ -841,15 +893,37 @@ registry_unregister(
 		return status;
 	}
 
-	/* Every record of the token, for each register call made one of its own; none of this collects. */
+	/* Before the first record there are no chains. */
+	if (registry->capacity == 0U) {
+		*result = VM_VALUE_FALSE;
+		return 0;
+	}
+
+	/* Every record of the token, for each register call made one of its own; all are in one chain, and none of this collects. */
 	removed = 0;
-	for (index = 0; index < registry->count; index++) {
+	hash = js_collection_hash(realm->heap, token);
+	link = &registry->links[hash & (registry->capacity - 1U)].head;
+	while (*link != REGISTRY_NONE) {
+		index = *link;
 		own = registry->pairs[index * REGISTRY_PAIRS + REGISTRY_TOKEN];
-		if (own == VM_VALUE_EMPTY || own == VM_VALUE_UNDEFINED)
+
+		/* One that no unregister finds any more leaves the chain. */
+		if (own == VM_VALUE_EMPTY) {
+			*link = registry->links[index].chain;
 			continue;
-		same = vm_same_object(own, token);
-		if (!same)
+		}
+
+		/* One of another token stays. */
+		same = 0;
+		if (registry->links[index].hash == hash)
+			same = vm_same_object(own, token);
+		if (!same) {
+			link = &registry->links[index].chain;
 			continue;
+		}
+
+		/* One of this token is gone. */
+		*link = registry->links[index].chain;
 		registry_free_record(registry, index);
 		removed = 1;
 	}
@@ -857,6 +931,9 @@ registry_unregister(
 	/* No call is left to wait for. */
 	if (registry->dead == 0U && registry->head.waits)
 		vm_finalization_rest(realm->heap, &registry->head);
+
+	/* The places of the many that were taken away go back. */
+	registry_trim(registry);
 
 	/* Succeeded: whether there was a record. */
 	*result = vm_value_boolean(removed);
@@ -890,24 +967,16 @@ static int
 registry_make_room(
 	struct weak_registry *registry)
 {
-	size_t free_places;
-	size_t index;
 	int error;
 
 	/* There is one. */
 	if (registry->count < registry->capacity)
 		return 0;
 
-	/* Counts the places of the records that are gone. */
-	free_places = 0;
-	for (index = 0; index < registry->count; index++) {
-		if (registry->held[index] == VM_VALUE_EMPTY)
-			free_places++;
-	}
-
 	/* A quarter is enough for the walks to be few next to the records that are added. */
-	if (free_places > 0U && free_places >= registry->capacity / 4U) {
+	if (registry->free_places > 0U && registry->free_places >= registry->capacity / 4U) {
 		registry_pack(registry);
+		registry_chain_all(registry);
 		return 0;
 	}
 
@@ -920,7 +989,38 @@ registry_make_room(
 	return 0;
 }
 
-/* Moves the records of a registry together, in their order.  The state has every value it had, so no barrier is needed. */
+/*
+ * Gives back the room of a registry most of whose records are gone.  What it
+ * keeps is at least half empty, so that neither a few more records nor a few
+ * less have it change again.
+ */
+static void
+registry_trim(
+	struct weak_registry *registry)
+{
+	size_t capacity;
+	size_t left;
+
+	/* The first places stay, and so do those of which a quarter is taken. */
+	left = registry->count - registry->free_places;
+	if (registry->capacity <= REGISTRY_FIRST || left > registry->capacity / 4U)
+		return;
+
+	/* Twice the records that are left, and a power of two still. */
+	capacity = registry->capacity;
+	while (capacity > REGISTRY_FIRST && left <= capacity / 4U)
+		capacity /= 2U;
+
+	/* The records are within the new room before the rest goes; fewer places can always be had. */
+	registry_pack(registry);
+	(void)registry_resize(registry, capacity);
+}
+
+/*
+ * Moves the records of a registry together, in their order.  The state has
+ * every value it had, so no barrier is needed.  The chains are to be made
+ * anew after this.
+ */
 static void
 registry_pack(
 	struct weak_registry *registry)
@@ -938,53 +1038,129 @@ registry_pack(
 		if (used != index) {
 			memcpy(&registry->pairs[used * REGISTRY_PAIRS], &registry->pairs[index * REGISTRY_PAIRS], REGISTRY_PAIRS * sizeof(vm_value));
 			registry->held[used] = registry->held[index];
+			registry->links[used].hash = registry->links[index].hash;
 		}
 		used++;
 	}
 
 	/* The dead ones have other places now. */
 	registry->count = used;
+	registry->free_places = 0;
 	registry->scan = 0;
 }
 
-/* Gives a registry twice the places, or its first ones: 0 or ENOMEM.  The state has every value it had, so no barrier is needed. */
+/* Gives a registry twice the places, or its first ones: 0 or ENOMEM. */
 static int
 registry_grow(
 	struct weak_registry *registry)
 {
-	vm_value *pairs;
-	vm_value *held;
 	size_t capacity;
-	size_t bytes;
+	int error;
 
-	/* The number of places, whose bytes the heap can be told of. */
+	/* The number of places, which a link can name and whose bytes the heap can be told of. */
 	capacity = REGISTRY_FIRST;
 	if (registry->capacity > 0U) {
-		if (registry->capacity > (size_t)PTRDIFF_MAX / 2U / REGISTRY_RECORD_BYTES)
+		if (registry->capacity >= REGISTRY_MOST || registry->capacity > (size_t)PTRDIFF_MAX / 2U / REGISTRY_RECORD_BYTES)
 			return ENOMEM;
 		capacity = registry->capacity * 2U;
 	}
 
-	/* The array of the pairs, which may be larger than the other until the next attempt when that fails. */
-	pairs = realloc(registry->pairs, capacity * REGISTRY_PAIRS * sizeof(vm_value));
-	if (pairs == NULL)
-		return ENOMEM;
-	registry->pairs = pairs;
-
-	/* The array of what is held. */
-	held = realloc(registry->held, capacity * sizeof(vm_value));
-	if (held == NULL)
-		return ENOMEM;
-	registry->held = held;
-	registry->capacity = capacity;
-
-	/* The heap collects by what its cells own outside it as well. */
-	bytes = capacity * REGISTRY_RECORD_BYTES;
-	vm_heap_external(registry->heap, (ptrdiff_t)(bytes - registry->tracked_bytes));
-	registry->tracked_bytes = bytes;
+	/* The arrays. */
+	error = registry_resize(registry, capacity);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: there is a place after the last record. */
 	return 0;
+}
+
+/*
+ * Gives a registry the places it is to have, a power of two and no fewer than
+ * it uses, and makes the chains, of which there are as many, anew: 0 or
+ * ENOMEM, which fewer places than before never report.  The state has every
+ * value it had, so no barrier is needed.
+ */
+static int
+registry_resize(
+	struct weak_registry *registry,
+	size_t capacity)
+{
+	struct registry_link *links;
+	vm_value *pairs;
+	vm_value *held;
+	size_t bytes;
+	int smaller;
+
+	/* An array that cannot be made smaller stays as it is. */
+	smaller = capacity < registry->capacity;
+
+	/* The array of the pairs, which may be larger than the others until the next attempt when those fail. */
+	pairs = realloc(registry->pairs, capacity * REGISTRY_PAIRS * sizeof(vm_value));
+	if (pairs == NULL && !smaller)
+		return ENOMEM;
+	if (pairs != NULL)
+		registry->pairs = pairs;
+
+	/* The array of what is held. */
+	held = realloc(registry->held, capacity * sizeof(vm_value));
+	if (held == NULL && !smaller)
+		return ENOMEM;
+	if (held != NULL)
+		registry->held = held;
+
+	/* The array of the links, whose chains are those of the old number until they are made anew. */
+	links = realloc(registry->links, capacity * sizeof(*links));
+	if (links == NULL && !smaller)
+		return ENOMEM;
+	if (links != NULL)
+		registry->links = links;
+
+	/* The chains of the new number. */
+	registry->capacity = capacity;
+	registry_chain_all(registry);
+
+	/* The heap collects by what its cells own outside it as well. */
+	bytes = capacity * REGISTRY_RECORD_BYTES;
+	vm_heap_external(registry->heap, (ptrdiff_t)bytes - (ptrdiff_t)registry->tracked_bytes);
+	registry->tracked_bytes = bytes;
+
+	/* Succeeded: the arrays have the places. */
+	return 0;
+}
+
+/* Makes the chains of a registry anew, with the records that have a token. */
+static void
+registry_chain_all(
+	struct weak_registry *registry)
+{
+	vm_value token;
+	size_t index;
+
+	/* No chain has a record. */
+	for (index = 0; index < registry->capacity; index++)
+		registry->links[index].head = REGISTRY_NONE;
+
+	/* The hash of a token was kept with the record; one that died is looked for by nobody. */
+	for (index = 0; index < registry->count; index++) {
+		token = registry->pairs[index * REGISTRY_PAIRS + REGISTRY_TOKEN];
+		if (token == VM_VALUE_EMPTY || token == VM_VALUE_UNDEFINED)
+			continue;
+		registry_chain(registry, index);
+	}
+}
+
+/* Puts a record first in the chain of its token's hash. */
+static void
+registry_chain(
+	struct weak_registry *registry,
+	size_t index)
+{
+	uint32_t *head;
+
+	/* The number of the chains is a power of two. */
+	head = &registry->links[registry->links[index].hash & (registry->capacity - 1U)].head;
+	registry->links[index].chain = *head;
+	*head = (uint32_t)index;
 }
 
 /* Makes the place of a record free: it has no call to come any more. */
@@ -1004,6 +1180,7 @@ registry_free_record(
 	registry->pairs[index * REGISTRY_PAIRS] = VM_VALUE_EMPTY;
 	registry->pairs[index * REGISTRY_PAIRS + REGISTRY_TOKEN] = VM_VALUE_EMPTY;
 	registry->held[index] = VM_VALUE_EMPTY;
+	registry->free_places++;
 }
 
 /* Tells whether a record's target died and its call is still to come. */
@@ -1054,11 +1231,11 @@ registry_drop_dead(
 	size_t index;
 	int dead;
 
-	/* What they hold may die now. */
+	/* What they hold may die now, and no unregister finds them. */
 	for (index = 0; index < registry->count; index++) {
 		dead = registry_is_dead(registry, index);
 		if (dead)
-			registry->held[index] = VM_VALUE_EMPTY;
+			registry_free_record(registry, index);
 	}
 
 	/* None waits. */

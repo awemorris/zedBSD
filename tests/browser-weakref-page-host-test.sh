@@ -3,7 +3,9 @@
 # (bind/timer.c, view/front.c, view/worker.c) on the Linux host: a call comes
 # as a task of its own with its microtasks, what one throws is reported and
 # the others still come, a page or a worker without a timer or an event gets
-# them too, and a frame that is gone gets none.  The pages run in the
+# them too, and a frame that is gone gets none and keeps nothing that a call
+# was to be given.  Calls that a collection of an idle view made due come
+# without waiting for a timer.  The pages run in the
 # program's calls and on the view's own threads, and again with the collector
 # moving every cell and freeing at once.
 # Last line: browser-weakref-page-host-test: PASS or FAIL.
@@ -18,6 +20,7 @@ name=browser-weakref-page-host-test
 [ -x "$browser" ] || { echo "$name: FAIL (build)"; exit 1; }
 mkdir -p "$work" || exit 1
 status=0
+drops=0
 
 # Runs one page, with the options given after it: it must say no FAIL and end with "done".
 run() {
@@ -155,12 +158,72 @@ onload = function () {
 </script>
 HTML
 
+# A frame that a call takes away while the calls of its own registries wait: what those were to be given dies.  One
+# registry is older than the one whose call it is, the other younger, so that one of them waits whatever the order is.
+cat > "$work/retired.html" <<'HTML'
+<!DOCTYPE html><title>retired</title><body><script src="common.js"></script>
+<iframe id=goes srcdoc="<script>function cleanup(value) { value.called = true; }</script>"></iframe><script>
+onload = function () {
+	var goes = document.getElementById('goes'), inner = goes.contentWindow, refs = [], away = false, rounds = 0;
+	function fill(registry) {
+		var k, held;
+		for (k = 0; k < 20; k++) { held = { number: k }; refs.push(new WeakRef(held)); registry.register({}, held); }
+	}
+	window.registries = [new FinalizationRegistry(inner.cleanup), new FinalizationRegistry(function () {
+		if (away) return;
+		away = true;
+		goes.remove();
+	}), new FinalizationRegistry(inner.cleanup)];
+	inner = null;
+	fill(registries[0]); targets(registries[1], 0, 20); fill(registries[2]);
+	step();
+	function step() {
+		var left;
+		churn(CHURN);
+		left = refs.filter(function (ref) { return ref.deref(); }).length;
+		if (away && left === 0) { console.log('done'); return; }
+		if (away && ++rounds > 400) { console.log('FAIL held for no call: ' + left); return; }
+		setTimeout(step, 1);
+	}
+};
+</script>
+HTML
+
+# A page that drops its targets in a timer and does nothing more: the collection of the idle view that finds them dead
+# may be one that is reported as none, and the calls are due from then on all the same.  Which one it is depends on
+# the collections before it, so on the number of steps.  Targets that no collection found dead have no calls.
+cat > "$work/drop.html" <<'HTML'
+<!DOCTYPE html><title>drop</title><body><script src="common.js"></script><script>
+var called = false, list = [], refs = [], steps = 0, k;
+var registry = new FinalizationRegistry(function () {
+	if (called) return;
+	called = true;
+	console.log(list ? 'FAIL a target the script holds' : 'called');
+	console.log('done');
+});
+for (k = 0; k < 50; k++) { list.push({ number: k }); registry.register(list[k], k); }
+function step() {
+	churn(100);
+	if (++steps < STEPS) { setTimeout(step, 20); return; }
+	setTimeout(function () { list = null; }, 300);
+	setTimeout(function () {
+		if (called) return;
+		called = true;
+		console.log(first.deref() ? 'none died' : 'FAIL the calls waited for a timer');
+		console.log('done');
+	}, 3300);
+}
+var first = new WeakRef(list[0]);
+setTimeout(step, 20);
+</script>
+HTML
+
 # The pages in a form: its name, how many objects are made in a step of those that go on, and the program's options.
 form() {
 	label=$1
 	churn=$2
 	shift 2
-	for page in page frame; do
+	for page in $pages; do
 		sed "s/CHURN/$churn/" "$work/$page.html" > "$work/$page-now.html"
 		run "$page-$label" "$page-now" "$@"
 	done
@@ -172,14 +235,27 @@ quiet() {
 	run "idle-$1" idle --threads
 }
 
+pages='page frame'
 form calls 20000 --async
 form threads 20000 --threads
 quiet threads
 VM_GC_MOVE=64 VM_GC_BODIES=1
 export VM_GC_MOVE VM_GC_BODIES
+# What a retired registry held is old by then, and the old cells are collected often only in this form.
+pages='page frame retired'
 form calls-moving 500 --async
 form threads-moving 500 --threads
 quiet threads-moving
+
+unset VM_GC_MOVE
+VM_GC_BODIES=5
+for steps in 7 8 9 10 11 12 13 14; do
+	sed "s/STEPS/$steps/" "$work/drop.html" > "$work/drop-now.html"
+	run "drop-$steps" drop-now --threads
+	printf '%s\n' "$output" | grep -q '^called' && drops=$((drops + 1))
+done
+echo "drops that were called: $drops of 8"
+[ "$drops" -gt 0 ] || { echo "FAIL no drop was called"; status=1; }
 
 if [ "$status" -eq 0 ]; then
 	echo "$name: PASS"
