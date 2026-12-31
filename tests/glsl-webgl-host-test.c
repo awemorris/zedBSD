@@ -4427,8 +4427,9 @@ test_rules_types(
 /*
  * Declarations and scopes: a struct is not defined inside a struct in
  * OpenGL ES, a type alone declares nothing and may go before further
- * names, an initializer names what is around its variable, and a 1.00
- * loop's body does not declare its index again.
+ * names, an initializer names what is around its variable, a variable
+ * hides a struct's name, and a 1.00 loop's body does not declare its index
+ * again.
  */
 static void
 test_rules_declarations(
@@ -4455,6 +4456,10 @@ test_rules_declarations(
 		"float twice = twice(a); gl_FragColor.x = twice; }\n";
 	static const char *own_name = FRAGMENT_HEADER "void main() { float x = x; gl_FragColor = vec4(x); }\n";
 	static const char *own_global = FRAGMENT_HEADER "float x = x;\nvoid main() { gl_FragColor = vec4(x); }\n";
+	static const char *hides = FRAGMENT_HEADER "struct S { int val; };\nint f(int S) { return S; }\n"
+		"void main() { S S = S(1); int T = S.val; gl_FragColor = vec4(float(f(T))); }\n";
+	static const char *hides_int = FRAGMENT_HEADER "struct S { int val; };\n"
+		"void main() { int S = S(2).val; S += 1; gl_FragColor = vec4(float(S)); }\n";
 	static const char *for100 = FRAGMENT_HEADER
 		"void main() { float s = 0.0; for (int i = 0; i < 4; i++) { int i = 1; s += float(i); } gl_FragColor = vec4(s); }\n";
 	static const char *for_nested = FRAGMENT_HEADER
@@ -4479,6 +4484,10 @@ test_rules_declarations(
 	expect_rule("initializer names what is around", 1U, GLSL_STAGE_FRAGMENT, outer_name, NULL);
 	expect_rule("initializer names itself", 1U, GLSL_STAGE_FRAGMENT, own_name, "'x' is not declared");
 	expect_rule("initializer of a global names itself", 1U, GLSL_STAGE_FRAGMENT, own_global, "'x' is not declared");
+
+	/* A variable or a parameter that takes a struct's name. */
+	expect_rule("a variable and a parameter hide a struct's name", 1U, GLSL_STAGE_FRAGMENT, hides, NULL);
+	expect_rule("an int hides a struct's name after its initializer", 1U, GLSL_STAGE_FRAGMENT, hides_int, NULL);
 
 	/* A loop's body and its index. */
 	expect_rule("for: the body declares the index, 1.00", 1U, GLSL_STAGE_FRAGMENT, for100, "'i' is already declared");

@@ -163,11 +163,13 @@ static const struct parse_keyword parse_keywords[] = {
 };
 
 /*
- * A struct type name the parser knows in a scope.
+ * A struct type name the parser knows in a scope, or a variable's name that
+ * hides one from the scopes around it (hidden).
  */
 struct glsl_parse_name {
 	const char *name;
 	unsigned length;
+	unsigned hidden;
 	struct glsl_parse_name *next;
 };
 
@@ -192,7 +194,9 @@ static void parse_append(struct glsl_node **first, struct glsl_node **last, stru
 static void parse_push_scope(struct glsl_shader *shader);
 static void parse_pop_scope(struct glsl_shader *shader);
 static void parse_add_type_name(struct glsl_shader *shader, const char *name);
+static void parse_hide_type_name(struct glsl_shader *shader, const char *name);
 static int parse_is_type_name(struct glsl_shader *shader, const struct glsl_token *token);
+static const struct glsl_parse_name *parse_find_type_name(const struct glsl_shader *shader, const char *text, unsigned length);
 static int parse_starts_type(struct glsl_shader *shader, unsigned ahead);
 static int parse_starts_declaration(struct glsl_shader *shader);
 static int parse_is_qualifier(unsigned keyword);
@@ -213,7 +217,7 @@ static struct glsl_node *parse_interface(struct glsl_shader *shader);
 static void parse_type_specifier(struct glsl_shader *shader, struct glsl_node *type);
 static void parse_struct(struct glsl_shader *shader, struct glsl_node *type);
 static struct glsl_node *parse_array_size(struct glsl_shader *shader, struct glsl_node *owner);
-static struct glsl_node *parse_declaration_rest(struct glsl_shader *shader, struct glsl_node *type, const char *first_name, unsigned line);
+static struct glsl_node *parse_declaration_rest(struct glsl_shader *shader, struct glsl_node *type, const char *first_name, unsigned line, int variables);
 static struct glsl_node *parse_function(struct glsl_shader *shader, struct glsl_node *type, const char *name, unsigned line);
 static struct glsl_node *parse_parameter(struct glsl_shader *shader);
 static struct glsl_node *parse_statement(struct glsl_shader *shader);
@@ -538,33 +542,76 @@ parse_add_type_name(
 	shader->type_scope->names = entry;
 }
 
+/* Hides a struct type's name from the innermost scope on, when a variable or a parameter takes it. */
+static void
+parse_hide_type_name(
+	struct glsl_shader *shader,
+	const char *name)
+{
+	const struct glsl_parse_name *found;
+	struct glsl_parse_name *entry;
+	unsigned length;
+
+	/* A name that is no type name hides nothing. */
+	length = (unsigned)strlen(name);
+	found = parse_find_type_name(shader, name, length);
+	if (found == NULL || found->hidden)
+		return;
+
+	/* The hiding entry, first in the scope's list. */
+	entry = glsl_alloc(&shader->arena, sizeof(*entry));
+	entry->name = name;
+	entry->length = length;
+	entry->hidden = 1U;
+	entry->next = shader->type_scope->names;
+	shader->type_scope->names = entry;
+}
+
 /* Reports whether an identifier token names a struct type in scope. */
 static int
 parse_is_type_name(
 	struct glsl_shader *shader,
 	const struct glsl_token *token)
 {
-	struct glsl_parse_scope *scope;
-	struct glsl_parse_name *entry;
-	int differs;
+	const struct glsl_parse_name *entry;
 
 	/* Only identifiers name types. */
 	if (token->kind != GLSL_TOKEN_IDENTIFIER)
 		return 0;
 
+	/* The innermost declaration of the name. */
+	entry = parse_find_type_name(shader, token->text, token->length);
+	if (entry == NULL || entry->hidden)
+		return 0;
+
+	/* Succeeded: a struct's name. */
+	return 1;
+}
+
+/* Returns the innermost entry of a name among the type names, or NULL. */
+static const struct glsl_parse_name *
+parse_find_type_name(
+	const struct glsl_shader *shader,
+	const char *text,
+	unsigned length)
+{
+	const struct glsl_parse_scope *scope;
+	const struct glsl_parse_name *entry;
+	int differs;
+
 	/* The scopes from the innermost out. */
 	for (scope = shader->type_scope; scope != NULL; scope = scope->parent) {
 		for (entry = scope->names; entry != NULL; entry = entry->next) {
-			if (entry->length != token->length)
+			if (entry->length != length)
 				continue;
-			differs = memcmp(entry->name, token->text, token->length);
+			differs = memcmp(entry->name, text, length);
 			if (differs == 0)
-				return 1;
+				return entry;
 		}
 	}
 
-	/* Not a type name. */
-	return 0;
+	/* No entry. */
+	return NULL;
 }
 
 /* Reports whether the token some places ahead starts a type specifier (a built-in type, struct, or a struct name). */
@@ -780,7 +827,7 @@ parse_external(
 		(void)parse_take(shader);
 		token = parse_peek(shader, 0U);
 		name = parse_identifier(shader, "a name");
-		declaration = parse_declaration_rest(shader, type, name, token->line);
+		declaration = parse_declaration_rest(shader, type, name, token->line, 1);
 		return declaration;
 	}
 
@@ -795,7 +842,7 @@ parse_external(
 	}
 
 	/* A declaration of variables. */
-	declaration = parse_declaration_rest(shader, type, name, line);
+	declaration = parse_declaration_rest(shader, type, name, line, 1);
 	return declaration;
 }
 
@@ -834,7 +881,7 @@ parse_subroutine(
 		type->name = parse_identifier(shader, "a subroutine type");
 		token = parse_peek(shader, 0U);
 		name = parse_identifier(shader, "a name");
-		declaration = parse_declaration_rest(shader, type, name, token->line);
+		declaration = parse_declaration_rest(shader, type, name, token->line, 1);
 		declaration->flags |= GLSL_NODE_SUBROUTINE_UNIFORM;
 		return declaration;
 	}
@@ -1526,7 +1573,7 @@ parse_interface(
 		token = parse_peek(shader, 0U);
 		member_type = parse_fully_specified_type(shader);
 		name = parse_identifier(shader, "a member name");
-		member = parse_declaration_rest(shader, member_type, name, token->line);
+		member = parse_declaration_rest(shader, member_type, name, token->line, 0);
 		parse_append(&node->child[1], &last, member);
 	}
 
@@ -1628,7 +1675,7 @@ parse_struct(
 		if (shader->es && (member_type->flags & GLSL_NODE_STRUCT_DEFINITION) != 0U)
 			glsl_error(shader, token->line, "a struct cannot be defined inside a struct");
 		name = parse_identifier(shader, "a member name");
-		member = parse_declaration_rest(shader, member_type, name, token->line);
+		member = parse_declaration_rest(shader, member_type, name, token->line, 0);
 
 		/* The member declaration, appended. */
 		parse_append(&type->child[0], &last, member);
@@ -1674,14 +1721,17 @@ parse_array_size(
 
 /*
  * Parses the rest of a declaration after its type and first name: array
- * sizes, initializers, further names, and the ";".
+ * sizes, initializers, further names, and the ";".  Variables (not struct
+ * or block members) hide a struct's name they take, after their
+ * initializers.
  */
 static struct glsl_node *
 parse_declaration_rest(
 	struct glsl_shader *shader,
 	struct glsl_node *type,
 	const char *first_name,
-	unsigned line)
+	unsigned line,
+	int variables)
 {
 	struct glsl_node *declaration;
 	struct glsl_node *variable;
@@ -1714,8 +1764,10 @@ parse_declaration_rest(
 			variable->child[1] = parse_assignment(shader);
 		}
 
-		/* The variable, appended. */
+		/* The variable, appended; from here on its name is the variable's. */
 		parse_append(&declaration->child[1], &last, variable);
+		if (variables)
+			parse_hide_type_name(shader, name);
 
 		/* A comma goes on to the next name. */
 		more = parse_punct_at(shader, 0U, GLSL_P_COMMA);
@@ -1769,6 +1821,8 @@ parse_function(
 	while (!ends) {
 		parameter = parse_parameter(shader);
 		parse_append(&function->child[1], &last, parameter);
+		if (parameter->name != NULL)
+			parse_hide_type_name(shader, parameter->name);
 
 		/* A comma goes on; anything but ")" is an error. */
 		ends = parse_punct_at(shader, 0U, GLSL_P_RPAREN);
@@ -1992,7 +2046,7 @@ parse_declaration_statement(
 
 	/* The variables. */
 	name = parse_identifier(shader, "a name");
-	declaration = parse_declaration_rest(shader, type, name, token->line);
+	declaration = parse_declaration_rest(shader, type, name, token->line, 1);
 	return declaration;
 }
 
