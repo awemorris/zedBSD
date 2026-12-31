@@ -278,6 +278,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/encoder.c \
 	$(LIBBROWSER_DIR)/webgpu/error.c \
 	$(LIBBROWSER_DIR)/webgpu/format.c \
+	$(LIBBROWSER_DIR)/webgpu/layout-object.c \
+	$(LIBBROWSER_DIR)/webgpu/layout-shape.c \
 	$(LIBBROWSER_DIR)/webgpu/limits.c \
 	$(LIBBROWSER_DIR)/webgpu/object.c \
 	$(LIBBROWSER_DIR)/webgpu/sampler.c \
@@ -478,6 +480,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/indexed-key.c \
 	$(LIBBROWSER_DIR)/storage/indexed-value.c \
 	$(LIBBROWSER_DIR)/storage/indexed-disk.c \
+	$(LIBBROWSER_DIR)/storage/indexed-catalogue.c \
+	$(LIBBROWSER_DIR)/storage/indexed-manifest.c \
 	$(LIBBROWSER_DIR)/storage/indexed-log.c \
 	$(LIBBROWSER_DIR)/storage/indexed-table.c \
 	$(LIBBROWSER_DIR)/storage/indexed-name.c \
